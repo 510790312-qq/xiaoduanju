@@ -184,9 +184,10 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
         GroupItem {
             LinkRow("Telegram 频道", ProfileIcons.telegram, trailing = "${ia.tg.visible(ia.cms.adultUnlocked).size} 个") { go("home/channels") }
             RowDivider()
-            LinkRow("漫画", ProfileIcons.manga, trailing = ia.manga.favorites.size.takeIf { it > 0 }?.let { "收藏 $it" }) { go("manga") }
+            LinkRow("漫画", null, trailing = ia.manga.favorites.size.takeIf { it > 0 }?.let { "收藏 $it" },
+                iconContent = { YMBookTabIcon(manga = true, size = 22.dp) }) { go("manga") }
             RowDivider()
-            LinkRow("小说", ProfileIcons.manga, sub = "TXT、阅读书源、搜索与发现") { go("novel") }
+            LinkRow("小说", ProfileIcons.novel, sub = "TXT、阅读书源、搜索与发现") { go("novel") }
             RowDivider()
             val loggedMusic = ia.musicStore.sourcePrefs.count { !it.customCookie.isNullOrBlank() }
             val totalMusicSrc = ia.musicStore.enabledOnlineSources.size + ia.musicStore.nasConfigs.size
@@ -217,7 +218,7 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
             ) {
                 if (!backupBusy) {
                     val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
-                    exportBackupLauncher.launch("小短剧备份-$stamp.${AppBackup.FILE_EXTENSION}")
+                    exportBackupLauncher.launch("X短剧备份-$stamp.${AppBackup.FILE_EXTENSION}")
                 }
             }
             RowDivider()
@@ -293,7 +294,7 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
 
     val footerBlock: @Composable () -> Unit = {
         Text(
-            message ?: "所有数据由本机直连上游，观看记录和收藏只保存在本机。\n小短剧 $ver",
+            message ?: "所有数据由本机直连上游，观看记录和收藏只保存在本机。\nX短剧 $ver",
             color = if (message != null) c.accent else c.secondary,
             fontSize = 12.sp,
             lineHeight = 18.sp,

@@ -1072,6 +1072,6 @@ internal fun CMSDialog(adultUnlocked: Boolean, onDismiss: () -> Unit, onDone: (S
 
 internal fun typeLabel(t: String) = when (t) { "video" -> "长视频"; "shortdrama" -> "短剧"; "comic" -> "漫画"; "live" -> "直播"; "music" -> "音乐"; "novel" -> "小说"; else -> t }
 internal fun originLabel(o: String) = when {
-    o == "内置" -> "小短剧"; o == "paste" -> "粘贴"; o == "file" -> "文件"; o.startsWith("订阅：") -> "订阅"
+    o == "内置" -> "X短剧"; o == "paste" -> "粘贴"; o == "file" -> "文件"; o.startsWith("订阅：") -> "订阅"
     o.startsWith("https://") -> runCatching { java.net.URI(o).host }.getOrNull() ?: "网址"; else -> o
 }

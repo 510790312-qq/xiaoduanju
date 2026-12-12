@@ -48,7 +48,10 @@ import app.iduanju.IdjApp
 import app.iduanju.core.tg.*
 import app.iduanju.ui.LocalNavigate
 import app.iduanju.ui.components.*
+import app.iduanju.ui.home.AdultCoverFog
+import app.iduanju.ui.home.FogVeil
 import app.iduanju.ui.home.ReportScrolled
+import app.iduanju.ui.home.fogBlurModifier
 import app.iduanju.ui.components.SoftBlur
 import app.iduanju.ui.home.rootBottomInset
 import app.iduanju.ui.theme.IdjThemeColors
@@ -496,10 +499,12 @@ internal fun PostCard(
     val latestOpen by rememberUpdatedState(open)
     var expanded by rememberSaveable(p.id) { mutableStateOf(false) }
     val name = ch?.displayName ?: "@${p.channel}"
+    // 成人频道帖子图片随首页小眼睛打雾（闭眼默认打雾，睁眼清晰）。
+    val fogged = AdultCoverFog.fogged(ch?.isAdult == true, IdjApp.instance.settings.adultEyeOpen)
     val date = remember(p.date) { fmtDate(p.date) }
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)) {
         Box(Modifier.size(40.dp).clip(CircleShape).background(c.glass), contentAlignment = Alignment.Center) {
-            if (!ch?.avatar.isNullOrEmpty()) AsyncImage(ch!!.avatar, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            if (!ch?.avatar.isNullOrEmpty()) AsyncImage(ch!!.avatar, null, Modifier.fillMaxSize().then(fogBlurModifier(fogged)), contentScale = ContentScale.Crop)
             else Text(name.take(1), color = c.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.width(10.dp))
@@ -516,7 +521,7 @@ internal fun PostCard(
                 Text(body, color = c.text, fontSize = 17.sp, lineHeight = 23.sp, maxLines = if (expanded) Int.MAX_VALUE else 8, overflow = TextOverflow.Ellipsis)
                 if (!expanded && long) Text("全文", color = c.accent, fontSize = 15.sp, modifier = Modifier.pressClick { expanded = true })
             }
-            if (p.media.isNotEmpty()) MediaGrid(p, onMedia)
+            if (p.media.isNotEmpty()) MediaGrid(p, fogged, onMedia)
             p.preview?.takeIf { it.title.isNotEmpty() || it.desc.isNotEmpty() }?.let { lp ->
                 Row(Modifier.fillMaxWidth().pressClick(0.98f) { open(lp.url) }.clip(RoundedCornerShape(8.dp)).background(c.glass).padding(8.dp).height(IntrinsicSize.Min)) {
                     Box(Modifier.width(3.dp).fillMaxHeight().background(c.accent)); Spacer(Modifier.width(8.dp))
@@ -525,7 +530,10 @@ internal fun PostCard(
                         if (lp.title.isNotEmpty()) Text(lp.title, color = c.text, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (lp.desc.isNotEmpty()) Text(lp.desc, color = c.secondary, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
-                    if (lp.image.isNotEmpty()) AsyncImage(lp.image, null, Modifier.padding(start = 8.dp).size(54.dp).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Crop)
+                    if (lp.image.isNotEmpty()) Box(Modifier.padding(start = 8.dp).size(54.dp).clip(RoundedCornerShape(6.dp))) {
+                        AsyncImage(lp.image, null, Modifier.fillMaxSize().then(fogBlurModifier(fogged)), contentScale = ContentScale.Crop)
+                        FogVeil(fogged)
+                    }
                 }
             }
             p.buttons.forEach { b ->
@@ -567,14 +575,14 @@ private fun PostMenu(p: TGPost, openExternal: (String) -> Unit, onBlock: () -> U
 
 /** 1 item full width; 2–4 two columns; 5+ three columns. */
 @Composable
-private fun MediaGrid(p: TGPost, onMedia: (TGPost, Int) -> Unit) {
+private fun MediaGrid(p: TGPost, fogged: Boolean, onMedia: (TGPost, Int) -> Unit) {
     val m = p.media
-    if (m.size == 1) { Cell(m[0], Modifier.fillMaxWidth().aspectRatio(if (m[0].kind == TGMedia.Kind.photo) 4f / 3 else 16f / 9)) { onMedia(p, 0) }; return }
+    if (m.size == 1) { Cell(m[0], fogged, Modifier.fillMaxWidth().aspectRatio(if (m[0].kind == TGMedia.Kind.photo) 4f / 3 else 16f / 9)) { onMedia(p, 0) }; return }
     val cols = if (m.size <= 4) 2 else 3
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         m.indices.chunked(cols).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                row.forEach { i -> Cell(m[i], Modifier.weight(1f).aspectRatio(1f)) { onMedia(p, i) } }
+                row.forEach { i -> Cell(m[i], fogged, Modifier.weight(1f).aspectRatio(1f)) { onMedia(p, i) } }
                 repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
@@ -582,7 +590,7 @@ private fun MediaGrid(p: TGPost, onMedia: (TGPost, Int) -> Unit) {
 }
 
 @Composable
-private fun Cell(it: TGMedia, mod: Modifier, onClick: () -> Unit) {
+private fun Cell(it: TGMedia, fogged: Boolean, mod: Modifier, onClick: () -> Unit) {
     val ctx = LocalContext.current
     // Spoilers are decoded tiny and blurred once (works on every Android version, no RenderEffect per item).
     val model = remember(it.thumb, it.spoiler) {
@@ -598,7 +606,8 @@ private fun Cell(it: TGMedia, mod: Modifier, onClick: () -> Unit) {
             .background(IdjThemeColors.glass),
         contentAlignment = Alignment.Center,
     ) {
-        AsyncImage(model, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        AsyncImage(model, null, Modifier.fillMaxSize().then(fogBlurModifier(fogged)), contentScale = ContentScale.Crop)
+        FogVeil(fogged)
         if (isVideo) {
             Icon(
                 if (!canPlayInApp) Icons.AutoMirrored.Filled.Send else Icons.Filled.PlayCircle,

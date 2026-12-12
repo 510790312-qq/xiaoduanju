@@ -1,5 +1,6 @@
 package app.iduanju.ui.components
 
+import app.iduanju.ui.home.FogVeil
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -1136,12 +1137,13 @@ fun RankNumeral(rank: Int, size: Int = 20, modifier: Modifier = Modifier) {
     Text("$rank", modifier, color = c.rankColor(rank), fontSize = size.sp, fontWeight = FontWeight.ExtraBold, fontStyle = FontStyle.Italic, maxLines = 1)
 }
 
-/** Poster with bottom scrim and optional top-left rank numeral (`.poster`). */
+/** Poster with bottom scrim and optional top-left rank numeral (`.poster`). [fogged] = 成人源小眼睛打雾。 */
 @Composable
-fun PosterArt(url: String, modifier: Modifier = Modifier, corner: Dp = 12.dp, rank: Int? = null, badge: String? = null) {
+fun PosterArt(url: String, modifier: Modifier = Modifier, corner: Dp = 12.dp, rank: Int? = null, badge: String? = null, fogged: Boolean = false) {
     val c = IdjThemeColors
     Box(modifier.clip(RoundedCornerShape(corner)).background(c.glass)) {
-        AsyncImage(url, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        AsyncImage(url, null, Modifier.fillMaxSize().then(app.iduanju.ui.home.fogBlurModifier(fogged)), contentScale = ContentScale.Crop)
+        FogVeil(fogged)
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.46f to Color.Transparent, 1f to Color.Black.copy(0.62f))))
         if (rank != null) {
             val medal = when (rank) { 1 -> Color(0xFFF2B705); 2 -> Color(0xFFC7D1E6); 3 -> Color(0xFFDB8C52); else -> Color.White }

@@ -83,10 +83,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -381,7 +383,12 @@ private suspend fun heroScrollTo(pager: PagerState, page: Int) = pager.animateSc
 @Composable
 private fun HeroBackdrop(picks: List<HGSeries>, pager: PagerState) {
     val cover by remember(picks, pager) { derivedStateOf { picks.getOrNull(pager.currentPage)?.cover } }
-    Crossfade(cover, animationSpec = Motion.fade(Motion.LONG), label = "heroBg") { url -> BlurredCover(url, Modifier.fillMaxSize().scale(1.5f), 0.85f) }
+    val fog = rememberAdultCoverFog()
+    val fogged = picks.getOrNull(pager.currentPage)?.let { fog(it.seriesId) } ?: false
+    Box(Modifier.fillMaxSize()) {
+        Crossfade(cover, animationSpec = Motion.fade(Motion.LONG), label = "heroBg") { url -> BlurredCover(url, Modifier.fillMaxSize().scale(1.5f), 0.85f) }
+        FogVeil(fogged)
+    }
 }
 
 @Composable
@@ -391,7 +398,7 @@ private fun HeroPage(i: Int, s: HGSeries, board: String, count: Int, pager: Page
             app.iduanju.data.Catalog.rememberPreview(s.seriesId, s.title, s.cover)
             onOpen(s.seriesId)
         }.padding(14.dp), verticalAlignment = Alignment.Top) {
-        PosterArt(s.cover, Modifier.size(m.poster, m.poster * 4 / 3), badge = HomeFmt.progress(s)?.let { DS.spaced(it) })
+        PosterArt(s.cover, Modifier.size(m.poster, m.poster * 4 / 3), badge = HomeFmt.progress(s)?.let { DS.spaced(it) }, fogged = rememberAdultCoverFog()(s.seriesId))
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f).fillMaxHeight().padding(top = 3.dp, bottom = 1.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -475,6 +482,7 @@ private fun HeroSideStack(board: String, picks: List<HGSeries>, pager: PagerStat
         Crossfade(picks.getOrNull(others.firstOrNull() ?: 0)?.cover, animationSpec = Motion.fade(Motion.LONG), label = "heroSideBg") { url ->
             BlurredCover(url, Modifier.fillMaxSize().scale(1.6f), 0.7f)
         }
+        FogVeil(picks.getOrNull(others.firstOrNull() ?: 0)?.let { rememberAdultCoverFog()(it.seriesId) } ?: false)
         Box(Modifier.fillMaxSize().background(HeroSideScrim))
         Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -490,7 +498,9 @@ private fun HeroSideStack(board: String, picks: List<HGSeries>, pager: PagerStat
                         .testTag("home.hero.side.$i").pressClick(0.98f, label = s.title) { onFocus(i) }.padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(36.dp, 48.dp).clip(RoundedCornerShape(7.dp)).background(Color.White.copy(0.1f))) {
-                            AsyncImage(s.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                            val fogged = rememberAdultCoverFog()(s.seriesId)
+                            AsyncImage(s.cover, null, Modifier.fillMaxSize().then(fogBlurModifier(fogged)), contentScale = ContentScale.Crop)
+                            FogVeil(fogged)
                         }
                         Spacer(Modifier.width(10.dp))
                         Text("${i + 1}", color = HeroGold, fontSize = 16.sp, fontWeight = FontWeight.Black,
@@ -558,7 +568,7 @@ private fun BoardShelf(b: BoardSpec, first: Boolean, onOpen: (String) -> Unit) {
                         rows.forEach { rowItems ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                                 rowItems.forEach { s ->
-                                    app.iduanju.ui.category.PosterCell(s, null, homeShelfMeta(s), onOpen, Modifier.weight(1f))
+                                    app.iduanju.ui.category.PosterCell(s, null, homeShelfMeta(s), onOpen, Modifier.weight(1f), fogged = rememberAdultCoverFog()(s.seriesId))
                                 }
                                 repeat(cols - rowItems.size) { Spacer(Modifier.weight(1f)) }
                             }
@@ -569,7 +579,7 @@ private fun BoardShelf(b: BoardSpec, first: Boolean, onOpen: (String) -> Unit) {
                 LazyRow(contentPadding = PaddingValues(horizontal = metrics.pagePadding), horizontalArrangement = Arrangement.spacedBy(gap), userScrollEnabled = list != null) {
                     if (list == null) items(if (metrics.tier == SizeTier.Compact) 4 else 9, key = { "skeleton$it" }, contentType = { "skeleton" }) { PosterSkeleton(Modifier.width(cell)) }
                     else items(list, key = { it.seriesId }, contentType = { "poster" }) { s ->
-                        app.iduanju.ui.category.PosterCell(s, null, homeShelfMeta(s), onOpen, Modifier.width(cell))
+                        app.iduanju.ui.category.PosterCell(s, null, homeShelfMeta(s), onOpen, Modifier.width(cell), fogged = rememberAdultCoverFog()(s.seriesId))
                     }
                 }
             }
@@ -589,7 +599,7 @@ private object HomeSharedCardGate {
 
 /** iOS HomePosterCard: 3:4 poster r10 + 0.6 border, 13 semibold 2 lines, 11 meta. */
 @Composable
-fun HomePosterCard(s: HGSeries, onOpen: (String) -> Unit) {
+fun HomePosterCard(s: HGSeries, onOpen: (String) -> Unit, fogged: Boolean = false) {
     val c = IdjThemeColors
     val slotHash = androidx.compose.runtime.currentCompositeKeyHash
     val cardKey = remember(slotHash, s.seriesId) { "$slotHash:${s.seriesId}" }
@@ -608,7 +618,12 @@ fun HomePosterCard(s: HGSeries, onOpen: (String) -> Unit) {
                 .background(c.glass)
                 .border(0.6.dp, c.text.copy(0.12f), RoundedCornerShape(10.dp)),
         ) {
-            AsyncImage(s.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            AsyncImage(
+                s.cover, null,
+                Modifier.fillMaxSize().then(fogBlurModifier(fogged)),
+                contentScale = ContentScale.Crop,
+            )
+            FogVeil(fogged)
             HomeFmt.progress(s)?.let { HomeBadge(it, Modifier.align(Alignment.BottomEnd).padding(5.dp)) }
         }
         Text(
@@ -672,10 +687,11 @@ private fun TabletContinueCard(p: WatchProgress, onOpen: (String) -> Unit, onPla
                 .pressLongClick(0.98f, label = p.title, longLabel = "删除观看记录", onLongClick = { menu = true }) { onOpen(p.seriesId) },
         ) {
             if (p.cover.isNotBlank()) {
-                AsyncImage(p.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
+                AsyncImage(p.cover, null, Modifier.fillMaxSize().then(fogBlurModifier(rememberAdultCoverFog()(p.seriesId))), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
             } else {
                 Icon(Icons.Filled.PlayArrow, null, Modifier.align(Alignment.Center).size(30.dp), tint = Color.White.copy(0.22f))
             }
+            FogVeil(rememberAdultCoverFog()(p.seriesId))
             Box(
                 Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
@@ -716,7 +732,9 @@ private fun ContinueCard(p: WatchProgress, onOpen: (String) -> Unit, onPlay: (Wa
             .dsCard(18.dp).padding(start = 10.dp, end = 9.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(52.dp, 69.dp).clip(RoundedCornerShape(8.dp)).background(c.glass)) {
-                AsyncImage(p.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                val fogged = rememberAdultCoverFog()(p.seriesId)
+                AsyncImage(p.cover, null, Modifier.fillMaxSize().then(fogBlurModifier(fogged)), contentScale = ContentScale.Crop)
+                FogVeil(fogged)
             }
             Column(Modifier.weight(1f)) {
                 Text(p.title, color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)

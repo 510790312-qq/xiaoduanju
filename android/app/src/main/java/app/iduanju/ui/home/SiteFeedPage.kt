@@ -74,7 +74,7 @@ fun SiteFeedPage(site: CMSSite, onOpen: (String) -> Unit, isPrimary: Boolean = f
         val o = MacCMS.fetch(site.api, buildMap { put("ac", "detail"); put("pg", page.toString()); if (cat.isNotEmpty()) put("t", cat) })
         if (cat.isEmpty() && page == 1) MacCMS.parseCategories(o).takeIf { it.isNotEmpty() }?.let { IdjApp.instance.cms.cacheCategories(site.key, it) }
         MacCMS.page(o, site.key, page)
-    }, onOpen, isPrimary = isPrimary, showHero = !site.adult)
+    }, onOpen, isPrimary = isPrimary, showHero = !site.adult, adultSource = site.adult)
 }
 
 /** iOS HomeFeedPage for `.site(plugin)` (JSVideoProvider): 推荐 + the categories `home()` returned. */
@@ -95,12 +95,12 @@ fun PluginFeedPage(p: app.iduanju.plugin.PluginStore.Installed, onOpen: (String)
             }
             r
         } catch (e: app.iduanju.core.plugin.PluginException) { throw Exception(e.friendly) }
-    }, onOpen, isPrimary = isPrimary, showHero = !p.adult)
+    }, onOpen, isPrimary = isPrimary, showHero = !p.adult, adultSource = p.adult)
 }
 
 /** 最新/推荐 + category chips, 3-column poster grid with in-memory cache, pull-to-refresh, and paging. */
 @Composable
-fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) -> app.iduanju.core.hongguo.HGPage, onOpen: (String) -> Unit, isPrimary: Boolean = false, showHero: Boolean = false) {
+fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) -> app.iduanju.core.hongguo.HGPage, onOpen: (String) -> Unit, isPrimary: Boolean = false, showHero: Boolean = false, adultSource: Boolean = false) {
     val c = IdjThemeColors
     val scope = rememberCoroutineScope()
     var sel by remember(key) { mutableIntStateOf((FeedGridCache.selectedTab[key] ?: 0).coerceIn(0, (cats.size - 1).coerceAtLeast(0))) }
@@ -191,7 +191,10 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
                         Box(Modifier.padding(vertical = 6.dp)) { ContinueRow(watching, onOpen) }
                     }
                 }
-                items(gridItems, key = { it.seriesId }, contentType = { "poster" }) { HomePosterCard(it, onOpen) }
+                items(gridItems, key = { it.seriesId }, contentType = { "poster" }) {
+                    val fog = rememberAdultCoverFog()
+                    HomePosterCard(it, onOpen, fogged = fog(it.seriesId) || AdultCoverFog.fogged(adultSource, IdjApp.instance.settings.adultEyeOpen))
+                }
                 if (items.isEmpty()) {
                     val v = verify
                     when {

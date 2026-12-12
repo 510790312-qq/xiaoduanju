@@ -227,7 +227,7 @@ internal class TvLanInputServer(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-<title>小短剧 · 电视扫码快输</title>
+<title>X短剧 · 电视扫码快输</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;padding:24px 18px;background:#0e0e12;color:#f5f5f7;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
@@ -246,7 +246,7 @@ button{width:100%;border:0;border-radius:99px;padding:13px 16px;font-size:15px;f
 </head>
 <body>
 <div class="card">
-  <span class="badge">小短剧 TV 扫码输入</span>
+  <span class="badge">X短剧 TV 扫码输入</span>
   <h1>$safeTitle</h1>
   <p>在下方粘贴或输入内容，点击发送即可同步到电视。</p>
   $inputHtml

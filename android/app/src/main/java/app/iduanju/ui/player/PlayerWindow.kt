@@ -250,8 +250,8 @@ internal fun applyWindowColorMode(window: Window?, wideGamut: Boolean) {
 
 // ── picture in picture ──────────────────────────────────────────────────────────────────────────────────
 
-private const val ACTION_PIP_PLAY_PAUSE = "app.iduanju.action.PIP_PLAY_PAUSE"
-private const val ACTION_PIP_NEXT = "app.iduanju.action.PIP_NEXT"
+private const val ACTION_PIP_PLAY_PAUSE = "x.duanj.dj.action.PIP_PLAY_PAUSE"
+private const val ACTION_PIP_NEXT = "x.duanj.dj.action.PIP_NEXT"
 private const val HINT_PIP_UNSUPPORTED = "当前设备不支持画中画"
 
 internal class PlayerPip(private val ctx: Context, private val activity: Activity?, private val session: PlayerSession, private val ui: PlayerUi) {

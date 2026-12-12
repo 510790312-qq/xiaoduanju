@@ -173,10 +173,10 @@ object AppBackup {
     }
 
     internal fun parseArchive(rawData: ByteArray): JSONObject {
-        if (!isBackupData(rawData)) throw BackupException("不是有效的 小短剧 备份文件（.idjbackup）")
+        if (!isBackupData(rawData)) throw BackupException("不是有效的 X短剧 备份文件（.idjbackup）")
         val obj = runCatching { JSONObject(String(decodeArchive(rawData), Charsets.UTF_8)) }.getOrNull()
             ?: throw BackupException("备份文件已损坏或版本不受支持")
-        if (obj.optString("magic") != MAGIC_STRING) throw BackupException("不是有效的 小短剧 备份文件（.idjbackup）")
+        if (obj.optString("magic") != MAGIC_STRING) throw BackupException("不是有效的 X短剧 备份文件（.idjbackup）")
         return obj
     }
 

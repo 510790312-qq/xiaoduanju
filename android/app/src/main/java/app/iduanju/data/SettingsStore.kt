@@ -48,6 +48,11 @@ class SettingsStore(ctx: Context) {
         private set
     var unlockedFolderIds by mutableStateOf<Set<String>>(emptySet())
         private set
+    /** 成人源封面小眼睛：默认闭眼（打雾），用户睁眼后记住选择。 */
+    var adultEyeOpen by mutableStateOf(sp.getBoolean(KEY_ADULT_EYE_OPEN, false))
+        private set
+
+    fun updateAdultEyeOpen(open: Boolean) { adultEyeOpen = open; sp.edit().putBoolean(KEY_ADULT_EYE_OPEN, open).apply() }
 
     fun updateShowChannelsTab(on: Boolean) { showChannelsTab = on; sp.edit().putBoolean("stv.home.showChannels", on).apply() }
     fun updateShowMangaTab(on: Boolean) { showMangaTab = on; sp.edit().putBoolean("stv.home.showManga", on).apply() }
@@ -131,6 +136,7 @@ class SettingsStore(ctx: Context) {
         homeFolders = readFolders()
         homeAliases = readStringMap(KEY_HOME_ALIASES)
         pinnedSearchSources = readStringList(KEY_PINNED_SEARCH)
+        adultEyeOpen = sp.getBoolean(KEY_ADULT_EYE_OPEN, false)
     }
 
     fun displayLabel(key: String, fallback: String): String =
@@ -366,6 +372,7 @@ class SettingsStore(ctx: Context) {
         private const val KEY_HOME_FOLDERS = "stv.home.folders"
         private const val KEY_HOME_ALIASES = "stv.home.sourceAliases"
         private const val KEY_PINNED_SEARCH = "stv.search.pinnedSources"
+        private const val KEY_ADULT_EYE_OPEN = "stv.home.adultEyeOpen"
 
         fun normalizeHomeKey(raw: String): String {
             val t = raw.trim()

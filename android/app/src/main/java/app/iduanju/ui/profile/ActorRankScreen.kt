@@ -41,6 +41,9 @@ import app.iduanju.IdjApp
 import app.iduanju.core.hongguo.*
 import app.iduanju.ui.LocalNavigate
 import app.iduanju.ui.components.*
+import app.iduanju.ui.home.AdultCoverFog
+import app.iduanju.ui.home.FogVeil
+import app.iduanju.ui.home.fogBlurModifier
 import app.iduanju.ui.theme.IdjThemeColors
 import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
@@ -153,6 +156,11 @@ fun ActorRankList(bottomPadding: Dp = 24.dp, state: LazyListState = rememberLazy
     val navigate = LocalNavigate.current
     val plugins = store.availablePlugins()
     val resolvedPid = store.resolvedPluginId()
+    // 成人插件的剧星榜头像随首页小眼睛打雾。
+    val fogged = AdultCoverFog.fogged(
+        plugins.firstOrNull { it.id == (store.loadedPluginId ?: resolvedPid) }?.adult == true,
+        IdjApp.instance.settings.adultEyeOpen,
+    )
     val open = { a: HGRankedActor ->
         val role = listOf("剧星榜 No.${a.rank}", a.score).filter(String::isNotEmpty).joinToString(" · ")
         navigate(actorRoute(HGCelebrity(a.id, a.name, a.avatar, role, a.intro, pluginId = store.loadedPluginId ?: resolvedPid)))
@@ -212,12 +220,12 @@ fun ActorRankList(bottomPadding: Dp = 24.dp, state: LazyListState = rememberLazy
             val podiumSize = if (shown.size >= 3) 3 else 0
             if (podiumSize == 3) item("podium", "podium") {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
-                    for (i in listOf(1, 0, 2)) PodiumCell(shown[i], i + 1, Modifier.weight(1f), open)
+                    for (i in listOf(1, 0, 2)) PodiumCell(shown[i], i + 1, Modifier.weight(1f), fogged, open)
                 }
             }
             items(shown.size - podiumSize, key = { shown[it + podiumSize].id }, contentType = { "actor" }) { index ->
                 val actor = shown[index + podiumSize]
-                RankRow(actor, if (gender == ActorGender.All) actor.rank else index + podiumSize + 1, open)
+                RankRow(actor, if (gender == ActorGender.All) actor.rank else index + podiumSize + 1, fogged, open)
             }
             if (shown.isEmpty() && store.error == null && (store.busy || store.more)) items(6, key = { "skeleton$it" }, contentType = { "skeleton" }) {
                 SkeletonBlock(Modifier.fillMaxWidth().height(72.dp), 14.dp)
@@ -241,9 +249,12 @@ fun ActorRankList(bottomPadding: Dp = 24.dp, state: LazyListState = rememberLazy
 }
 
 @Composable
-internal fun ActorAvatar(url: String, size: Dp, modifier: Modifier = Modifier) {
+internal fun ActorAvatar(url: String, size: Dp, modifier: Modifier = Modifier, fogged: Boolean = false) {
     val c = IdjThemeColors
-    AsyncImage(url, null, modifier.size(size).clip(CircleShape).background(c.glass).border(0.8.dp, c.text.copy(alpha = 0.12f), CircleShape), contentScale = ContentScale.Crop)
+    Box(modifier.size(size).clip(CircleShape).background(c.glass).border(0.8.dp, c.text.copy(alpha = 0.12f), CircleShape)) {
+        AsyncImage(url, null, Modifier.fillMaxSize().then(fogBlurModifier(fogged)), contentScale = ContentScale.Crop)
+        FogVeil(fogged)
+    }
 }
 
 @Composable
@@ -257,7 +268,7 @@ private fun ChangeBadge(a: HGRankedActor) {
 }
 
 @Composable
-private fun PodiumCell(a: HGRankedActor, place: Int, modifier: Modifier, open: (HGRankedActor) -> Unit) {
+private fun PodiumCell(a: HGRankedActor, place: Int, modifier: Modifier, fogged: Boolean, open: (HGRankedActor) -> Unit) {
     val tint = when (place) { 1 -> Color(0xFFFFC740); 2 -> Color(0xFFC7D1E6); else -> Color(0xFFDB8C52) }
     val shape = RoundedCornerShape(16.dp)
     val glass = IdjThemeColors.glass
@@ -268,7 +279,7 @@ private fun PodiumCell(a: HGRankedActor, place: Int, modifier: Modifier, open: (
         .padding(vertical = 12.dp, horizontal = 4.dp).padding(top = if (place == 1) 0.dp else 18.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(contentAlignment = Alignment.TopCenter) {
-            ActorAvatar(a.avatar, if (place == 1) 84.dp else 66.dp, Modifier.padding(top = 14.dp).border(2.5.dp, tint, CircleShape))
+            ActorAvatar(a.avatar, if (place == 1) 84.dp else 66.dp, Modifier.padding(top = 14.dp).border(2.5.dp, tint, CircleShape), fogged = fogged)
             if (place == 1) Crown(tint) else Icon(Icons.Rounded.MilitaryTech, null, Modifier.size(22.dp), tint = tint)
         }
         Text(a.name, color = IdjThemeColors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -288,12 +299,12 @@ private fun Crown(tint: Color) = Canvas(Modifier.padding(top = 2.dp).size(22.dp,
 }
 
 @Composable
-private fun RankRow(a: HGRankedActor, rank: Int, open: (HGRankedActor) -> Unit) {
+private fun RankRow(a: HGRankedActor, rank: Int, fogged: Boolean, open: (HGRankedActor) -> Unit) {
     val c = IdjThemeColors
     Row(Modifier.fillMaxWidth().pressClick(0.98f) { open(a) }.clip(RoundedCornerShape(14.dp)).background(c.glass).padding(10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.width(34.dp), contentAlignment = Alignment.Center) { RankNumeral(rank, 18) }
-        ActorAvatar(a.avatar, 52.dp)
+        ActorAvatar(a.avatar, 52.dp, fogged = fogged)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(a.name, Modifier.weight(1f, fill = false), color = c.text, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)

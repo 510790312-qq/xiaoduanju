@@ -62,6 +62,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerticalAlignTop
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.zIndex
@@ -412,6 +413,24 @@ private fun ChannelWorkbenchBody(
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             ToneChip("全部", filter == "全部", neutral = true, small = true, count = allItems.size) { onFilterChange("全部") }
             ToneChip("首页显示", filter == "首页显示", small = true, count = visibleItems.size) { onFilterChange("首页显示") }
+            // 小眼睛：默认闭眼，成人源封面打雾；点一下睁眼清晰显示，再点闭上。记住选择。
+            val eyeOpen = settings.adultEyeOpen
+            Box(
+                Modifier.clip(CircleShape)
+                    .background(if (eyeOpen) c.accentSoft else c.card)
+                    .border(0.8.dp, if (eyeOpen) c.accentLine else c.cardBorder, CircleShape)
+                    .clickable { settings.updateAdultEyeOpen(!eyeOpen) }
+                    .semantics { contentDescription = if (eyeOpen) "成人源封面清晰显示，点击打雾" else "成人源封面已打雾，点击清晰显示" }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (eyeOpen) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                    contentDescription = null,
+                    tint = if (eyeOpen) c.accent else c.secondary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
             if (hiddenItems.isNotEmpty() || filter == "已收起") {
                 ToneChip("已收起", filter == "已收起", small = true, count = hiddenItems.size) { onFilterChange("已收起") }
             }

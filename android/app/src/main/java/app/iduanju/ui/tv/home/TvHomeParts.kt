@@ -118,7 +118,7 @@ internal fun HomeTopBar(context: TvHomeContext, state: TvHomeState, hasHero: Boo
             ) {
                 Text("i", color = c.onAccent, fontSize = TvDimens.textBody, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic)
             }
-            Text("小短剧", color = c.text, fontSize = TvDimens.textTitle, fontWeight = FontWeight.ExtraBold)
+            Text("X短剧", color = c.text, fontSize = TvDimens.textTitle, fontWeight = FontWeight.ExtraBold)
         }
         Spacer(Modifier.width(4.dp))
         CompositionLocalProvider(LocalTvClipId provides clipId) {

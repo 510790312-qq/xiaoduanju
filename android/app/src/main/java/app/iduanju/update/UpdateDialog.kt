@@ -54,7 +54,7 @@ fun UpdateDialog(u: AppUpdater) {
     val confirm = when (phase) {
         is AppUpdater.Phase.Downloading -> DialogAction("下载中…", ButtonTone.Primary, loading = true) {}
         is AppUpdater.Phase.Ready -> DialogAction("安装", ButtonTone.Primary) {
-            if (!u.install(phase.file)) hint = "请允许 小短剧「安装未知应用」，返回后再点一次「安装」。"
+            if (!u.install(phase.file)) hint = "请允许 X短剧「安装未知应用」，返回后再点一次「安装」。"
         }
         is AppUpdater.Phase.Failed -> DialogAction("重试", ButtonTone.Primary) { scope.launch { u.download(r) } }
         AppUpdater.Phase.Idle -> DialogAction(idleLabel, ButtonTone.Primary) { scope.launch { u.download(r) } }

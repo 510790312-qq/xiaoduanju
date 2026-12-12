@@ -241,7 +241,7 @@ internal class SyncV2Flow(
             .getOrElse { throw WebDAVSync.SyncException("云端同步清单无法识别：${it.message.orEmpty()}") }
 
     private fun parseV1(bytes: ByteArray): JSONObject {
-        if (!gateway.isBackupArchive(bytes)) throw WebDAVSync.SyncException("云端文件不是有效的 小短剧 同步文件")
+        if (!gateway.isBackupArchive(bytes)) throw WebDAVSync.SyncException("云端文件不是有效的 X短剧 同步文件")
         return runCatching { gateway.parseArchive(bytes) }
             .getOrElse { throw WebDAVSync.SyncException(it.message ?: "云端同步文件已损坏") }
     }

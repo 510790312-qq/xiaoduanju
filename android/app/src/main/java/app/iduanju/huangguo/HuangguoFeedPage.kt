@@ -70,5 +70,5 @@ fun HuangguoFeedPage(onOpen: (String) -> Unit, aiOnly: Boolean = false) {
         val ch = (HuangguoClient.videoChannels + HuangguoClient.aiChannels).firstOrNull { it.sub == sub && it.slug == slug }
             ?: app.iduanju.core.huangguo.HuangguoChannel(sub, slug, slug)
         hg.list(ch, page)
-    }, onOpen)
+    }, onOpen, adultSource = true)
 }

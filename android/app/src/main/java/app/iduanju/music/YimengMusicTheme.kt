@@ -380,26 +380,58 @@ fun YMDreamField(
     }
 }
 
-/** Hand-drawn Doodle halo around Now Playing artwork (render-layer rotation, zero 60fps recomposition). */
+/**
+ * 唱片转角：播放时匀速转，暂停冻结在当前角度（不跳回 0），恢复从原角度继续。
+ * 用 Animatable + graphicsLayer 旋转，帧内只走渲染层，不触发重组。
+ */
+@Composable
+private fun rememberVinylAngle(isPlaying: Boolean, periodMs: Int): Float {
+    val angle = remember { Animatable(0f) }
+    LaunchedEffect(isPlaying, periodMs) {
+        if (isPlaying) {
+            while (true) {
+                angle.animateTo(angle.value + 360f, tween(periodMs, easing = LinearEasing))
+            }
+        }
+    }
+    return angle.value
+}
+
+/** 黑胶盘面：盘身 + 纹路 + 外圈描边，画在 [size] 的正方形里。 */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVinylDisc() {
+    val r = size.minDimension / 2f
+    drawCircle(
+        brush = Brush.radialGradient(
+            listOf(Color(0xFF1F1F25), Color(0xFF0E0E12), Color(0xFF1A1A20), Color(0xFF09090C)),
+        ),
+        radius = r,
+    )
+    for (i in 1..6) {
+        drawCircle(
+            color = Color.White.copy(alpha = 0.05f),
+            radius = r * (0.46f + i * 0.085f),
+            style = Stroke(width = 0.8.dp.toPx()),
+        )
+    }
+    drawCircle(
+        color = YMColors.Lime.copy(alpha = 0.4f),
+        radius = r - 1.dp.toPx(),
+        style = Stroke(width = 1.4.dp.toPx()),
+    )
+}
+
+/**
+ * 手机播放界面：封面裁成圆形贴合底下唱片盘面（盘面外圈纹路露出），
+ * 盘面 + 封面 + 光环同一转角同速转动；暂停停转并保持角度。
+ * 无封面时占位音符同样在盘心随盘转。
+ */
 @Composable
 fun YMDoodleCoverHalo(coverURL: String, isPlaying: Boolean, size: Dp = 250.dp, coverModifier: Modifier = Modifier) {
-    val spinState = if (isPlaying) {
-        rememberInfiniteTransition(label = "halo").animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(tween(24000, easing = LinearEasing)),
-            label = "spin",
-        )
-    } else {
-        null
-    }
+    val angle = rememberVinylAngle(isPlaying, periodMs = 24000)
+    val disc = size + 24.dp
     Box(Modifier.size(size + 30.dp), contentAlignment = Alignment.Center) {
-        Canvas(
-            Modifier
-                .fillMaxSize()
-                .graphicsLayer { rotationZ = spinState?.value ?: 0f },
-        ) {
-            val r = (size.toPx() / 2f) + 10.dp.toPx()
+        Canvas(Modifier.fillMaxSize().graphicsLayer { rotationZ = angle }) {
+            val r = (disc.toPx() / 2f) + 6.dp.toPx()
             drawCircle(
                 color = YMColors.Lime.copy(alpha = 0.35f),
                 radius = r,
@@ -411,12 +443,25 @@ fun YMDoodleCoverHalo(coverURL: String, isPlaying: Boolean, size: Dp = 250.dp, c
                 center = Offset(center.x + r, center.y),
             )
         }
-        YMCoverImage(
-            url = coverURL,
-            corner = 26.dp,
-            modifier = coverModifier
-                .size(size)
-                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(26.dp)),
+        Box(
+            Modifier.size(disc).graphicsLayer { rotationZ = angle },
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.fillMaxSize()) { drawVinylDisc() }
+            YMCoverImage(
+                url = coverURL,
+                isCircle = true,
+                modifier = coverModifier
+                    .size(size)
+                    .border(2.dp, Color(0xFF0A0A0C), CircleShape),
+            )
+        }
+        Box(
+            Modifier
+                .size(12.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF0A0A0C))
+                .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape),
         )
     }
 }
@@ -424,50 +469,21 @@ fun YMDoodleCoverHalo(coverURL: String, isPlaying: Boolean, size: Dp = 250.dp, c
 /** 33⅓ rpm Vinyl Turntable for Android Tablet landscape Now Playing (render-layer rotation, zero 60fps recomposition). */
 @Composable
 fun YMVinylTurntable(coverURL: String, isPlaying: Boolean, size: Dp = 280.dp, coverModifier: Modifier = Modifier) {
-    val angleState = if (isPlaying) {
-        rememberInfiniteTransition(label = "vinyl").animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(tween(18000, easing = LinearEasing)),
-            label = "angle",
-        )
-    } else {
-        null
-    }
+    val angle = rememberVinylAngle(isPlaying, periodMs = 18000)
     Box(Modifier.size(size), contentAlignment = Alignment.Center) {
-        Canvas(
-            Modifier
-                .fillMaxSize()
-                .graphicsLayer { rotationZ = angleState?.value ?: 0f },
+        Box(
+            Modifier.fillMaxSize().graphicsLayer { rotationZ = angle },
+            contentAlignment = Alignment.Center,
         ) {
-            val r = this.size.minDimension / 2f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    listOf(Color(0xFF1F1F25), Color(0xFF0E0E12), Color(0xFF1A1A20), Color(0xFF09090C)),
-                ),
-                radius = r,
-            )
-            for (i in 1..6) {
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.05f),
-                    radius = r * (0.44f + i * 0.08f),
-                    style = Stroke(width = 0.8.dp.toPx()),
-                )
-            }
-            drawCircle(
-                color = YMColors.Lime.copy(alpha = 0.4f),
-                radius = r - 1.dp.toPx(),
-                style = Stroke(width = 1.4.dp.toPx()),
+            Canvas(Modifier.fillMaxSize()) { drawVinylDisc() }
+            YMCoverImage(
+                url = coverURL,
+                isCircle = true,
+                modifier = coverModifier
+                    .size(size * 0.44f)
+                    .border(2.dp, Color(0xFF0A0A0C), CircleShape),
             )
         }
-        YMCoverImage(
-            url = coverURL,
-            isCircle = true,
-            modifier = coverModifier
-                .size(size * 0.44f)
-                .graphicsLayer { rotationZ = angleState?.value ?: 0f }
-                .border(2.dp, Color(0xFF0A0A0C), CircleShape),
-        )
         Box(
             Modifier
                 .size(12.dp)

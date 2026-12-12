@@ -755,7 +755,7 @@ private fun MobileOnboardingSheet(
             Triple(Icons.Rounded.Tune, "全局播放偏好与影音体验", "可在设置中固定默认倍速与弹幕外观，同时畅享漫画、小说与译梦聚合音乐。"),
         )
     }
-    GlassBottomSheet(onDismiss, title = "欢迎使用 小短剧", doneText = "跳过", scroll = true) {
+    GlassBottomSheet(onDismiss, title = "欢迎使用 X短剧", doneText = "跳过", scroll = true) {
         Column(
             Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
