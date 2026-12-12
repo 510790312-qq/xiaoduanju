@@ -1,0 +1,461 @@
+name: release on tag
+
+# Pushing a release tag (e.g. v1.0.21-release) builds iOS unsigned IPA, signed Android APK,
+# macOS DMGs for both Apple Silicon (arm64) and Intel (x86_64), and Windows x64 portable ZIP
+# in parallel, verifies signatures/manifests/checksums, and publishes one unified GitHub Release
+# containing all platform packages and a combined SHA256SUMS.txt.
+on:
+  push:
+    tags:
+      - 'v*'
+      - '!v*-android'
+      - '!v*-ios'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag already pushed to the repository (e.g. v1.5b15-novel-ui)
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  ios:
+    name: build unsigned iOS IPA
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            DerivedDataRelease/SourcePackages
+          key: ${{ runner.os }}-swift-packages-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}
+          restore-keys: ${{ runner.os }}-swift-packages-
+      - name: Build unsigned IPA
+        env:
+          STV_RUN_TESTS: '0'
+          STV_BUILD_SIMULATOR: '0'
+        run: scripts/package.sh "$RUNNER_TEMP/dist"
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-logs
+          path: ${{ runner.temp }}/dist/logs/*.log
+          if-no-files-found: ignore
+      - name: Save resolved Swift packages
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            DerivedDataRelease/SourcePackages
+          key: ${{ runner.os }}-swift-packages-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-unsigned
+          path: |
+            ${{ runner.temp }}/dist/*.ipa
+          if-no-files-found: error
+
+  apk:
+    name: build release Android APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      # Chaquopy compiles the bundled Python sources with the same minor version it embeds.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Restore distribution signing key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/iduanju.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/iduanju.jks" >> "$GITHUB_ENV"
+          fi
+      - name: Build release APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        working-directory: android
+        shell: bash
+        run: |
+          chmod +x gradlew
+          for attempt in 1 2 3; do
+            ./gradlew :app:assembleRelease -Pidj.python=true --stacktrace && exit 0
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 20))
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+  desktop-macos:
+    name: build PC macOS DMG
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/rust
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Run Rust & Flutter desktop checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd desktop/rust && cargo test --locked && cargo build --locked --release)
+          (cd desktop && flutter pub get && flutter analyze && flutter test test/widget_test.dart)
+      - name: Build macOS release DMG
+        env:
+          PUSHED_TAG: ${{ inputs.tag || github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x desktop/scripts/build_macos.sh
+          desktop/scripts/build_macos.sh --dmg "$RUNNER_TEMP/dist-macos" "${PUSHED_TAG#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos
+          path: ${{ runner.temp }}/dist-macos/*.dmg
+          if-no-files-found: error
+
+  desktop-macos-intel:
+    name: build PC macOS DMG (Intel x86_64)
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/rust
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Assert runner is Intel x86_64
+        shell: bash
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          echo "Runner architecture: ${arch}"
+          test "${arch}" = "x86_64"
+      - name: Run Rust & Flutter desktop checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd desktop/rust && cargo test --locked && cargo build --locked --release)
+          (cd desktop && flutter pub get && flutter analyze && flutter test test/widget_test.dart)
+      - name: Build macOS Intel release DMG
+        env:
+          PUSHED_TAG: ${{ inputs.tag || github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x desktop/scripts/build_macos.sh
+          desktop/scripts/build_macos.sh --dmg "$RUNNER_TEMP/dist-macos-intel" "${PUSHED_TAG#v}"
+      - name: Verify Intel DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          dmg="$(ls "$RUNNER_TEMP"/dist-macos-intel/*.dmg)"
+          echo "DMG: ${dmg}"
+          ls -lh "${dmg}"
+          shasum -a 256 "${dmg}"
+          case "${dmg}" in
+            *x86_64.dmg) echo "Artifact name confirms x86_64 build." ;;
+            *) echo "ERROR: expected an x86_64 DMG name, got ${dmg}" >&2; exit 1 ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos-intel
+          path: ${{ runner.temp }}/dist-macos-intel/*.dmg
+          if-no-files-found: error
+
+  desktop-windows:
+    name: build PC Windows x64 ZIP
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/rust
+      # The windows-2025 image no longer ships `unzip` in Git bash, which flutter-action needs to
+      # extract the SDK zip whenever the tool cache misses (always the case for tag runs).
+      - name: Provide unzip for Flutter SDK extraction
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v unzip >/dev/null 2>&1; then exit 0; fi
+          shim="$(cygpath -u "$RUNNER_TEMP")/unzip-shim"
+          mkdir -p "$shim"
+          cat > "$shim/unzip" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          archive=""
+          dest="."
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -d) dest="$2"; shift 2 ;;
+              -*) shift ;;
+              *) archive="$1"; shift ;;
+            esac
+          done
+          if [ -x "/c/Program Files/7-Zip/7z.exe" ]; then
+            "/c/Program Files/7-Zip/7z.exe" x -y "-o${dest}" "${archive}" >/dev/null
+          else
+            tar xf "${archive}" -C "${dest}"
+          fi
+          SH
+          chmod +x "$shim/unzip"
+          echo "$RUNNER_TEMP\\unzip-shim" >> "$GITHUB_PATH"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Build Windows release installer EXE and portable ZIP
+        env:
+          PUSHED_TAG: ${{ inputs.tag || github.ref_name }}
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+          $ver = $env:PUSHED_TAG.TrimStart('v')
+          .\desktop\scripts\build_windows.ps1 -OutDir "$env:RUNNER_TEMP\dist-windows" -VersionLabel $ver
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows
+          path: |
+            ${{ runner.temp }}/dist-windows/*.zip
+            ${{ runner.temp }}/dist-windows/*-setup.exe
+          if-no-files-found: error
+
+  publish:
+    name: verify and publish GitHub Release
+    needs: [ios, apk, desktop-macos, desktop-macos-intel, desktop-windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PUSHED_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-unsigned
+          path: dist/ios
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-macos
+          path: dist/desktop-macos
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-macos-intel
+          path: dist/desktop-macos-intel
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-windows
+          path: dist/desktop-windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: dist/android
+      - name: Verify APK signature and manifest
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TOOLS=$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$TOOLS/apksigner" verify --verbose --print-certs dist/android/app-release.apk > apk-signature.txt
+          if [ "$HAS_KEYSTORE" = "true" ]; then
+            grep -qi 'a0750fb0907f21febe1ea3658ac595f4578d18cf9a8627ad59adfea37037c9c4' apk-signature.txt
+          fi
+          "$TOOLS/aapt" dump badging dist/android/app-release.apk > apk-manifest.txt
+      - name: Verify packages, stage unified assets, and compute checksums
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, pathlib, plistlib, re, zipfile
+
+          pushed_tag = os.environ['PUSHED_TAG'].strip()
+          assert re.fullmatch(r'v[0-9][0-9A-Za-z._-]{0,60}', pushed_tag), f'Unexpected tag: {pushed_tag}'
+          assert not pushed_tag.endswith('-android'), 'Trigger tag must not end with -android'
+
+          badging = pathlib.Path('apk-manifest.txt').read_text()
+          m = re.search(r"package: name='app.iduanju' versionCode='(\d+)' versionName='([\d.]+)-android'", badging)
+          assert m, f'Unexpected APK package/version: {badging[:300]}'
+          android_code, android_version = m.groups()
+
+          ipa_files = list(pathlib.Path('dist/ios').glob('*.ipa'))
+          assert len(ipa_files) == 1, f'Expected one IPA, found {ipa_files}'
+          ipa = ipa_files[0]
+          with zipfile.ZipFile(ipa) as archive:
+              assert archive.testzip() is None, 'Corrupt IPA'
+              info = plistlib.loads(archive.read('Payload/STV.app/Info.plist'))
+              assert info['CFBundleIdentifier'] == 'com.local.STV'
+              assert 'iPhoneOS' in info['CFBundleSupportedPlatforms']
+              assert archive.getinfo('Payload/STV.app/STV').file_size > 0
+          ios_version, ios_build = info['CFBundleShortVersionString'], info['CFBundleVersion']
+          assert re.fullmatch(r'\d+\.\d+(?:\.\d+)?', ios_version)
+          assert re.fullmatch(r'\d+', ios_build)
+
+          suffix_match = re.match(r'^v\d+(?:\.\d+)*(?:b\d+)?-([a-zA-Z0-9][a-zA-Z0-9._-]*)$', pushed_tag)
+          suffix = suffix_match.group(1) if suffix_match else ''
+          suffix_dash = f'-{suffix}' if suffix else ''
+
+          stage = pathlib.Path('dist/release')
+          stage.mkdir(parents=True, exist_ok=True)
+
+          ipa_dest = stage / ipa.name
+          ipa.rename(ipa_dest)
+
+          apk_dest = stage / f'iDuanJu-{android_version}{suffix_dash}-android.apk'
+          pathlib.Path('dist/android/app-release.apk').rename(apk_dest)
+
+          dmg_files = []
+          for dmg_dir, expected_arch in (
+              ('dist/desktop-macos', 'arm64'),
+              ('dist/desktop-macos-intel', 'x86_64'),
+          ):
+              matches = list(pathlib.Path(dmg_dir).glob('*.dmg'))
+              assert len(matches) == 1, f'Expected one macOS DMG in {dmg_dir}, found {matches}'
+              dmg = matches[0]
+              assert f'-macos-{expected_arch}.dmg' in dmg.name, (
+                  f'Expected {expected_arch} DMG in {dmg_dir}, got {dmg.name}'
+              )
+              assert dmg.stat().st_size > 5 * 1024 * 1024, f'Unexpectedly small DMG: {dmg.stat().st_size}'
+              dmg_dest = stage / dmg.name
+              dmg.rename(dmg_dest)
+              dmg_files.append(dmg_dest)
+
+          win_zips = list(pathlib.Path('dist/desktop-windows').glob('*.zip'))
+          assert len(win_zips) == 1, f'Expected one Windows ZIP, found {win_zips}'
+          win_zip = win_zips[0]
+          with zipfile.ZipFile(win_zip) as wz:
+              assert wz.testzip() is None, 'Corrupt Windows ZIP'
+              names = wz.namelist()
+              assert any(n.endswith('iduanju_desktop.exe') for n in names), 'Missing iduanju_desktop.exe in Windows ZIP'
+              assert any(n.endswith('idj_core.dll') for n in names), 'Missing idj_core.dll in Windows ZIP'
+              for required in ('flutter_windows.dll', 'libmpv-2.dll', 'msvcp140.dll',
+                               'vcruntime140.dll', 'vcruntime140_1.dll', 'data/icudtl.dat',
+                               'data/app.so', 'data/flutter_assets/AssetManifest.bin'):
+                  assert any(n.endswith('/' + required) for n in names), f'Missing {required} in Windows ZIP'
+          win_dest = stage / win_zip.name
+          win_zip.rename(win_dest)
+
+          win_exes = list(pathlib.Path('dist/desktop-windows').glob('*-setup.exe'))
+          assert len(win_exes) == 1, f'Expected one Windows installer EXE, found {win_exes}'
+          win_exe = win_exes[0]
+          assert win_exe.stat().st_size > 5 * 1024 * 1024, f'Unexpectedly small Windows installer EXE: {win_exe.stat().st_size}'
+          with win_exe.open('rb') as f:
+              assert f.read(2) == b'MZ', 'Windows installer EXE missing MZ PE header'
+          win_exe_dest = stage / win_exe.name
+          win_exe.rename(win_exe_dest)
+
+          sums = []
+          for package in (ipa_dest, apk_dest, *dmg_files, win_exe_dest, win_dest):
+              digest = hashlib.sha256(package.read_bytes()).hexdigest()
+              sums.append(f'{digest}  {package.name}\n')
+              print(f'Verified {package.name}: SHA256 {digest}')
+          (stage / 'SHA256SUMS.txt').write_text(''.join(sums))
+
+          with open(os.environ['GITHUB_ENV'], 'a') as out:
+              out.write(f'ANDROID_VERSION={android_version}\nANDROID_CODE={android_code}\n')
+              out.write(f'IOS_VERSION={ios_version}\nIOS_BUILD={ios_build}\n')
+              out.write(f'RELEASE_TAG={pushed_tag}\n')
+          PY
+      - name: Stage and publish unified Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_SHA=$(git rev-parse HEAD)
+          RUN_URL="https://github.com/$GH_REPO/actions/runs/${GITHUB_RUN_ID}"
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists; refusing to overwrite." >&2
+            exit 1
+          fi
+
+          NOTES_SRC=""
+          if [ -f "docs/releases/${PUSHED_TAG}.md" ]; then
+            NOTES_SRC="docs/releases/${PUSHED_TAG}.md"
+          fi
+
+          TITLE="i短剧 ${IOS_VERSION} (iOS / Android / macOS / Windows · ${RELEASE_TAG})"
+          INSTALL=$(printf '%s\n%s\n%s\n%s\n%s' \
+            "- **iOS**：包内版本 ${IOS_VERSION} build ${IOS_BUILD}（IPA 未签名，最低 iOS 16，请自签或巨魔安装）。" \
+            "- **Android**：包内版本 ${ANDROID_VERSION}-android（versionCode ${ANDROID_CODE}）。使用统一分发证书签名，可直接覆盖同签名旧版。" \
+            '- **macOS (Apple Silicon)**：下载文件名含 `arm64` 的 `.dmg`，将「i短剧」拖入「应用程序」；首次启动如提示已损坏，在终端运行一次 `xattr -cr /Applications/i短剧.app`。' \
+            '- **macOS (Intel)**：下载文件名含 `x86_64` 的 `.dmg`，安装方式同上。请根据芯片选择对应安装包，两者不可混用。' \
+            '- **Windows (x64 安装版，推荐)**：下载 `*-windows-x64-setup.exe` 双击安装，支持应用内自动更新与历史版本一键回退。' \
+            '- **Windows (x64 便携版)**：下载 `.zip` 解压后直接双击 `iduanju_desktop.exe` 运行（绿色便携包，内置 Rust 核心 `idj_core.dll` 与 `libmpv`）。')
+
+          if [ -n "$NOTES_SRC" ]; then
+            cp -- "$NOTES_SRC" release-notes.md
+            printf '\n---\n%s\n\n请选择 Assets 中的对应平台安装包（IPA / APK / DMG / EXE / ZIP），不要下载 Source code。SHA-256 见附件。\n构建源码：%s\n自动构建：%s\n' "$INSTALL" "$BUILD_SHA" "$RUN_URL" >> release-notes.md
+          else
+            cat > release-notes.md <<EOF
+          $TITLE
+
+          $INSTALL
+
+          请选择 Assets 中的对应平台安装包（IPA / APK / DMG / EXE / ZIP），不要下载 Source code。SHA-256 见附件。
+          构建源码：$BUILD_SHA
+          自动构建：$RUN_URL
+          EOF
+          fi
+
+          gh release create "$RELEASE_TAG" dist/release/* --target "$BUILD_SHA" --title "$TITLE" --notes-file release-notes.md --draft
+          gh release view "$RELEASE_TAG" --json assets > release-assets.json
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          assets = {a['name']: a for a in json.load(open('release-assets.json'))['assets']}
+          for file in pathlib.Path('dist/release').iterdir():
+              asset = assets[file.name]
+              assert asset['size'] == file.stat().st_size
+              digest = asset.get('digest')
+              if digest:
+                  assert digest == 'sha256:' + hashlib.sha256(file.read_bytes()).hexdigest()
+          PY
+
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease=false

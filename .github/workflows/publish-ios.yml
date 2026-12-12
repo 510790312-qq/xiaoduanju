@@ -1,0 +1,148 @@
+name: publish iOS
+
+# Builds only the unsigned iOS IPA on macOS and publishes an iOS-only GitHub Release
+# without triggering Android / macOS / Windows builds.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: New iOS-only release tag (for example v1.0.21-ios)
+        required: true
+        default: v1.0.21-ios
+
+permissions:
+  contents: write
+
+jobs:
+  ios:
+    name: build unsigned iOS IPA
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            DerivedDataRelease/SourcePackages
+          key: ${{ runner.os }}-swift-packages-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}
+          restore-keys: ${{ runner.os }}-swift-packages-
+      - name: Build unsigned IPA
+        env:
+          STV_RUN_TESTS: '0'
+          STV_BUILD_SIMULATOR: '0'
+        run: scripts/package.sh "$RUNNER_TEMP/dist"
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-logs
+          path: ${{ runner.temp }}/dist/logs/*.log
+          if-no-files-found: ignore
+      - name: Save resolved Swift packages
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            DerivedDataRelease/SourcePackages
+          key: ${{ runner.os }}-swift-packages-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-unsigned
+          path: |
+            ${{ runner.temp }}/dist/*.ipa
+          if-no-files-found: error
+
+  publish:
+    name: publish iOS Release
+    needs: [ios]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-unsigned
+          path: dist/ios
+      - name: Validate IPA and calculate checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?-ios$ ]]
+          python3 - <<'PY'
+          import hashlib, os, pathlib, plistlib, re, zipfile
+          files = list(pathlib.Path('dist/ios').glob('*.ipa'))
+          assert len(files) == 1, f'Expected one IPA, found {files}'
+          ipa = files[0]
+          tag_version = re.fullmatch(r'v(\d+\.\d+(?:\.\d+)?)-ios', os.environ['RELEASE_TAG']).group(1)
+          with zipfile.ZipFile(ipa) as archive:
+              assert archive.testzip() is None, 'Corrupt IPA'
+              info = plistlib.loads(archive.read('Payload/STV.app/Info.plist'))
+              assert info['CFBundleIdentifier'] == 'com.local.STV'
+              assert info['CFBundleShortVersionString'] == tag_version, (
+                  f"IPA version {info['CFBundleShortVersionString']} != tag version {tag_version}"
+              )
+              assert 'iPhoneOS' in info['CFBundleSupportedPlatforms']
+              assert archive.getinfo('Payload/STV.app/STV').file_size > 0
+              ios_version = info['CFBundleShortVersionString']
+              ios_build = info['CFBundleVersion']
+          digest = hashlib.sha256(ipa.read_bytes()).hexdigest()
+          pathlib.Path('dist/ios/SHA256SUMS.txt').write_text(f'{digest}  {ipa.name}\n')
+          print(f'Validated {ipa.name}: iOS {ios_version} build {ios_build}; SHA256 {digest}')
+          with open(os.environ['GITHUB_ENV'], 'a') as out:
+              out.write(f'IOS_VERSION={ios_version}\nIOS_BUILD={ios_build}\n')
+          PY
+      - name: Stage and publish iOS Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_SHA=$(git rev-parse HEAD)
+          RUN_URL="https://github.com/$GH_REPO/actions/runs/${GITHUB_RUN_ID}"
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists; refusing to overwrite." >&2
+            exit 1
+          fi
+
+          TITLE="i短剧 iOS ${IOS_VERSION} (${RELEASE_TAG})"
+          INSTALL="- **iOS**：包内版本 ${IOS_VERSION} build ${IOS_BUILD}（IPA 未签名，最低 iOS 16，请自签或巨魔安装）。"
+
+          if [ -f "docs/releases/${RELEASE_TAG}.md" ]; then
+            cp -- "docs/releases/${RELEASE_TAG}.md" ios-notes.md
+            printf '\n---\n%s\n\n请选择 Assets 中的 `.ipa` 安装包，不要下载 Source code。SHA-256 见附件。\n构建源码：%s\n自动构建：%s\n' "$INSTALL" "$BUILD_SHA" "$RUN_URL" >> ios-notes.md
+          else
+            cat > ios-notes.md <<EOF
+          $TITLE
+
+          $INSTALL
+
+          请选择 Assets 中的 \`.ipa\` 安装包，不要下载 Source code。SHA-256 见附件。
+          构建源码：$BUILD_SHA
+          自动构建：$RUN_URL
+          EOF
+          fi
+
+          gh release create "$RELEASE_TAG" dist/ios/* --target "$BUILD_SHA" --title "$TITLE" --notes-file ios-notes.md --draft
+          gh release view "$RELEASE_TAG" --json assets > ios-assets.json
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          assets = {a['name']: a for a in json.load(open('ios-assets.json'))['assets']}
+          for file in pathlib.Path('dist/ios').iterdir():
+              asset = assets[file.name]
+              assert asset['size'] == file.stat().st_size
+              digest = asset.get('digest')
+              if digest:
+                  assert digest == 'sha256:' + hashlib.sha256(file.read_bytes()).hexdigest()
+          PY
+
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease=false

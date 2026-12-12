@@ -1,0 +1,219 @@
+name: package
+
+# Packaging only builds and uploads artifacts. Regression tests live in the separate validation workflows.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    name: unsigned iOS package
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            DerivedDataRelease/SourcePackages
+          key: ${{ runner.os }}-swift-packages-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}
+          restore-keys: ${{ runner.os }}-swift-packages-
+      - name: Build unsigned IPA
+        env:
+          STV_RUN_TESTS: '0'
+          STV_BUILD_SIMULATOR: '0'
+        run: scripts/package.sh "$RUNNER_TEMP/dist"
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-logs
+          path: ${{ runner.temp }}/dist/logs/*.log
+          if-no-files-found: ignore
+      - name: Save resolved Swift packages
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            DerivedDataRelease/SourcePackages
+          key: ${{ runner.os }}-swift-packages-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-unsigned
+          path: |
+            ${{ runner.temp }}/dist/*.ipa
+          if-no-files-found: error
+
+  apk:
+    name: Android APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      # Chaquopy compiles the bundled Python sources with the same minor version it embeds.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Restore distribution signing key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/iduanju.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/iduanju.jks" >> "$GITHUB_ENV"
+          fi
+      - name: Build release APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        working-directory: android
+        shell: bash
+        run: |
+          chmod +x gradlew
+          for attempt in 1 2 3; do
+            ./gradlew :app:assembleRelease -Pidj.python=true --stacktrace && exit 0
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 20))
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+  desktop-macos:
+    name: PC macOS DMG
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/rust
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Build macOS release DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x desktop/scripts/build_macos.sh
+          desktop/scripts/build_macos.sh --dmg "$RUNNER_TEMP/dist-macos"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos
+          path: ${{ runner.temp }}/dist-macos/*.dmg
+          if-no-files-found: error
+
+  desktop-macos-intel:
+    name: PC macOS DMG (Intel x86_64)
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/rust
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Assert runner is Intel x86_64
+        shell: bash
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          echo "Runner architecture: ${arch}"
+          test "${arch}" = "x86_64"
+      - name: Run Rust & Flutter desktop checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd desktop/rust && cargo test --locked && cargo build --locked --release)
+          (cd desktop && flutter pub get && flutter analyze && flutter test test/widget_test.dart)
+      - name: Build macOS Intel release DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x desktop/scripts/build_macos.sh
+          desktop/scripts/build_macos.sh --dmg "$RUNNER_TEMP/dist-macos-intel"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos-intel
+          path: ${{ runner.temp }}/dist-macos-intel/*.dmg
+          if-no-files-found: error
+
+  desktop-windows:
+    name: PC Windows x64 ZIP
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/rust
+      # The windows-2025 image no longer ships `unzip` in Git bash, which flutter-action needs to
+      # extract the SDK zip whenever the tool cache misses (always the case for tag runs).
+      - name: Provide unzip for Flutter SDK extraction
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v unzip >/dev/null 2>&1; then exit 0; fi
+          shim="$(cygpath -u "$RUNNER_TEMP")/unzip-shim"
+          mkdir -p "$shim"
+          cat > "$shim/unzip" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          archive=""
+          dest="."
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -d) dest="$2"; shift 2 ;;
+              -*) shift ;;
+              *) archive="$1"; shift ;;
+            esac
+          done
+          if [ -x "/c/Program Files/7-Zip/7z.exe" ]; then
+            "/c/Program Files/7-Zip/7z.exe" x -y "-o${dest}" "${archive}" >/dev/null
+          else
+            tar xf "${archive}" -C "${dest}"
+          fi
+          SH
+          chmod +x "$shim/unzip"
+          echo "$RUNNER_TEMP\\unzip-shim" >> "$GITHUB_PATH"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Build Windows release installer EXE and portable ZIP
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+          .\desktop\scripts\build_windows.ps1 -OutDir "$env:RUNNER_TEMP\dist-windows"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows
+          path: |
+            ${{ runner.temp }}/dist-windows/*.zip
+            ${{ runner.temp }}/dist-windows/*-setup.exe
+          if-no-files-found: error
