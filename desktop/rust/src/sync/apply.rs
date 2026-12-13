@@ -215,17 +215,23 @@ fn cms_site(key: &str, f: &Fields) -> MacCmsSite {
 }
 
 fn upsert_subscription(list: &mut Vec<PluginSubscription>, url: &str, f: &Fields) {
-    let name = text(f, "name")
-        .filter(|n| !n.trim().is_empty())
-        .unwrap_or_else(|| url.to_string());
+    // Empty name stays empty (UI shows 「未命名订阅源」); never fall back to the URL.
+    let name = text(f, "name").unwrap_or_default();
     match list.iter_mut().find(|s| s.url == url) {
-        Some(sub) => sub.name = name,
+        // Keep the locally synced catalog/counts; only the name syncs.
+        Some(sub) => {
+            if !name.trim().is_empty() {
+                sub.name = name;
+            }
+        }
         None => list.push(PluginSubscription {
             url: url.to_string(),
             name,
             updated_at_ms: chrono::Utc::now().timestamp_millis(),
             plugin_count: 0,
             cms_count: 0,
+            plugins: Vec::new(),
+            cms: Vec::new(),
         }),
     }
 }

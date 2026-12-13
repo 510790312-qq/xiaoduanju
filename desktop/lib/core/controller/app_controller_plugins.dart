@@ -141,13 +141,25 @@ extension AppControllerPluginsExt on AppController {
           await core!.invoke('music.import_url', {'url': url});
           showToast('已导入音乐插件源');
         } else {
-          importingStatusText = '正在拉取插件订阅与脚本包…';
+          importingStatusText = '正在拉取插件订阅目录…';
           notifyListeners();
+          // Subscriptions default to not installing: only the catalog is
+          // stored, the user checks entries inside the source to install.
           final res = await core!.invoke('plugin.install_url', {
             'url': url,
+            'autoInstall': false,
           }) as Map<String, dynamic>;
-          final cnt = (res['installed'] as List?)?.length ?? 0;
-          showToast('已安装 $cnt 个插件');
+          final sub = res['subscription'];
+          if (sub is Map) {
+            final name = (sub['name'] ?? '').toString().trim();
+            final total = (sub['pluginCount'] as num?)?.toInt() ?? 0;
+            showToast(
+              '已添加订阅「${name.isEmpty ? '未命名订阅源' : name}」，共 $total 个插件，请在订阅源中勾选安装',
+            );
+          } else {
+            final cnt = (res['installed'] as List?)?.length ?? 0;
+            showToast('已安装 $cnt 个插件');
+          }
         }
         importingStatusText = '正在刷新片库快照…';
         notifyListeners();
@@ -171,12 +183,14 @@ extension AppControllerPluginsExt on AppController {
       try {
         final res = await core!.invoke('plugin.install_url', {
           'url': url.trim(),
+          'autoInstall': false,
         }) as Map<String, dynamic>;
         invalidateDiscoverCaches();
         await refreshSnapshot();
         await refreshLogs();
-        final cnt = (res['installed'] as List?)?.length ?? 0;
-        showToast('订阅已刷新，已同步 $cnt 个插件');
+        final sub = res['subscription'];
+        final total = sub is Map ? ((sub['pluginCount'] as num?)?.toInt() ?? 0) : 0;
+        showToast('订阅已刷新，共 $total 个插件（未自动安装）');
       } catch (e) {
         showToast('刷新订阅失败：$e');
       }
@@ -194,9 +208,44 @@ extension AppControllerPluginsExt on AppController {
     }
   }
 
+  /// Installs only the entries checked inside one subscription.
+  Future<void> installSubscriptionSelection(
+    PluginSubscription sub, {
+    required List<String> pluginIds,
+    required List<String> cmsApis,
+  }) async {
+    if (core == null || (pluginIds.isEmpty && cmsApis.isEmpty)) return;
+    await _runImportTask('正在安装所选插件…', () async {
+      try {
+        final res = await core!.invoke('plugin.install_subscription_plugins', {
+          'url': sub.url,
+          'pluginIds': pluginIds,
+          'cmsApis': cmsApis,
+        }) as Map<String, dynamic>;
+        invalidateDiscoverCaches();
+        await refreshSnapshot();
+        await refreshLogs();
+        final installed = (res['installed'] as List?)?.length ?? 0;
+        final cmsAdded = (res['cmsAdded'] as num?)?.toInt() ?? 0;
+        final failed = (res['failed'] as List?)?.length ?? 0;
+        final parts = <String>[
+          if (installed > 0) '已安装 $installed 个插件',
+          if (cmsAdded > 0) '已添加 $cmsAdded 个采集站',
+          if (failed > 0) '$failed 个失败',
+        ];
+        showToast(parts.isEmpty ? '没有可安装的所选内容' : parts.join('，'));
+        if (activeSourceId == null && videoSources.isNotEmpty) {
+          await selectHomeSource(videoSources.first.$1);
+        }
+      } catch (e) {
+        showToast('安装失败：$e');
+      }
+    });
+  }
+
   Future<void> refreshAllSubscriptions() async {
     if (core == null) return;
-    await _runImportTask('正在刷新订阅并检查插件更新…', () async {
+    await _runImportTask('正在刷新订阅目录…', () async {
       try {
         final res = await core!.invoke(
           'plugin.refresh_subscriptions',
@@ -204,7 +253,7 @@ extension AppControllerPluginsExt on AppController {
         invalidateDiscoverCaches();
         await refreshSnapshot();
         await refreshLogs();
-        showToast('订阅已刷新，已更新 ${res['refreshed'] ?? 0} 个插件');
+        showToast('已刷新 ${res['refreshed'] ?? 0} 个订阅，共 ${res['pluginCount'] ?? 0} 个插件（未自动安装）');
         if (activeSourceId != null) {
           await selectHomeSource(activeSourceId!);
         }

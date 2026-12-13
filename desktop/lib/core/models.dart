@@ -165,12 +165,62 @@ class InstalledPlugin {
   };
 }
 
+/// One plugin in a subscription catalog. Adding a subscription only stores
+/// the catalog; entries install when the user checks them in the source.
+class SubscriptionPluginEntry {
+  final String id;
+  final String name;
+  final String manifest;
+  final String? type;
+  final bool adult;
+  final String? version;
+  final String? description;
+
+  const SubscriptionPluginEntry({
+    required this.id,
+    required this.name,
+    required this.manifest,
+    this.type,
+    this.adult = false,
+    this.version,
+    this.description,
+  });
+
+  factory SubscriptionPluginEntry.fromJson(Map<String, dynamic> j) => SubscriptionPluginEntry(
+    id: (j['id'] ?? '').toString(),
+    name: (j['name'] ?? '').toString(),
+    manifest: (j['manifest'] ?? '').toString(),
+    type: j['type']?.toString(),
+    adult: j['adult'] == true,
+    version: j['version']?.toString(),
+    description: j['description']?.toString(),
+  );
+
+  String get displayName => name.trim().isEmpty ? id : name.trim();
+}
+
+class SubscriptionCmsEntry {
+  final String name;
+  final String api;
+  final bool adult;
+
+  const SubscriptionCmsEntry({required this.name, required this.api, this.adult = false});
+
+  factory SubscriptionCmsEntry.fromJson(Map<String, dynamic> j) => SubscriptionCmsEntry(
+    name: (j['name'] ?? '').toString(),
+    api: (j['api'] ?? '').toString(),
+    adult: j['adult'] == true,
+  );
+}
+
 class PluginSubscription {
   final String url;
   final String name;
   final int updatedAtMs;
   final int pluginCount;
   final int cmsCount;
+  final List<SubscriptionPluginEntry> plugins;
+  final List<SubscriptionCmsEntry> cms;
 
   const PluginSubscription({
     required this.url,
@@ -178,15 +228,43 @@ class PluginSubscription {
     required this.updatedAtMs,
     required this.pluginCount,
     this.cmsCount = 0,
+    this.plugins = const [],
+    this.cms = const [],
   });
 
   factory PluginSubscription.fromJson(Map<String, dynamic> j) => PluginSubscription(
     url: (j['url'] ?? '').toString(),
-    name: (j['name'] ?? '插件订阅').toString(),
+    name: (j['name'] ?? '').toString(),
     updatedAtMs: (j['updatedAtMs'] as num?)?.toInt() ?? 0,
     pluginCount: (j['pluginCount'] as num?)?.toInt() ?? 0,
     cmsCount: (j['cmsCount'] as num?)?.toInt() ?? 0,
+    plugins: ((j['plugins'] as List?) ?? const [])
+        .map((e) => SubscriptionPluginEntry.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList(),
+    cms: ((j['cms'] as List?) ?? const [])
+        .map((e) => SubscriptionCmsEntry.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList(),
   );
+
+  /// Subscription URLs are never shown; a blank (or legacy URL-as-name)
+  /// name falls back to a placeholder, not the address.
+  String get displayName {
+    final n = name.trim();
+    return (n.isEmpty || n == url.trim()) ? '未命名订阅源' : n;
+  }
+
+  List<SubscriptionPluginEntry> visiblePlugins(bool showAdult) =>
+      plugins.where((e) => showAdult || !e.adult).toList();
+
+  /// Total catalog plugins; legacy records without a catalog keep their
+  /// historical count until the next sync.
+  int totalCount(bool showAdult) => plugins.isEmpty ? pluginCount : visiblePlugins(showAdult).length;
+
+  /// Installed among the catalog, computed live from installed plugin ids.
+  /// Legacy records (no catalog) report their historical installed count.
+  int installedCountIn(Set<String> installedIds, bool showAdult) => plugins.isEmpty
+      ? pluginCount
+      : visiblePlugins(showAdult).where((e) => installedIds.contains(e.id)).length;
 }
 
 class PluginAccountProfile {

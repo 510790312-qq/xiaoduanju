@@ -33,12 +33,12 @@ void main() {
       'version': '1.0.19',
       'name': 'i短剧 1.0.19',
       'notes': '支持全端更新检测',
-      'assetUrl': 'https://github.com/my-name-is-alan/iDuanJu/releases/download/v1.0.19/app.dmg',
-      'downloadUrl': 'https://gh-proxy.com/https://github.com/my-name-is-alan/iDuanJu/releases/download/v1.0.19/app.dmg',
+      'assetUrl': 'https://github.com/510790312-qq/xiaoduanju/releases/download/v1.0.19/app.dmg',
+      'downloadUrl': 'https://gh-proxy.com/https://github.com/510790312-qq/xiaoduanju/releases/download/v1.0.19/app.dmg',
       'assetName': 'iDuanJu-1.0.19-macos-arm64.dmg',
       'assetSize': 45000000,
       'sha256': 'aabb',
-      'htmlUrl': 'https://github.com/my-name-is-alan/iDuanJu/releases/tag/v1.0.19',
+      'htmlUrl': 'https://github.com/510790312-qq/xiaoduanju/releases/tag/v1.0.19',
     });
     expect(rel.version, '1.0.19');
     expect(rel.downloadUrl, contains('gh-proxy.com'));

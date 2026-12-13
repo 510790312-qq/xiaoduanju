@@ -36,7 +36,7 @@ CloseApplications=force
 CloseApplicationsFilter=iduanju_desktop.exe
 RestartApplications=yes
 UninstallDisplayIcon={app}\iduanju_desktop.exe
-VersionInfoVersion=1.0.0.0
+VersionInfoVersion={#AppVersion}.0
 ; Allow seamless downgrade / rollback over a newer version
 DisableWelcomePage=no
 

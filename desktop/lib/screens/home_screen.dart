@@ -68,12 +68,15 @@ class _HomeScreenState extends State<HomeScreen> {
     final c = context.idj;
     final ctrl = widget.ctrl;
     final sources = ctrl.videoSources;
+    // Same window-derived metrics the shell sizes the titlebar/rail with,
+    // so the frozen folder strip sits exactly under the titlebar.
+    final metrics = IdjLayout.of(context);
 
     if (sources.isEmpty) {
       if (ctrl.allVideoSources.isNotEmpty) {
-        return _buildAllSourcesFoldedState(c, ctrl);
+        return _buildAllSourcesFoldedState(c, ctrl, metrics);
       }
-      return _buildCleanEmptyShell(context, c, ctrl);
+      return _buildCleanEmptyShell(context, c, ctrl, metrics);
     }
 
     final heroPicks = ctrl.homeItems.take(5).toList();
@@ -90,104 +93,31 @@ class _HomeScreenState extends State<HomeScreen> {
         final folderItem = activeFolder == null
             ? null
             : ctrl.homeTopBarItems.where((x) => x.kind == 'folder' && x.id == activeFolder.id).firstOrNull;
-        return Stack(
+        // Frozen folder strip: the folder member bar lives OUTSIDE the
+        // scrolling list, pinned directly under the (adaptive-height)
+        // titlebar, so it never scrolls away and never overlaps the bar.
+        // Column: titlebar spacer / folder strip / Expanded scroll content.
+        return Column(
           children: [
-            CustomScrollView(
+            SizedBox(height: metrics.titlebarHeight),
+            if (folderItem != null && folderItem.members.isNotEmpty)
+              _buildFolderStrip(context, c, ctrl, folderItem, metrics),
+            Expanded(
+              child: Stack(
+                children: [
+                  CustomScrollView(
               controller: _scrollCtrl,
               slivers: [
             // Full-bleed Ambient Cinema Hero Stage + Crisp Native-Ratio Portrait Poster Deck
             SliverToBoxAdapter(
-              child: _buildHero(context, c, ctrl, heroPicks, safeHeroIdx, box.maxWidth),
+              child: _buildHero(context, c, ctrl, heroPicks, safeHeroIdx, box.maxWidth, metrics),
             ),
-
-            // Active Folder Secondary Member Strip (Remembers Last Active Source + Right-Click Member Menu)
-            if (folderItem != null && folderItem.members.isNotEmpty)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 12, IdjLayout.contentRight, 0),
-                  child: HorizontalWheelScrollView(
-                    height: 36,
-                    child: Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.only(right: 10),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.folder_open_rounded, size: 16, color: c.accent),
-                              const SizedBox(width: 5),
-                              Text('${folderItem.label}:', style: TextStyle(color: c.text, fontSize: IdjLayout.folderFontSize, fontWeight: IdjLayout.folderFontWeight)),
-                            ],
-                          ),
-                        ),
-                        ...folderItem.members.map((m) {
-                          final mOn = ctrl.activeSourceId == m.$1;
-                          return Padding(
-                            padding: const EdgeInsets.only(right: 7),
-                            child: GestureDetector(
-                              onSecondaryTapDown: (d) async {
-                                final act = await showIdjCornerMenu<String>(
-                                  context: context,
-                                  globalPosition: d.globalPosition,
-                                  backgroundColor: c.elevated,
-                                  borderColor: c.hairline,
-                                  entries: [
-                                    IdjCornerMenuEntry(
-                                      value: 'out',
-                                      child: Text('移出文件夹到顶栏', style: TextStyle(color: c.text, fontSize: 12.8)),
-                                    ),
-                                    const IdjCornerMenuEntry(
-                                      value: 'disable',
-                                      child: Text('停用该片源', style: TextStyle(color: Color(0xFFFF453A), fontSize: 12.8)),
-                                    ),
-                                  ],
-                                );
-                                if (act == 'out') {
-                                  await ctrl.removeSourceFromHomeFolder(m.$1);
-                                } else if (act == 'disable') {
-                                  await ctrl.disableSourceById(m.$1);
-                                }
-                              },
-                              child: YMControlSurface(
-                                radius: 999,
-                                focused: mOn,
-                                padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
-                                onTap: () {
-                                  setState(() => _heroIdx = 0);
-                                  ctrl.selectSourceInFolder(folderItem.id, m.$1);
-                                },
-                                child: Text(
-                                  m.$2,
-                                  style: TextStyle(
-                                    color: mOn ? c.accent : c.secondary,
-                                    fontSize: 12.5,
-                                    fontWeight: mOn ? FontWeight.w700 : FontWeight.w500,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          );
-                        }),
-                        YMControlSurface(
-                          radius: 999,
-                          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                          onTap: () {
-                            ctrl.editingHomeFolderId = folderItem.id;
-                            ctrl.setSourceManageOpen(true);
-                          },
-                          child: Text('+ 管理组', style: TextStyle(color: c.secondary, fontSize: 12, fontWeight: FontWeight.w600)),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
 
             // Grouped Board Tabs (e.g. 全部 / 真人剧 / 漫剧 / AI剧) + Quick Jump to 筛选 & 剧星榜
             if (groups.isNotEmpty || ctrl.filterCapablePlugins.isNotEmpty || ctrl.peopleRankPlugins.isNotEmpty)
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 14, IdjLayout.contentRight, 4),
+                  padding: EdgeInsets.fromLTRB(metrics.contentLeft, 14, metrics.contentRight, 4),
                   child: Row(
                     children: [
                       if (groups.isNotEmpty)
@@ -281,7 +211,7 @@ class _HomeScreenState extends State<HomeScreen> {
             if (subCats.isNotEmpty)
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 10, IdjLayout.contentRight, 4),
+                  padding: EdgeInsets.fromLTRB(metrics.contentLeft, 10, metrics.contentRight, 4),
                   child: HorizontalWheelScrollView(
                     height: 36,
                     child: Row(
@@ -318,7 +248,7 @@ class _HomeScreenState extends State<HomeScreen> {
             if (ctrl.history.isNotEmpty)
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 22, IdjLayout.contentRight, 8),
+                  padding: EdgeInsets.fromLTRB(metrics.contentLeft, 22, metrics.contentRight, 8),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -365,7 +295,7 @@ class _HomeScreenState extends State<HomeScreen> {
             // Poster Wall Header
             SliverToBoxAdapter(
               child: Padding(
-                padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 16, IdjLayout.contentRight, 12),
+                padding: EdgeInsets.fromLTRB(metrics.contentLeft, 16, metrics.contentRight, 12),
                 child: YMDoodleSectionHeader(
                   title: activeCat?.name ?? '精选片库',
                   note: ctrl.homeItems.isNotEmpty ? '${ctrl.homeItems.length} 部' : null,
@@ -379,13 +309,13 @@ class _HomeScreenState extends State<HomeScreen> {
                   columns: cols,
                   count: cols * 2,
                   aspectRatio: 0.57,
-                  padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 0, IdjLayout.contentRight, 48),
+                  padding: EdgeInsets.fromLTRB(metrics.contentLeft, 0, metrics.contentRight, 48),
                 ),
               )
             else if (ctrl.homeError != null)
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 20, IdjLayout.contentRight, 40),
+                  padding: EdgeInsets.fromLTRB(metrics.contentLeft, 20, metrics.contentRight, 40),
                   child: YMControlSurface(
                     radius: 16,
                     padding: const EdgeInsets.all(20),
@@ -415,7 +345,7 @@ class _HomeScreenState extends State<HomeScreen> {
               )
             else ...[
               SliverPadding(
-                padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 0, IdjLayout.contentRight, 24),
+                padding: EdgeInsets.fromLTRB(metrics.contentLeft, 0, metrics.contentRight, 24),
                 sliver: SliverGrid(
                   delegate: SliverChildBuilderDelegate(
                     (_, i) => MediaPosterCard(
@@ -435,7 +365,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 4, IdjLayout.contentRight, 108),
+                  padding: EdgeInsets.fromLTRB(metrics.contentLeft, 4, metrics.contentRight, 108),
                   child: Center(
                     child: ctrl.loadingMoreHome
                         ? const YMLoadMoreSkeletonPill(label: '正在加载更多剧集…')
@@ -526,9 +456,131 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
               ),
             ),
+                ],
+              ),
+            ),
           ],
         );
       },
+    );
+  }
+
+  /// Active-folder member strip, frozen directly under the titlebar.
+  /// Opaque mode-following background + hairline, horizontal scrolling
+  /// retained; remembers the last active source, right-click member menu.
+  Widget _buildFolderStrip(
+    BuildContext context,
+    IdjColors c,
+    AppController ctrl,
+    ({String kind, String id, String label, int count, String icon, List<(String, String, String)> members}) folderItem,
+    IdjLayoutMetrics metrics,
+  ) {
+    final w = metrics.size.width;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: c.bg,
+        border: Border(bottom: BorderSide(color: c.hairline)),
+      ),
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          metrics.contentLeft,
+          metrics.folderStripVerticalPadding,
+          metrics.contentRight,
+          metrics.folderStripVerticalPadding,
+        ),
+        child: HorizontalWheelScrollView(
+          height: metrics.folderStripInnerHeight,
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.only(right: 10),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.folder_open_rounded, size: 16, color: c.accent),
+                    const SizedBox(width: 5),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: (w * 0.16).clamp(110.0, 200.0)),
+                      child: Text(
+                        '${folderItem.label}:',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: c.text,
+                          fontSize: metrics.folderFontSize,
+                          fontWeight: IdjLayout.folderFontWeight,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              ...folderItem.members.map((m) {
+                final mOn = ctrl.activeSourceId == m.$1;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 7),
+                  child: GestureDetector(
+                    onSecondaryTapDown: (d) async {
+                      final act = await showIdjCornerMenu<String>(
+                        context: context,
+                        globalPosition: d.globalPosition,
+                        backgroundColor: c.elevated,
+                        borderColor: c.hairline,
+                        entries: [
+                          IdjCornerMenuEntry(
+                            value: 'out',
+                            child: Text('移出文件夹到顶栏', style: TextStyle(color: c.text, fontSize: 12.8)),
+                          ),
+                          const IdjCornerMenuEntry(
+                            value: 'disable',
+                            child: Text('停用该片源', style: TextStyle(color: Color(0xFFFF453A), fontSize: 12.8)),
+                          ),
+                        ],
+                      );
+                      if (act == 'out') {
+                        await ctrl.removeSourceFromHomeFolder(m.$1);
+                      } else if (act == 'disable') {
+                        await ctrl.disableSourceById(m.$1);
+                      }
+                    },
+                    child: YMControlSurface(
+                      radius: 999,
+                      focused: mOn,
+                      padding: EdgeInsets.symmetric(horizontal: (w * 0.01).clamp(10.0, 13.0), vertical: 6),
+                      onTap: () {
+                        setState(() => _heroIdx = 0);
+                        ctrl.selectSourceInFolder(folderItem.id, m.$1);
+                      },
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(maxWidth: (w * 0.16).clamp(110.0, 200.0)),
+                        child: Text(
+                          m.$2,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: mOn ? c.accent : c.secondary,
+                            fontSize: 12.5,
+                            fontWeight: mOn ? FontWeight.w700 : FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }),
+              YMControlSurface(
+                radius: 999,
+                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                onTap: () {
+                  ctrl.editingHomeFolderId = folderItem.id;
+                  ctrl.setSourceManageOpen(true);
+                },
+                child: Text('+ 管理组', style: TextStyle(color: c.secondary, fontSize: 12, fontWeight: FontWeight.w600)),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -539,6 +591,7 @@ class _HomeScreenState extends State<HomeScreen> {
     List<MediaItem> picks,
     int activeIdx,
     double viewportWidth,
+    IdjLayoutMetrics metrics,
   ) {
     final item = picks.isEmpty ? null : picks[activeIdx];
     final totalPicks = picks.length;
@@ -621,9 +674,9 @@ class _HomeScreenState extends State<HomeScreen> {
           // 2) Editorial Left Info + Crisp Native 2:3 Portrait Poster Deck on Right
           if (item != null)
             Positioned(
-              left: IdjLayout.contentLeft,
-              right: 36,
-              top: IdjLayout.contentTop,
+              left: metrics.contentLeft,
+              right: (viewportWidth * 0.025).clamp(20.0, 36.0),
+              top: 12,
               bottom: 28,
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
@@ -875,9 +928,9 @@ class _HomeScreenState extends State<HomeScreen> {
             )
           else if (ctrl.loadingHome)
             Positioned(
-              left: IdjLayout.contentLeft,
-              right: 36,
-              top: 66,
+              left: metrics.contentLeft,
+              right: (viewportWidth * 0.025).clamp(20.0, 36.0),
+              top: 12,
               bottom: 20,
               child: const YMShimmerScope(
                 child: Row(
@@ -917,8 +970,10 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildAllSourcesFoldedState(IdjColors c, AppController ctrl) {
-    return Center(
+  Widget _buildAllSourcesFoldedState(IdjColors c, AppController ctrl, IdjLayoutMetrics metrics) {
+    return Padding(
+      padding: EdgeInsets.only(top: metrics.titlebarHeight, left: metrics.contentLeft),
+      child: Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 460),
         child: YMDockSurface(
@@ -961,10 +1016,11 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
       ),
+      ),
     );
   }
 
-  Widget _buildCleanEmptyShell(BuildContext context, IdjColors c, AppController ctrl) {
+  Widget _buildCleanEmptyShell(BuildContext context, IdjColors c, AppController ctrl, IdjLayoutMetrics metrics) {
     return Stack(
       children: [
         Positioned(
@@ -986,7 +1042,7 @@ class _HomeScreenState extends State<HomeScreen> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 680),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(96, 60, 48, 48),
+              padding: EdgeInsets.fromLTRB(metrics.contentLeft + 20, metrics.titlebarHeight, 48, 48),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,

@@ -3,6 +3,7 @@ use super::CoreEngine;
 use crate::maccms_tvbox::{cms_site_key, normalize_maccms_api};
 use crate::models::{
     InstalledPlugin, MacCmsSite, MediaItem, PluginArchive, PluginManifest, PluginSubscription, PluginType,
+    SubscriptionCmsEntry, SubscriptionPluginEntry,
 };
 use crate::plugin_runtime::{cookie_header_for_url, load_plugin_cookies};
 use crate::proxy::{cover_pipeline_required, ProxyTicket};
@@ -263,7 +264,202 @@ impl CoreEngine {
         Ok(json!({ "installed": [installed] }))
     }
 
-    pub(super) async fn install_from_url(&self, url_str: &str) -> Result<Value, (String, String)> {
+    /// Parses a subscription catalog without installing anything. Entries are
+    /// deduplicated by id (first wins); manifest URLs resolve against the
+    /// subscription URL. A missing name stays empty — the UI shows
+    /// 「未命名订阅源」 instead of exposing the URL.
+    fn parse_subscription_catalog(
+        val: &Value,
+        base: &Url,
+    ) -> (String, Vec<SubscriptionPluginEntry>, Vec<SubscriptionCmsEntry>) {
+        let name = str_field(val.get("name"));
+        let mut plugins: Vec<SubscriptionPluginEntry> = Vec::new();
+        if let Some(arr) = val.get("plugins").and_then(|v| v.as_array()) {
+            for entry in arr {
+                let mut murl = str_field(entry.get("manifest"));
+                if murl.is_empty() {
+                    murl = str_field(entry.get("url"));
+                }
+                if murl.is_empty() {
+                    continue;
+                }
+                let Ok(full) = base.join(&murl) else { continue };
+                let manifest = full.to_string();
+                let mut id = str_field(entry.get("id"));
+                if id.is_empty() {
+                    // Legacy entries without an id: deterministic placeholder,
+                    // patched to the real plugin id once the user installs it.
+                    use std::collections::hash_map::DefaultHasher;
+                    use std::hash::{Hash, Hasher};
+                    let mut h = DefaultHasher::new();
+                    manifest.hash(&mut h);
+                    id = format!("sub-entry-{:x}", h.finish());
+                }
+                if plugins.iter().any(|p| p.id == id) {
+                    continue;
+                }
+                let entry_name = str_field(entry.get("name"));
+                plugins.push(SubscriptionPluginEntry {
+                    name: if entry_name.is_empty() { id.clone() } else { entry_name },
+                    id,
+                    manifest,
+                    kind: opt_str_field(entry.get("type")),
+                    adult: entry.get("adult").and_then(|v| v.as_bool()),
+                    version: opt_str_field(entry.get("version")),
+                    description: opt_str_field(entry.get("description")),
+                });
+            }
+        }
+        let mut cms: Vec<SubscriptionCmsEntry> = Vec::new();
+        if let Some(arr) = val.get("cms").and_then(|v| v.as_array()) {
+            for c in arr {
+                let api = normalize_maccms_api(&str_field(c.get("api")));
+                if Url::parse(&api).is_err() || cms.iter().any(|x| x.api == api) {
+                    continue;
+                }
+                cms.push(SubscriptionCmsEntry {
+                    name: str_field(c.get("name")),
+                    api,
+                    adult: c.get("adult").and_then(|v| v.as_bool()),
+                });
+            }
+        }
+        (name, plugins, cms)
+    }
+
+    /// Adds selected catalog CMS entries to the site list (dedup by key/api).
+    fn add_subscription_cms(&self, entries: &[SubscriptionCmsEntry], origin_name: &str) -> usize {
+        let mut added = 0usize;
+        let mut s = self.store.write();
+        let allow_insecure = s.state.settings.allow_insecure_plugin_urls;
+        for c in entries {
+            let api = normalize_maccms_api(&c.api);
+            let Ok(u) = Url::parse(&api) else { continue };
+            if !allow_insecure && is_blocked_private_host(u.host_str().unwrap_or("")) {
+                continue;
+            }
+            let key = cms_site_key(&api);
+            if s.state
+                .maccms_sites
+                .iter()
+                .any(|x| x.key == key || normalize_maccms_api(&x.api) == api)
+            {
+                continue;
+            }
+            s.state.maccms_sites.push(MacCmsSite {
+                key,
+                name: if c.name.trim().is_empty() {
+                    u.host_str().unwrap_or("采集站").to_string()
+                } else {
+                    c.name.clone()
+                },
+                api,
+                adult: c.adult.unwrap_or(false),
+                enabled: true,
+                origin: Some(origin_name.to_string()),
+            });
+            added += 1;
+        }
+        if added > 0 {
+            let _ = s.save();
+        }
+        added
+    }
+
+    /// Installs only the entries the user checked inside one subscription
+    /// (plugins by catalog id, CMS sites by api). Already-installed entries
+    /// are reinstalled/updated in place.
+    pub(super) async fn install_subscription_selection(
+        &self,
+        url_str: &str,
+        plugin_ids: &[String],
+        cms_apis: &[String],
+    ) -> Result<Value, (String, String)> {
+        let sub = self
+            .store
+            .read()
+            .state
+            .subscriptions
+            .iter()
+            .find(|x| x.url == url_str)
+            .cloned()
+            .ok_or(("E_NOT_FOUND".into(), "订阅不存在，请先添加或同步订阅".into()))?;
+        if sub.plugins.is_empty() && sub.cms.is_empty() {
+            return Err(("E_NOT_FOUND".into(), "订阅目录为空，请先同步该订阅".into()));
+        }
+        let mut installed_list: Vec<Value> = Vec::new();
+        let mut failed: Vec<Value> = Vec::new();
+        for pid in plugin_ids {
+            let Some(entry) = sub.plugins.iter().find(|p| &p.id == pid) else {
+                failed.push(json!({ "id": pid, "error": "目录中不存在该插件" }));
+                continue;
+            };
+            match self.install_from_url(&entry.manifest, false).await {
+                Ok(res) => {
+                    if let Some(arr) = res.get("installed").and_then(|v| v.as_array()) {
+                        // Patch placeholder catalog ids to the real plugin id
+                        // so installed counts stay exact.
+                        for inst in arr {
+                            let real_id = str_field(inst.get("id"));
+                            if !real_id.is_empty() && real_id != entry.id {
+                                let mut s = self.store.write();
+                                if let Some(stored) =
+                                    s.state.subscriptions.iter_mut().find(|x| x.url == url_str)
+                                {
+                                    if let Some(e) =
+                                        stored.plugins.iter_mut().find(|p| p.id == entry.id)
+                                    {
+                                        e.id = real_id;
+                                        let real_name =
+                                            str_field(inst.pointer("/manifest/name"));
+                                        if !real_name.is_empty() {
+                                            e.name = real_name;
+                                        }
+                                        e.version =
+                                            opt_str_field(inst.pointer("/manifest/version"));
+                                    }
+                                }
+                                let _ = s.save();
+                            }
+                        }
+                        if arr.is_empty() {
+                            failed.push(json!({ "id": pid, "error": "该条目不是可安装的插件包" }));
+                        }
+                        installed_list.extend(arr.clone());
+                    } else {
+                        failed.push(json!({ "id": pid, "error": "该条目不是可安装的插件包" }));
+                    }
+                }
+                Err((_, msg)) => failed.push(json!({ "id": pid, "error": msg })),
+            }
+        }
+        let cms_selected: Vec<SubscriptionCmsEntry> = sub
+            .cms
+            .iter()
+            .filter(|c| cms_apis.iter().any(|a| normalize_maccms_api(a) == c.api))
+            .cloned()
+            .collect();
+        let cms_added = if cms_selected.is_empty() {
+            0
+        } else {
+            self.add_subscription_cms(&cms_selected, &sub.name)
+        };
+        Ok(json!({
+            "installed": installed_list,
+            "cmsAdded": cms_added,
+            "failed": failed,
+        }))
+    }
+
+    /// `auto_install` only affects subscription JSON: when false (the default
+    /// everywhere in the UI) adding/refreshing a subscription stores its
+    /// catalog and installs nothing; a single plugin/manifest URL is an
+    /// explicit install and always installs.
+    pub(super) async fn install_from_url(
+        &self,
+        url_str: &str,
+        auto_install: bool,
+    ) -> Result<Value, (String, String)> {
         let parsed =
             Url::parse(url_str).map_err(|_| ("E_PARSE".into(), "请输入有效的 HTTP/HTTPS 链接".into()))?;
         let allow_insecure = self.store.read().state.settings.allow_insecure_plugin_urls;
@@ -315,88 +511,52 @@ impl CoreEngine {
                 serde_json::to_string(&archive).map_err(|e| ("E_INTERNAL".into(), e.to_string()))?;
             return self.install_plugin_archive_text(&arch_text, Some(url_str.to_string()));
         }
-        // Case 3: Subscription JSON `{ name, plugins: [...], cms: [...] }`
+        // Case 3: Subscription JSON `{ name, plugins: [...], cms: [...] }`.
+        // Default (`auto_install == false`): store the catalog only — the user
+        // checks entries inside the subscription to install them.
         if val.get("plugins").and_then(|v| v.as_array()).is_some()
             || val.get("cms").and_then(|v| v.as_array()).is_some()
         {
-            let sub_name = val
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("插件订阅")
-                .to_string();
-            let mut installed_list = Vec::new();
-            if let Some(plugins_arr) = val.get("plugins").and_then(|v| v.as_array()) {
-                for entry in plugins_arr {
-                    let murl = entry
-                        .get("manifest")
-                        .or_else(|| entry.get("url"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    if murl.is_empty() {
-                        continue;
-                    }
-                    if let Ok(full_u) = parsed.join(murl) {
-                        if let Ok(res) = Box::pin(self.install_from_url(full_u.as_str())).await {
-                            if let Some(arr) = res.get("installed").and_then(|v| v.as_array()) {
-                                installed_list.extend(arr.clone());
-                            }
-                        }
-                    }
-                }
-            }
-            let mut cms_added = 0usize;
-            if let Some(cms_arr) = val.get("cms").and_then(|v| v.as_array()) {
-                let mut s = self.store.write();
-                let allow_insecure = s.state.settings.allow_insecure_plugin_urls;
-                for c in cms_arr {
-                    let api = normalize_maccms_api(&str_field(c.get("api")));
-                    let Ok(u) = Url::parse(&api) else { continue };
-                    if !allow_insecure && is_blocked_private_host(u.host_str().unwrap_or("")) {
-                        continue;
-                    }
-                    let raw_key = str_field(c.get("key"));
-                    let key = if raw_key.is_empty() {
-                        cms_site_key(&api)
-                    } else {
-                        raw_key
-                    };
-                    if s.state
-                        .maccms_sites
-                        .iter()
-                        .any(|x| x.key == key || normalize_maccms_api(&x.api) == api)
-                    {
-                        continue;
-                    }
-                    let name = str_field(c.get("name"));
-                    s.state.maccms_sites.push(MacCmsSite {
-                        key,
-                        name: if name.is_empty() {
-                            u.host_str().unwrap_or("采集站").to_string()
-                        } else {
-                            name
-                        },
-                        api,
-                        adult: c.get("adult").and_then(|v| v.as_bool()).unwrap_or(false),
-                        enabled: true,
-                        origin: Some(sub_name.clone()),
-                    });
-                    cms_added += 1;
-                }
-                let _ = s.save();
-            }
+            let (sub_name, catalog_plugins, catalog_cms) =
+                Self::parse_subscription_catalog(&val, &parsed);
+            let plugin_count = catalog_plugins.len();
+            let cms_count = catalog_cms.len();
             {
                 let mut s = self.store.write();
                 s.state.subscriptions.retain(|x| x.url != url_str);
                 s.state.subscriptions.push(PluginSubscription {
                     url: url_str.to_string(),
-                    name: sub_name,
+                    name: sub_name.clone(),
                     updated_at_ms: chrono::Utc::now().timestamp_millis(),
-                    plugin_count: installed_list.len(),
-                    cms_count: cms_added,
+                    plugin_count,
+                    cms_count,
+                    plugins: catalog_plugins.clone(),
+                    cms: catalog_cms.clone(),
                 });
                 let _ = s.save();
             }
-            return Ok(json!({ "installed": installed_list, "cmsAdded": cms_added }));
+            let mut installed_list = Vec::new();
+            let mut cms_added = 0usize;
+            if auto_install {
+                let ids: Vec<String> = catalog_plugins.iter().map(|p| p.id.clone()).collect();
+                let apis: Vec<String> = catalog_cms.iter().map(|c| c.api.clone()).collect();
+                if let Ok(res) = Box::pin(self.install_subscription_selection(url_str, &ids, &apis)).await {
+                    if let Some(arr) = res.get("installed").and_then(|v| v.as_array()) {
+                        installed_list = arr.clone();
+                    }
+                    cms_added = res.get("cmsAdded").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                }
+            }
+            return Ok(json!({
+                "installed": installed_list,
+                "cmsAdded": cms_added,
+                "autoInstall": auto_install,
+                "subscription": {
+                    "name": sub_name,
+                    "pluginCount": plugin_count,
+                    "cmsCount": cms_count,
+                },
+            }));
         }
         Err(("E_PARSE".into(), "无法识别的插件或订阅格式".into()))
     }
@@ -416,5 +576,45 @@ impl CoreEngine {
         let script = s.read_plugin_entry(&pl).map_err(|e| ("E_IO".into(), e))?;
         let dir = s.plugin_dir(&pl.id);
         Ok((pl, script, dir))
+    }
+}
+
+#[cfg(test)]
+mod subscription_catalog_tests {
+    use super::*;
+
+    #[test]
+    fn catalog_parse_dedups_and_resolves_without_installing() {
+        let val: Value = serde_json::from_str(
+            r#"{
+                "plugins": [
+                    {"id":"demo","name":"Demo","manifest":"plugins/demo/manifest.json","type":"video","version":"1.2.0"},
+                    {"id":"demo","name":"Dupe","manifest":"plugins/dupe/manifest.json"},
+                    {"id":"bad"},
+                    {"manifest":"https://cdn.example.org/a.idjplugin"}
+                ],
+                "cms": [
+                    {"name":"站","api":"https://cms.example.org/api.php/provide/vod/"},
+                    {"name":"站2","api":"https://cms.example.org/api.php/provide/vod/"},
+                    {"api":"not a url"}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let base = Url::parse("https://example.org/sub/list.json").unwrap();
+        let (name, plugins, cms) = CoreEngine::parse_subscription_catalog(&val, &base);
+        // Missing name stays empty so the UI shows 「未命名订阅源」, not the URL.
+        assert_eq!(name, "");
+        assert_eq!(plugins.len(), 2);
+        assert_eq!(plugins[0].id, "demo");
+        assert_eq!(
+            plugins[0].manifest,
+            "https://example.org/sub/plugins/demo/manifest.json"
+        );
+        assert_eq!(plugins[0].version.as_deref(), Some("1.2.0"));
+        // Id-less legacy entry gets a stable placeholder id.
+        assert!(plugins[1].id.starts_with("sub-entry-"));
+        assert_eq!(cms.len(), 1);
+        assert_eq!(cms[0].name, "站");
     }
 }

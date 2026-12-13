@@ -221,13 +221,16 @@ class AppController extends ChangeNotifier {
   PendingDomainAuthRequest? pendingDomainAuth;
   AppReleaseInfo? availableUpdate;
   bool checkingUpdate = false;
+  // Adult-content gesture: 5 consecutive taps on the rail '我的' item.
+  int _profileTapCount = 0;
+  DateTime? _profileTapWindowStart;
   bool showReleaseListModal = false;
   bool loadingReleaseList = false;
   String? releaseListError;
   List<AppReleaseInfo> releaseList = const [];
   bool isInstalledWindows = false;
   String? installingReleaseTag;
-  String get appVersion => (core?.appVersion.isNotEmpty ?? false) ? core!.appVersion : '1.0.26';
+  String get appVersion => (core?.appVersion.isNotEmpty ?? false) ? core!.appVersion : '1.0.0';
   final Map<String, Future<bool>> _inflightDomainAuth = {};
   final Map<String, DateTime> _deniedDomainAuthUntil = {};
   Future<void> _domainDialogSerial = Future.value();

@@ -1,7 +1,7 @@
 part of '../desktop_shell.dart';
 
 extension _DesktopShellChromeExt on _DesktopShellState {
-  Widget _buildTopTitlebar(IdjColors c, AppController ctrl, bool inPlayer) {
+  Widget _buildTopTitlebar(IdjColors c, AppController ctrl, bool inPlayer, IdjLayoutMetrics metrics) {
     final sources = ctrl.videoSources;
     final topItems = ctrl.homeTopBarItems;
     final allSources = ctrl.allVideoSources;
@@ -11,46 +11,64 @@ extension _DesktopShellChromeExt on _DesktopShellState {
         ctrl.inspectingDetail == null &&
         ctrl.inspectingActor == null &&
         allSources.isNotEmpty;
+    final w = metrics.size.width;
+    // Small-window degradation: secondary text drops out first, then the
+    // search pill collapses to an icon; the source/folder strip always
+    // keeps its horizontal scrolling instead of squeezing its labels.
+    final compact = metrics.compact;
+    final veryCompact = metrics.veryCompact;
 
     // Opaque nav bar: background follows light/dark mode so content scrolling
-    // underneath never shows through; height keeps a small breathing space
-    // like the left rail module.
+    // underneath never shows through. Height/widths are window-derived
+    // (see IdjLayoutMetrics), never fixed: the bar shrinks on small windows
+    // and keeps its breathing space on large ones.
     return DecoratedBox(
       decoration: BoxDecoration(
         color: c.bg,
         border: Border(bottom: BorderSide(color: c.hairline)),
       ),
-      child: SizedBox(
-      height: IdjLayout.titlebarHeight,
       child: Stack(
         fit: StackFit.expand,
         children: [
           WindowDragSurface(ctrl: ctrl),
           Container(
-            padding: EdgeInsets.only(left: Platform.isMacOS ? 84 : 16, right: Platform.isMacOS ? 18 : 10),
+            // macOS left inset reserves room for the OS traffic lights.
+            padding: EdgeInsets.only(
+              left: Platform.isMacOS ? 84 : (w * 0.012).clamp(12.0, 16.0),
+              right: Platform.isMacOS ? (w * 0.014).clamp(12.0, 18.0) : (w * 0.008).clamp(8.0, 10.0),
+            ),
             alignment: Alignment.center,
             child: Row(
               children: [
                 ClipRRect(
                   borderRadius: BorderRadius.circular(7),
-                  child: Image.asset('assets/app_icon.png', width: 22, height: 22),
+                  child: Image.asset('assets/app_icon.png', width: metrics.logoSize, height: metrics.logoSize),
                 ),
-                const SizedBox(width: 8),
-                Text(
-                  'X短剧',
-                  style: TextStyle(color: c.text, fontSize: 14, fontWeight: FontWeight.w800),
-                ),
-                const SizedBox(width: 14),
+                if (!veryCompact) ...[
+                  SizedBox(width: metrics.navGap),
+                  Text(
+                    'X短剧',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: c.text, fontSize: metrics.titleFontSize, fontWeight: FontWeight.w800),
+                  ),
+                ],
+                SizedBox(width: metrics.navGap + 4),
                 // Source channels on Home (direct mouse-wheel horizontal scroll + left/right arrows + Manage modal!)
                 if (showHomeSourceBar) ...[
                   Expanded(
                     child: topItems.isEmpty
                         ? Align(
                             alignment: Alignment.centerLeft,
-                            child: Text('已收起全部 $hiddenCount 个片源', style: TextStyle(color: c.tertiary, fontSize: 12.5)),
+                            child: Text(
+                              '已收起全部 $hiddenCount 个片源',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: c.tertiary, fontSize: 12.5),
+                            ),
                           )
                         : HorizontalWheelScrollView(
-                            height: 42,
+                            height: metrics.sourceBarHeight,
                             child: IdjSlidingCapsuleTabs(
                               itemCount: topItems.length,
                               selectedIndex: topItems.indexWhere(
@@ -58,7 +76,7 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                                     ? it.members.any((m) => m.$1 == ctrl.activeSourceId)
                                     : ctrl.activeSourceId == it.id,
                               ),
-                              height: 33,
+                              height: metrics.tabHeight,
                               spacing: 6,
                               capsuleColor: c.accentSoft,
                               capsuleBorderColor: c.accentLine,
@@ -84,8 +102,8 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                                   child: MouseRegion(
                                     cursor: SystemMouseCursors.click,
                                     child: Container(
-                                      height: 33,
-                                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                                      height: metrics.tabHeight,
+                                      padding: EdgeInsets.symmetric(horizontal: (w * 0.009).clamp(8.0, 12.0)),
                                       alignment: Alignment.center,
                                       child: isFolder
                                           ? Row(
@@ -93,16 +111,21 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                                               children: [
                                                 Icon(
                                                   _folderIconData(it.icon),
-                                                  size: 16,
+                                                  size: (metrics.folderFontSize + 1).clamp(15.0, 16.0),
                                                   color: on ? c.accent : c.secondary,
                                                 ),
                                                 const SizedBox(width: 5),
-                                                Text(
-                                                  it.label,
-                                                  style: TextStyle(
-                                                    color: on ? c.text : c.secondary,
-                                                    fontSize: IdjLayout.folderFontSize,
-                                                    fontWeight: IdjLayout.folderFontWeight,
+                                                ConstrainedBox(
+                                                  constraints: BoxConstraints(maxWidth: (w * 0.13).clamp(90.0, 160.0)),
+                                                  child: Text(
+                                                    it.label,
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      color: on ? c.text : c.secondary,
+                                                      fontSize: metrics.folderFontSize,
+                                                      fontWeight: IdjLayout.folderFontWeight,
+                                                    ),
                                                   ),
                                                 ),
                                                 const SizedBox(width: 5),
@@ -123,12 +146,17 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                                                 ),
                                               ],
                                             )
-                                          : Text(
-                                              it.label,
-                                              style: TextStyle(
-                                                color: on ? c.text : c.secondary,
-                                                fontSize: 13.5,
-                                                fontWeight: on ? FontWeight.w800 : FontWeight.w600,
+                                          : ConstrainedBox(
+                                              constraints: BoxConstraints(maxWidth: (w * 0.16).clamp(110.0, 200.0)),
+                                              child: Text(
+                                                it.label,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  color: on ? c.text : c.secondary,
+                                                  fontSize: metrics.sourceFontSize,
+                                                  fontWeight: on ? FontWeight.w800 : FontWeight.w600,
+                                                ),
                                               ),
                                             ),
                                     ),
@@ -138,31 +166,35 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                             ),
                           ),
                   ),
-                  const SizedBox(width: 6),
+                  SizedBox(width: metrics.navGap),
                   YMControlSurface(
                     radius: 999,
-                    height: 30,
+                    height: metrics.controlHeight - 4,
                     focused: hiddenCount > 0,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    padding: EdgeInsets.symmetric(horizontal: veryCompact ? 8 : 10),
                     tooltip: '顶部片源管理：排序、置顶、收起隐藏（滚轮可直接横滑源栏）',
                     onTap: () => ctrl.setSourceManageOpen(true),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(Icons.tune_rounded, size: 13.5, color: hiddenCount > 0 ? c.accent : c.secondary),
-                        const SizedBox(width: 4),
-                        Text(
-                          hiddenCount > 0 ? '管理 ($hiddenCount隐)' : '管理',
-                          style: TextStyle(
-                            color: hiddenCount > 0 ? c.accent : c.secondary,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
+                        if (!veryCompact) ...[
+                          const SizedBox(width: 4),
+                          Text(
+                            hiddenCount > 0 ? '管理 ($hiddenCount隐)' : '管理',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: hiddenCount > 0 ? c.accent : c.secondary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  SizedBox(width: metrics.navGap + 2),
                 ] else
                   const Spacer(),
 
@@ -171,7 +203,7 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                   if (ctrl.floatingVideoActive) ...[
                     YMControlSurface(
                       radius: 999,
-                      height: 34,
+                      height: metrics.controlHeight,
                       focused: true,
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                       tooltip: '独立悬浮窗播放中 — 点击无缝回到主窗口',
@@ -180,35 +212,39 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(Icons.picture_in_picture_alt_rounded, size: 15, color: c.accent),
-                          const SizedBox(width: 6),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 160),
-                            child: Text(
-                              '悬浮窗 · ${ctrl.activeDetail?.title ?? ctrl.activeLiveChannelTitle ?? "播放中"}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(color: c.accent, fontSize: 12.5, fontWeight: FontWeight.w700),
+                          if (!veryCompact) ...[
+                            const SizedBox(width: 6),
+                            ConstrainedBox(
+                              constraints: BoxConstraints(maxWidth: (w * 0.18).clamp(110.0, 160.0)),
+                              child: Text(
+                                '悬浮窗 · ${ctrl.activeDetail?.title ?? ctrl.activeLiveChannelTitle ?? "播放中"}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(color: c.accent, fontSize: 12.5, fontWeight: FontWeight.w700),
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 6),
-                          Text('回主窗', style: TextStyle(color: c.secondary, fontSize: 11.5)),
+                            if (!compact) ...[
+                              const SizedBox(width: 6),
+                              Text('回主窗', style: TextStyle(color: c.secondary, fontSize: 11.5)),
+                            ],
+                          ],
                         ],
                       ),
                     ),
-                    const SizedBox(width: 6),
+                    SizedBox(width: metrics.navGap),
                     YMControlSurface(
                       circle: true,
-                      width: 32,
-                      height: 32,
+                      width: metrics.controlHeight - 2,
+                      height: metrics.controlHeight - 2,
                       tooltip: '关闭独立悬浮窗',
                       onTap: ctrl.closeFloatingVideo,
                       child: Icon(Icons.close_rounded, size: 15, color: c.secondary),
                     ),
-                    const SizedBox(width: 8),
+                    SizedBox(width: metrics.navGap + 2),
                   ] else if (ctrl.hasActiveVideo) ...[
                     YMControlSurface(
                       radius: 999,
-                      height: 34,
+                      height: metrics.controlHeight,
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                       tooltip: '回到正在播放的画面',
                       onTap: () => ctrl.setTab(NavTab.player),
@@ -216,45 +252,69 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(Icons.play_circle_outline_rounded, size: 15, color: c.accent),
-                          const SizedBox(width: 5),
-                          Text(
-                            '继续播放',
-                            style: TextStyle(color: c.text, fontSize: 12.5, fontWeight: FontWeight.w600),
-                          ),
+                          if (!veryCompact) ...[
+                            const SizedBox(width: 5),
+                            Text(
+                              '继续播放',
+                              style: TextStyle(color: c.text, fontSize: 12.5, fontWeight: FontWeight.w600),
+                            ),
+                          ],
                         ],
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    SizedBox(width: metrics.navGap + 2),
                   ],
-                  YMControlSurface(
-                    radius: 999,
-                    height: 34,
-                    width: 196,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    onTap: () {
-                      _cmdOpenedByKeyboard = false;
-                      ctrl.ensureHotSearchLoaded();
-                      ctrl.setCommandPalette(true);
-                    },
-                    child: Row(
-                      children: [
-                        YMTabIcon(glyph: YMTabGlyph.search, size: 14, colorOverride: c.secondary),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text('搜索剧集、歌曲', style: TextStyle(color: c.tertiary, fontSize: 12.5)),
-                        ),
-                        Text(
-                          Platform.isMacOS ? '⌘K' : 'Ctrl+K',
-                          style: IdjFonts.monoStyle(color: c.secondary, fontSize: 10.5),
-                        ),
-                      ],
+                  if (veryCompact)
+                    YMControlSurface(
+                      circle: true,
+                      width: metrics.controlHeight,
+                      height: metrics.controlHeight,
+                      tooltip: '搜索剧集、歌曲',
+                      onTap: () {
+                        _cmdOpenedByKeyboard = false;
+                        ctrl.ensureHotSearchLoaded();
+                        ctrl.setCommandPalette(true);
+                      },
+                      child: Center(
+                        child: YMTabIcon(glyph: YMTabGlyph.search, size: 14, colorOverride: c.secondary),
+                      ),
+                    )
+                  else
+                    YMControlSurface(
+                      radius: 999,
+                      height: metrics.controlHeight,
+                      width: metrics.searchWidth,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      onTap: () {
+                        _cmdOpenedByKeyboard = false;
+                        ctrl.ensureHotSearchLoaded();
+                        ctrl.setCommandPalette(true);
+                      },
+                      child: Row(
+                        children: [
+                          YMTabIcon(glyph: YMTabGlyph.search, size: 14, colorOverride: c.secondary),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '搜索剧集、歌曲',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: c.tertiary, fontSize: 12.5),
+                            ),
+                          ),
+                          if (!compact)
+                            Text(
+                              Platform.isMacOS ? '⌘K' : 'Ctrl+K',
+                              style: IdjFonts.monoStyle(color: c.secondary, fontSize: 10.5),
+                            ),
+                        ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
+                  SizedBox(width: metrics.navGap + 2),
                   YMControlSurface(
                     circle: true,
-                    width: 34,
-                    height: 34,
+                    width: metrics.controlHeight,
+                    height: metrics.controlHeight,
                     tooltip: ctrl.settings.darkMode ? '切到暖纸昼光' : '切到深黑曜石',
                     onTap: ctrl.toggleTheme,
                     child: Icon(
@@ -265,21 +325,20 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                   ),
                 ],
                 if (!Platform.isMacOS) ...[
-                  const SizedBox(width: 10),
-                  Container(width: 1, height: 18, color: c.hairline),
+                  SizedBox(width: metrics.navGap + 2),
+                  Container(width: 1, height: (metrics.controlHeight * 0.53).clamp(14.0, 18.0), color: c.hairline),
                   const SizedBox(width: 6),
-                  WindowCaptionButtons(ctrl: ctrl),
+                  WindowCaptionButtons(ctrl: ctrl, buttonSize: metrics.controlHeight - 2),
                 ],
               ],
             ),
           ),
         ],
       ),
-      ),
     );
   }
 
-  Widget _buildFloatingRail(IdjColors c, AppController ctrl) {
+  Widget _buildFloatingRail(IdjColors c, AppController ctrl, IdjLayoutMetrics metrics) {
     final items = <(NavTab, YMTabGlyph, String)>[
       (NavTab.home, YMTabGlyph.home, '首页'),
       (NavTab.discover, YMTabGlyph.discover, '找剧'),
@@ -292,11 +351,17 @@ extension _DesktopShellChromeExt on _DesktopShellState {
     ];
     final expanded = ctrl.railExpanded;
     final selectedIdx = items.indexWhere((it) => it.$1 == ctrl.activeTab);
+    // Width follows the window (clamped); item height additionally fits
+    // the item count into the height below the titlebar, so a short
+    // window shrinks items instead of overflowing or covering the bar.
+    final railWidth = expanded ? metrics.railWidthExpanded : metrics.railWidthCollapsed;
+    final itemHeight = metrics.railItemHeightFor(items.length);
+    final itemMargin = metrics.railItemMarginFor(items.length);
     return YMDockSurface(
-      radius: 28,
+      radius: (railWidth / 2).clamp(22.0, 28.0),
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
       child: SizedBox(
-        width: expanded ? 168 : 48,
+        width: railWidth,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -304,6 +369,8 @@ extension _DesktopShellChromeExt on _DesktopShellState {
               itemCount: items.length,
               selectedIndex: selectedIdx,
               expanded: expanded,
+              itemHeight: itemHeight,
+              itemVerticalMargin: itemMargin,
               capsuleColor: c.text.withValues(alpha: 0.11),
               capsuleBorderColor: c.accentLine.withValues(alpha: 0.32),
               itemBuilder: (idx, active) {
@@ -314,22 +381,28 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                     message: expanded ? '' : it.$3,
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: () => ctrl.setTab(it.$1),
+                      onTap: () => ctrl.handleRailTabTap(it.$1),
                       child: Container(
-                        height: 42,
-                        padding: EdgeInsets.symmetric(horizontal: expanded ? 12 : 0),
+                        height: itemHeight,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: expanded ? (railWidth * 0.07).clamp(9.0, 12.0) : 0,
+                        ),
                         child: Row(
                           mainAxisAlignment: expanded ? MainAxisAlignment.start : MainAxisAlignment.center,
                           children: [
-                            YMTabIcon(glyph: it.$2, size: 20, active: active),
+                            YMTabIcon(glyph: it.$2, size: metrics.railIconSize, active: active),
                             if (expanded) ...[
-                              const SizedBox(width: 11),
-                              Text(
-                                it.$3,
-                                style: TextStyle(
-                                  color: active ? c.accent : c.text,
-                                  fontSize: 13.5,
-                                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                              SizedBox(width: (railWidth * 0.065).clamp(8.0, 11.0)),
+                              Expanded(
+                                child: Text(
+                                  it.$3,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: active ? c.accent : c.text,
+                                    fontSize: metrics.railLabelFontSize,
+                                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                                  ),
                                 ),
                               ),
                             ],

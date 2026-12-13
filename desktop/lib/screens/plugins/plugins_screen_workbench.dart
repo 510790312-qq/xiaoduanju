@@ -89,7 +89,7 @@ extension _PluginsScreenWorkbenchExt on _PluginsScreenState {
     final totalPlugins = ctrl.plugins.length;
     final enabledPlugins = ctrl.plugins.where((p) => p.enabled).length;
     final brokenPlugins = ctrl.plugins.where((p) => (p.lastError ?? '').trim().isNotEmpty).length;
-    final totalSubPlugins = ctrl.subscriptions.fold<int>(0, (acc, s) => acc + s.pluginCount);
+    final totalSubPlugins = ctrl.subscriptions.fold<int>(0, (acc, s) => acc + s.totalCount(ctrl.settings.showAdult));
 
     // Prune stale selections when plugins were removed
     final installedIds = ctrl.plugins.map((e) => e.id).toSet();
@@ -142,7 +142,7 @@ extension _PluginsScreenWorkbenchExt on _PluginsScreenState {
                     label: '插件订阅源',
                     value: '${ctrl.subscriptions.length}',
                     suffix: ' 个',
-                    sub: ctrl.subscriptions.isEmpty ? '支持 subscription.json 自动同步' : '累计关联 $totalSubPlugins 个插件包',
+                    sub: ctrl.subscriptions.isEmpty ? '添加订阅后勾选安装插件' : '目录共 $totalSubPlugins 个插件，勾选安装',
                     dotColor: ctrl.subscriptions.isNotEmpty ? c.accent : c.tertiary,
                     active: activeMode == 1,
                     onTap: () => _rebuild(() {

@@ -8,9 +8,9 @@ use std::cmp::Ordering;
 use std::net::IpAddr;
 use url::Url;
 
-pub const GITHUB_REPO: &str = "my-name-is-alan/iDuanJu";
+pub const GITHUB_REPO: &str = "510790312-qq/xiaoduanju";
 pub const GITHUB_RELEASES_API: &str =
-    "https://api.github.com/repos/my-name-is-alan/iDuanJu/releases?per_page=30";
+    "https://api.github.com/repos/510790312-qq/xiaoduanju/releases?per_page=30";
 pub const AUTO_CHECK_INTERVAL_MS: i64 = 6 * 60 * 60 * 1000;
 
 const GITHUB_HOSTS: &[&str] = &[
@@ -641,9 +641,9 @@ mod tests {
                 "name": "Android 1.0.21",
                 "draft": false,
                 "body": "android only",
-                "html_url": "https://github.com/my-name-is-alan/iDuanJu/releases/tag/v1.0.21-android",
+                "html_url": "https://github.com/510790312-qq/xiaoduanju/releases/tag/v1.0.21-android",
                 "assets": [
-                    {"name": "iDuanJu-1.0.21-android.apk", "size": 100, "browser_download_url": "https://github.com/my-name-is-alan/iDuanJu/releases/download/v1.0.21-android/a.apk"}
+                    {"name": "iDuanJu-1.0.21-android.apk", "size": 100, "browser_download_url": "https://github.com/510790312-qq/xiaoduanju/releases/download/v1.0.21-android/a.apk"}
                 ]
             },
             {
@@ -651,9 +651,9 @@ mod tests {
                 "name": "Draft 1.0.22",
                 "draft": true,
                 "body": "draft",
-                "html_url": "https://github.com/my-name-is-alan/iDuanJu/releases/tag/v1.0.22",
+                "html_url": "https://github.com/510790312-qq/xiaoduanju/releases/tag/v1.0.22",
                 "assets": [
-                    {"name": "iDuanJu-1.0.22-macos-arm64.dmg", "size": 100, "browser_download_url": "https://github.com/my-name-is-alan/iDuanJu/releases/download/v1.0.22/a.dmg"}
+                    {"name": "iDuanJu-1.0.22-macos-arm64.dmg", "size": 100, "browser_download_url": "https://github.com/510790312-qq/xiaoduanju/releases/download/v1.0.22/a.dmg"}
                 ]
             },
             {
@@ -661,12 +661,12 @@ mod tests {
                 "name": "i短剧 1.0.19",
                 "draft": false,
                 "body": "### 新增\n- **全端更新检测**\n\n### 校验\n```\nsha256\n```",
-                "html_url": "https://github.com/my-name-is-alan/iDuanJu/releases/tag/v1.0.19-release",
+                "html_url": "https://github.com/510790312-qq/xiaoduanju/releases/tag/v1.0.19-release",
                 "assets": [
-                    {"name": "iDuanJu-1.0.19.ipa", "size": 2000, "browser_download_url": "https://github.com/my-name-is-alan/iDuanJu/releases/download/v1.0.19-release/a.ipa"},
-                    {"name": "iDuanJu-1.0.19-macos-arm64.dmg", "size": 45000000, "digest": "sha256:AABB", "browser_download_url": "https://github.com/my-name-is-alan/iDuanJu/releases/download/v1.0.19-release/iDuanJu-1.0.19-macos-arm64.dmg"},
-                    {"name": "iDuanJu-1.0.19-macos-x86_64.dmg", "size": 46000000, "digest": "sha256:EEFF", "browser_download_url": "https://github.com/my-name-is-alan/iDuanJu/releases/download/v1.0.19-release/iDuanJu-1.0.19-macos-x86_64.dmg"},
-                    {"name": "iDuanJu-1.0.19-windows-x64.zip", "size": 52000000, "digest": "sha256:CCDD", "browser_download_url": "https://github.com/my-name-is-alan/iDuanJu/releases/download/v1.0.19-release/iDuanJu-1.0.19-windows-x64.zip"}
+                    {"name": "iDuanJu-1.0.19.ipa", "size": 2000, "browser_download_url": "https://github.com/510790312-qq/xiaoduanju/releases/download/v1.0.19-release/a.ipa"},
+                    {"name": "iDuanJu-1.0.19-macos-arm64.dmg", "size": 45000000, "digest": "sha256:AABB", "browser_download_url": "https://github.com/510790312-qq/xiaoduanju/releases/download/v1.0.19-release/iDuanJu-1.0.19-macos-arm64.dmg"},
+                    {"name": "iDuanJu-1.0.19-macos-x86_64.dmg", "size": 46000000, "digest": "sha256:EEFF", "browser_download_url": "https://github.com/510790312-qq/xiaoduanju/releases/download/v1.0.19-release/iDuanJu-1.0.19-macos-x86_64.dmg"},
+                    {"name": "iDuanJu-1.0.19-windows-x64.zip", "size": 52000000, "digest": "sha256:CCDD", "browser_download_url": "https://github.com/510790312-qq/xiaoduanju/releases/download/v1.0.19-release/iDuanJu-1.0.19-windows-x64.zip"}
                 ]
             },
             {
@@ -674,9 +674,9 @@ mod tests {
                 "name": "i短剧 1.0.18",
                 "draft": false,
                 "body": "old",
-                "html_url": "https://github.com/my-name-is-alan/iDuanJu/releases/tag/v1.0.18",
+                "html_url": "https://github.com/510790312-qq/xiaoduanju/releases/tag/v1.0.18",
                 "assets": [
-                    {"name": "iDuanJu-1.0.18-macos-arm64.dmg", "size": 44000000, "browser_download_url": "https://github.com/my-name-is-alan/iDuanJu/releases/download/v1.0.18/old.dmg"}
+                    {"name": "iDuanJu-1.0.18-macos-arm64.dmg", "size": 44000000, "browser_download_url": "https://github.com/510790312-qq/xiaoduanju/releases/download/v1.0.18/old.dmg"}
                 ]
             }
         ]"####.to_string()
@@ -731,7 +731,7 @@ mod tests {
                 "published_at": "2026-12-09T04:00:00Z",
                 "body": "old zip only",
                 "assets": [
-                    {"name": "iDuanJu-1.0.19-windows-x64.zip", "size": 52000000, "browser_download_url": "https://github.com/my-name-is-alan/iDuanJu/releases/download/v1.0.19-release/z.zip"}
+                    {"name": "iDuanJu-1.0.19-windows-x64.zip", "size": 52000000, "browser_download_url": "https://github.com/510790312-qq/xiaoduanju/releases/download/v1.0.19-release/z.zip"}
                 ]
             },
             {
@@ -741,8 +741,8 @@ mod tests {
                 "published_at": "2026-12-10T10:00:00Z",
                 "body": "new exe + zip",
                 "assets": [
-                    {"name": "iDuanJu-1.0.21-windows-x64.zip", "size": 52000000, "browser_download_url": "https://github.com/my-name-is-alan/iDuanJu/releases/download/v1.0.21-release/z.zip"},
-                    {"name": "iDuanJu-1.0.21-windows-x64-setup.exe", "size": 48000000, "digest": "sha256:1234", "browser_download_url": "https://github.com/my-name-is-alan/iDuanJu/releases/download/v1.0.21-release/s.exe"}
+                    {"name": "iDuanJu-1.0.21-windows-x64.zip", "size": 52000000, "browser_download_url": "https://github.com/510790312-qq/xiaoduanju/releases/download/v1.0.21-release/z.zip"},
+                    {"name": "iDuanJu-1.0.21-windows-x64-setup.exe", "size": 48000000, "digest": "sha256:1234", "browser_download_url": "https://github.com/510790312-qq/xiaoduanju/releases/download/v1.0.21-release/s.exe"}
                 ]
             },
             {
@@ -750,7 +750,7 @@ mod tests {
                 "name": "iOS only",
                 "draft": false,
                 "assets": [
-                    {"name": "iDuanJu-1.0.22.ipa", "size": 20000000, "browser_download_url": "https://github.com/my-name-is-alan/iDuanJu/releases/download/v1.0.22-ios/a.ipa"}
+                    {"name": "iDuanJu-1.0.22.ipa", "size": 20000000, "browser_download_url": "https://github.com/510790312-qq/xiaoduanju/releases/download/v1.0.22-ios/a.ipa"}
                 ]
             }
         ]"####;

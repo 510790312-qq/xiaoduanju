@@ -827,6 +827,35 @@ extension AppControllerSourcesExt on AppController {
     setTab(_returnTab == NavTab.player ? NavTab.home : _returnTab);
   }
 
+  /// Rail tap entry point. Tapping '我的' (NavTab.plugins) 5 times within
+  /// 3 seconds (including the tap that switches to it) toggles adult
+  /// content; tapping any other rail item resets the count. Mirrors the
+  /// Android gesture. Programmatic setTab calls do not count.
+  void handleRailTabTap(NavTab tab) {
+    if (tab != NavTab.plugins) {
+      _profileTapCount = 0;
+      _profileTapWindowStart = null;
+      setTab(tab);
+      return;
+    }
+    final now = DateTime.now();
+    final start = _profileTapWindowStart;
+    if (start == null || now.difference(start) > const Duration(seconds: 3)) {
+      _profileTapWindowStart = now;
+      _profileTapCount = 1;
+    } else {
+      _profileTapCount++;
+    }
+    setTab(tab);
+    if (_profileTapCount >= 5) {
+      _profileTapCount = 0;
+      _profileTapWindowStart = null;
+      final next = !settings.showAdult;
+      unawaited(updateSettings(settings.copyWith(showAdult: next)));
+      showToast(next ? '已显示成人片源' : '已隐藏成人片源');
+    }
+  }
+
   void toggleRailExpanded() {
     railExpanded = !railExpanded;
     notifyListeners();

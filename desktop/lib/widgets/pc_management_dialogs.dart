@@ -147,7 +147,7 @@ class _AddPluginOrCmsDialogState extends State<AddPluginOrCmsDialog> {
                       children: [
                         Text('插件或订阅地址', style: TextStyle(color: c.text, fontSize: 13.5, fontWeight: FontWeight.w700)),
                         const SizedBox(height: 6),
-                        Text('支持 subscription.json、.idjplugin、MusicFree plugins.json 或 .m3u 直播链接',
+                        Text('支持 subscription.json（添加后勾选安装，不自动安装）、.idjplugin、MusicFree plugins.json 或 .m3u 直播链接',
                             style: TextStyle(color: c.secondary, fontSize: 12)),
                         const SizedBox(height: 12),
                         YMTextField(

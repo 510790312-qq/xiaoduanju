@@ -577,9 +577,21 @@ impl CoreEngine {
             }
             "plugin.install_url" => {
                 let url_str = str_p("url");
-                self.install_from_url(&url_str).await
+                // Subscriptions never auto-install by default; the user checks
+                // entries inside the subscription. Single-plugin URLs still
+                // install (explicit intent) regardless of this flag.
+                let auto_install = p.get("autoInstall").and_then(|v| v.as_bool()).unwrap_or(false);
+                self.install_from_url(&url_str, auto_install).await
+            }
+            "plugin.install_subscription_plugins" => {
+                let url_str = str_p("url");
+                let plugin_ids = str_vec(p.get("pluginIds"));
+                let cms_apis = str_vec(p.get("cmsApis"));
+                self.install_subscription_selection(&url_str, &plugin_ids, &cms_apis)
+                    .await
             }
             "plugin.refresh_subscriptions" => {
+                // Catalog refresh only: never installs new plugins or sites.
                 let urls: Vec<String> = self
                     .store
                     .read()
@@ -588,17 +600,18 @@ impl CoreEngine {
                     .iter()
                     .map(|x| x.url.clone())
                     .collect();
-                let mut total_installed = 0usize;
+                let mut refreshed = 0usize;
+                let mut plugin_count = 0usize;
                 for u in urls {
-                    if let Ok(res) = self.install_from_url(&u).await {
-                        total_installed += res
-                            .get("installed")
-                            .and_then(|v| v.as_array())
-                            .map(|a| a.len())
-                            .unwrap_or(0);
+                    if let Ok(res) = self.install_from_url(&u, false).await {
+                        refreshed += 1;
+                        plugin_count += res
+                            .pointer("/subscription/pluginCount")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0) as usize;
                     }
                 }
-                Ok(json!({ "refreshed": total_installed }))
+                Ok(json!({ "refreshed": refreshed, "pluginCount": plugin_count }))
             }
             "plugin.remove_subscription" => {
                 let url_str = str_p("url");

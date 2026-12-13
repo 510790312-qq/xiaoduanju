@@ -171,16 +171,198 @@ class IdjColors {
 
 /// Desktop shell layout rhythm: content hugs the window edge, only the
 /// floating rail and a small gutter are reserved.
+///
+/// The constants below are the *reference / maximum* values at a normal
+/// desktop window size. They remain as fallbacks for pages that only need a
+/// safe static inset (their content must stay clear of the nav chrome at
+/// every window size, so they reserve the maximum). The nav chrome itself
+/// (top titlebar + left rail) and the home page size themselves from
+/// [IdjLayoutMetrics] instead, which derives every dimension from the
+/// actual window size with clamp ranges — no fixed nav width/height.
 class IdjLayout {
   IdjLayout._();
   static const double railLeft = 8;
   static const double contentLeft = 76;
   static const double contentRight = 16;
   static const double contentRightWide = 20;
+
+  /// Maximum titlebar height; the adaptive height never exceeds this, so
+  /// pages reserving [contentTop] can never be overlapped by the titlebar.
   static const double titlebarHeight = 64;
   static const double contentTop = titlebarHeight + 8;
   static const double folderFontSize = 15;
   static const FontWeight folderFontWeight = FontWeight.w800;
+
+  /// Adaptive nav metrics for a window of [size].
+  static IdjLayoutMetrics metricsForSize(Size size) => IdjLayoutMetrics.forSize(size);
+
+  /// Adaptive nav metrics for the window [context] lives in.
+  static IdjLayoutMetrics of(BuildContext context) =>
+      IdjLayoutMetrics.forSize(MediaQuery.sizeOf(context));
+}
+
+/// Window-size-derived dimensions for the desktop navigation chrome
+/// (top titlebar, left rail) and the frozen home folder strip.
+///
+/// Every value is a clamped proportion of the window size, so the chrome
+/// breathes on large windows, shrinks on small ones, and degrades
+/// (narrower search, icon-only controls, ellipsized labels — driven by
+/// [compact] / [veryCompact]) instead of overflowing. At a typical
+/// 1280x800+ window the values match the previous fixed layout
+/// (titlebar 64, rail 48/168, content insets 76/16).
+@immutable
+class IdjLayoutMetrics {
+  /// Window size these metrics were derived from.
+  final Size size;
+
+  /// Top titlebar height: 9% of window height, clamped to 54..64.
+  final double titlebarHeight;
+
+  /// Height of titlebar controls (search pill, theme button, ...).
+  final double controlHeight;
+
+  /// Height of the source/folder capsule tabs inside the titlebar.
+  final double tabHeight;
+
+  /// Height of the horizontally scrolling source/folder strip viewport.
+  final double sourceBarHeight;
+
+  /// Width of the titlebar search pill.
+  final double searchWidth;
+
+  /// App logo edge length in the titlebar.
+  final double logoSize;
+
+  /// App name font size in the titlebar.
+  final double titleFontSize;
+
+  /// Source (non-folder) tab label font size in the titlebar.
+  final double sourceFontSize;
+
+  /// Folder label font size (titlebar tabs + frozen folder strip):
+  /// stays a step larger than the content below it, shrinking only on
+  /// narrow windows.
+  final double folderFontSize;
+
+  /// Horizontal gap between titlebar control groups.
+  final double navGap;
+
+  /// Left rail offset from the window edge.
+  final double railLeft;
+
+  /// Rail width when collapsed (icon only) / expanded (icon + label).
+  final double railWidthCollapsed;
+  final double railWidthExpanded;
+
+  /// Preferred rail item height before fitting to the item count
+  /// (see [railItemHeightFor]).
+  final double railItemHeight;
+
+  /// Rail icon edge length / expanded label font size.
+  final double railIconSize;
+  final double railLabelFontSize;
+
+  /// Content insets that clear the collapsed rail + a small gutter.
+  /// Never larger than the static [IdjLayout] fallbacks, so pages still
+  /// using those constants stay clear of the rail at every size.
+  final double contentLeft;
+  final double contentRight;
+
+  /// Frozen folder strip (directly under the titlebar on Home):
+  /// inner chip row height + vertical padding around it.
+  final double folderStripInnerHeight;
+  final double folderStripVerticalPadding;
+  double get folderStripHeight => folderStripInnerHeight + folderStripVerticalPadding * 2;
+
+  /// First content row offset below the titlebar.
+  double get contentTop => titlebarHeight + 8;
+
+  /// Narrow window: hide secondary titlebar text (shortcut hint,
+  /// "back to main window", ...) and ellipsize labels.
+  bool get compact => size.width < 980;
+
+  /// Very narrow window: search collapses to an icon button, the app
+  /// name and manage label hide; the source/folder strip keeps
+  /// horizontal scrolling.
+  bool get veryCompact => size.width < 760;
+
+  const IdjLayoutMetrics._({
+    required this.size,
+    required this.titlebarHeight,
+    required this.controlHeight,
+    required this.tabHeight,
+    required this.sourceBarHeight,
+    required this.searchWidth,
+    required this.logoSize,
+    required this.titleFontSize,
+    required this.sourceFontSize,
+    required this.folderFontSize,
+    required this.navGap,
+    required this.railLeft,
+    required this.railWidthCollapsed,
+    required this.railWidthExpanded,
+    required this.railItemHeight,
+    required this.railIconSize,
+    required this.railLabelFontSize,
+    required this.contentLeft,
+    required this.contentRight,
+    required this.folderStripInnerHeight,
+    required this.folderStripVerticalPadding,
+  });
+
+  factory IdjLayoutMetrics.forSize(Size size) {
+    final w = size.width;
+    final h = size.height;
+    final titlebar = (h * 0.09).clamp(54.0, IdjLayout.titlebarHeight);
+    final railLeft = (w * 0.006).clamp(6.0, IdjLayout.railLeft);
+    final railCollapsed = (w * 0.038).clamp(42.0, 48.0);
+    final railItem = (h * 0.0525).clamp(36.0, 42.0);
+    return IdjLayoutMetrics._(
+      size: size,
+      titlebarHeight: titlebar,
+      controlHeight: (titlebar * 0.53).clamp(30.0, 34.0),
+      tabHeight: (titlebar * 0.52).clamp(30.0, 33.0),
+      sourceBarHeight: (titlebar * 0.66).clamp(38.0, 42.0),
+      searchWidth: (w * 0.16).clamp(132.0, 196.0),
+      logoSize: (titlebar * 0.34).clamp(20.0, 22.0),
+      titleFontSize: (w * 0.011).clamp(13.0, 14.0),
+      sourceFontSize: (w * 0.0105).clamp(12.5, 13.5),
+      folderFontSize: (w * 0.012).clamp(13.5, IdjLayout.folderFontSize),
+      navGap: (w * 0.007).clamp(6.0, 10.0),
+      railLeft: railLeft,
+      railWidthCollapsed: railCollapsed,
+      railWidthExpanded: (w * 0.13).clamp(132.0, 168.0),
+      railItemHeight: railItem,
+      railIconSize: (railItem * 0.48).clamp(17.0, 20.0),
+      railLabelFontSize: (w * 0.0105).clamp(12.5, 13.5),
+      // railLeft + collapsed rail + dock horizontal padding (6+6) + gutter.
+      contentLeft: railLeft + railCollapsed + 12 + 8,
+      contentRight: (w * 0.013).clamp(12.0, IdjLayout.contentRight),
+      folderStripInnerHeight: (h * 0.045).clamp(32.0, 36.0),
+      folderStripVerticalPadding: (h * 0.01).clamp(6.0, 8.0),
+    );
+  }
+
+  /// Rail item height fitted to [itemCount] so the whole rail (items +
+  /// divider + expand toggle + dock padding) always fits between the
+  /// titlebar and the window bottom, shrinking items on short windows
+  /// instead of overflowing or covering the titlebar.
+  double railItemHeightFor(int itemCount) {
+    if (itemCount <= 0) return railItemHeight;
+    final available = size.height - titlebarHeight - 16; // below titlebar + bottom gutter
+    const chrome = 16 + 13 + 32; // dock vertical padding + divider block + toggle
+    final stride = (available - chrome) / itemCount;
+    return (stride - railItemMarginFor(itemCount) * 2).clamp(24.0, railItemHeight);
+  }
+
+  /// Vertical margin around each rail item, fitted with [railItemHeightFor].
+  double railItemMarginFor(int itemCount) {
+    if (itemCount <= 0) return 3;
+    final available = size.height - titlebarHeight - 16;
+    const chrome = 16 + 13 + 32;
+    final stride = (available - chrome) / itemCount;
+    return (stride * 0.06).clamp(1.5, 3.0);
+  }
 }
 
 class IdjThemeScope extends InheritedWidget {

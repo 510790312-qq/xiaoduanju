@@ -378,11 +378,16 @@ class WindowCaptionButtons extends StatelessWidget {
   final bool onMedia;
   final bool compact;
 
+  /// Adaptive button edge length from the nav metrics; falls back to the
+  /// compact/regular defaults when not supplied (e.g. player overlay).
+  final double? buttonSize;
+
   const WindowCaptionButtons({
     super.key,
     required this.ctrl,
     this.onMedia = false,
     this.compact = false,
+    this.buttonSize,
   });
 
   @override
@@ -390,7 +395,7 @@ class WindowCaptionButtons extends StatelessWidget {
     if (Platform.isMacOS) return const SizedBox.shrink();
     final c = context.idj;
     final fg = onMedia ? Colors.white : c.text;
-    final size = compact ? 28.0 : 32.0;
+    final size = buttonSize ?? (compact ? 28.0 : 32.0);
 
     return Row(
       mainAxisSize: MainAxisSize.min,

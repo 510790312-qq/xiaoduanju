@@ -270,6 +270,11 @@ class _DesktopShellState extends State<DesktopShell> {
                   backgroundColor: c.bg,
                   body: LayoutBuilder(
                     builder: (shellCtx, shellBox) {
+                      // Adaptive nav chrome: every nav dimension derives
+                      // from the window size (clamped proportions), so
+                      // resizing shrinks/grows the chrome instead of
+                      // overflowing or leaving fixed-size gaps.
+                      final metrics = IdjLayout.metricsForSize(shellBox.biggest);
                       final detailOrigin = IdjMotionOrigin.toLocalRect(shellCtx, IdjMotionOrigin.freshDetailRect);
                       final actorOrigin = IdjMotionOrigin.toLocalRect(shellCtx, IdjMotionOrigin.freshActorRect);
                       final miniDockCollapsed = _miniBarManualCollapsed || ctrl.activeTab == NavTab.comic;
@@ -320,19 +325,27 @@ class _DesktopShellState extends State<DesktopShell> {
                             ),
                           ),
 
-                          // Integrated Transparent Desktop Titlebar (hidden in Player / Comic Fullscreen / TV Immersive)
+                          // Opaque adaptive desktop titlebar (hidden in Player / Comic Fullscreen / TV Immersive).
+                          // Height comes from window-size metrics, not a fixed value.
                           if (!ctrl.miniDramaWindowMode && !inImmersive)
                             Positioned(
                               top: 0,
                               left: 0,
                               right: 0,
-                              height: IdjLayout.titlebarHeight,
-                              child: _buildTopTitlebar(c, ctrl, inPlayer),
+                              height: metrics.titlebarHeight,
+                              child: _buildTopTitlebar(c, ctrl, inPlayer, metrics),
                             ),
 
-                          // Left Floating Obsidian Doodle Navigation Rail (auto-hidden in Player & Immersive modes)
+                          // Left Floating Obsidian Doodle Navigation Rail (auto-hidden in Player & Immersive modes).
+                          // Bounded below the titlebar so a short window can
+                          // never slide the rail under/over it.
                           if (!inImmersive)
-                            Positioned(left: IdjLayout.railLeft, top: 0, bottom: 0, child: Center(child: _buildFloatingRail(c, ctrl))),
+                            Positioned(
+                              left: metrics.railLeft,
+                              top: metrics.titlebarHeight + 8,
+                              bottom: 8,
+                              child: Center(child: _buildFloatingRail(c, ctrl, metrics)),
+                            ),
 
                           // Frameless window edge resize hot-zones (no system border)
                           if (!inImmersive) const Positioned.fill(child: WindowResizeEdges()),
@@ -434,7 +447,7 @@ class _DesktopShellState extends State<DesktopShell> {
                           // Global Interactive Importing Progress Banner (prevents silent freeze on slow networks)
                           if (ctrl.importingSource)
                             Positioned(
-                              top: 72,
+                              top: metrics.titlebarHeight + 8,
                               left: 0,
                               right: 0,
                               child: Center(
@@ -486,7 +499,7 @@ class _DesktopShellState extends State<DesktopShell> {
                           // Quiet Obsidian Toast (width-clamped so long errors never overflow)
                           if (ctrl.toastMessage != null)
                             Positioned(
-                              top: ctrl.importingSource ? 130 : 76,
+                              top: metrics.titlebarHeight + (ctrl.importingSource ? 66 : 12),
                               left: 0,
                               right: 0,
                               child: Center(

@@ -98,7 +98,7 @@ extension _PluginsScreenSettingsExt on _PluginsScreenState {
     );
   }
 
-  // ==================== 3. 设置与同步 (Adult Toggle + Modules + Kernel + WebDAV) ====================
+  // ==================== 3. 设置与同步 (Modules + Kernel + WebDAV) ====================
 
   Widget _buildSettingsAndSync(IdjColors c, AppController ctrl) {
     return Row(
@@ -110,12 +110,6 @@ extension _PluginsScreenSettingsExt on _PluginsScreenState {
             children: [
               const YMDoodleSectionHeader(title: '内容与可选模块'),
               const SizedBox(height: 10),
-              _SettingSwitchRow(
-                title: '显示成人内容（18+ 片源）',
-                subtitle: '开启后显示已安装的 adult 插件（如黄果短剧），请确认您已满 18 周岁',
-                value: ctrl.settings.showAdult,
-                onChanged: (v) => ctrl.updateSettings(ctrl.settings.copyWith(showAdult: v)),
-              ),
               _SettingSwitchRow(
                 title: '启用 Telegram 频道标签',
                 subtitle: '在左侧导航栏显示 Telegram 频道动态入口（支持公开频道、TG API 原画大视频与内置看图）',

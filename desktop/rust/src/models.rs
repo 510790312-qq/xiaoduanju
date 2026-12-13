@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-pub const APP_VERSION: &str = "1.0.26";
+pub const APP_VERSION: &str = "1.0.0";
 pub const PLUGIN_COMPAT_VERSION: &str = "1.6.50";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -166,15 +166,56 @@ pub struct InstalledPlugin {
     pub last_error: Option<String>,
 }
 
+/// One plugin entry in a subscription catalog (`subscription.json` `plugins[]`).
+/// Adding/refreshing a subscription only stores this catalog; nothing is
+/// auto-installed — the user picks entries inside the subscription to install.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionPluginEntry {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    /// Absolute manifest / `.idjplugin` URL (resolved against the subscription URL).
+    pub manifest: String,
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub adult: Option<bool>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// One MacCMS entry in a subscription catalog (`cms[]`); likewise only added
+/// to the site list when the user explicitly selects it.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionCmsEntry {
+    #[serde(default)]
+    pub name: String,
+    pub api: String,
+    #[serde(default)]
+    pub adult: Option<bool>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginSubscription {
     pub url: String,
+    /// Display name from the subscription JSON; may be empty (UI falls back to
+    /// 「未命名订阅源」, never to the URL).
     pub name: String,
     pub updated_at_ms: i64,
+    /// Total plugins in the catalog (`plugins.len()` once synced; legacy
+    /// records without a catalog keep their historical installed count).
     pub plugin_count: usize,
     #[serde(default)]
     pub cms_count: usize,
+    #[serde(default)]
+    pub plugins: Vec<SubscriptionPluginEntry>,
+    #[serde(default)]
+    pub cms: Vec<SubscriptionCmsEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
