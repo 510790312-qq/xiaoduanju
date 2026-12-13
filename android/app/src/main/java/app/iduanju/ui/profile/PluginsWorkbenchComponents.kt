@@ -205,7 +205,6 @@ internal fun SubscriptionDetailContent(
     ) {
         item("sub_header") {
             Column(Modifier.fillMaxWidth().dsCard(18.dp).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(sub.url, color = c.secondary, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 sub.error?.takeIf { it.isNotBlank() }?.let { errText ->
                     Text("同步失败：$errText", color = c.danger, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                 }
@@ -569,6 +568,9 @@ internal fun BucketHeaderRow(
     }
 }
 
+/** 订阅源展示名：网址不对外展示，名称为空时用占位名，不回退到网址。 */
+internal fun subscriptionDisplayName(name: String): String = name.ifBlank { "未命名订阅源" }
+
 @Composable
 internal fun SubscriptionSummaryCard(
     sub: PluginSubscription,
@@ -592,13 +594,13 @@ internal fun SubscriptionSummaryCard(
         Box(Modifier.size(9.dp).clip(CircleShape).background(dotColor))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(sub.name.ifEmpty { sub.url }, color = c.text, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(errText ?: sub.url, color = if (errText != null) c.danger else c.secondary, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subscriptionDisplayName(sub.name), color = c.text, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (errText != null) {
+                Text(errText, color = c.danger, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                MiniBadge("$visibleCount 插件", c.secondary, c.glass)
-                if (installedCount > 0) MiniBadge("已装 $installedCount", c.ok, c.okSoft)
-                if (updatableCount > 0) MiniBadge("可更新 $updatableCount", c.accentWarm, c.warmSoft)
-                if (cmsCount > 0) MiniBadge("$cmsCount 采集站", c.secondary, c.glass)
+                MiniBadge("共 $visibleCount 个插件", c.secondary, c.glass)
+                MiniBadge("已装 $installedCount", c.ok, c.okSoft)
             }
         }
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = c.secondary, modifier = Modifier.size(20.dp))

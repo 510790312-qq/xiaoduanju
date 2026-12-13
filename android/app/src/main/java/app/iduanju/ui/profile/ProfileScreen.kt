@@ -38,6 +38,7 @@ import app.iduanju.ui.components.*
 import app.iduanju.ui.home.rootBottomInset
 import app.iduanju.ui.theme.IdjDarkColors
 import app.iduanju.ui.theme.IdjThemeColors
+import app.iduanju.ui.theme.ThemeMode
 import app.iduanju.ui.theme.ThemePref
 import app.iduanju.ui.theme.formatThemeColor
 import coil.compose.AsyncImage
@@ -600,6 +601,13 @@ private fun AppearanceRows() {
     var showThemeSheet by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // 模式切换在主题颜色上方：浅色/深色两档滑动切换。没手动选过时选中态按系统当前模式，
+            // 一旦点选就以手动为准并持久化（ThemePref.mode），立即全 App 生效。
+            Text("模式", color = c.text, fontSize = 16.sp)
+            val modeSelected = ThemePref.mode
+                ?: if (androidx.compose.foundation.isSystemInDarkTheme()) ThemeMode.DARK else ThemeMode.LIGHT
+            SegmentedTabs(ThemeMode.entries, modeSelected, { it.label }, { ThemePref.updateMode(it) },
+                modifier = Modifier.testTag("profile.theme.mode"))
             // 主题颜色收成一行：当前生效色块 + 名称/色值 + 箭头，点击弹窗选（预置/色值/调色板）。
             Row(
                 Modifier.fillMaxWidth()

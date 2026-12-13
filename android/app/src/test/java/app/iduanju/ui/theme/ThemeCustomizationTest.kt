@@ -192,4 +192,25 @@ class ThemeCustomizationTest {
         // 自定义为空时完全走旧路，默认预设仍是出厂调色板。
         assertEquals(Dark, themedColors(Dark, ThemeAccent.DEFAULT, null, THEME_TRANSPARENCY_DEFAULT))
     }
+
+    @Test
+    fun `theme mode manual choice wins over system, unset follows system`() {
+        // 未手动选过：跟随系统（保持升级前行为）。
+        assertEquals(true, resolveDark(null, systemDark = true))
+        assertEquals(false, resolveDark(null, systemDark = false))
+        // 手动选过：系统怎么变都不跟。
+        assertEquals(false, resolveDark(ThemeMode.LIGHT, systemDark = true))
+        assertEquals(true, resolveDark(ThemeMode.DARK, systemDark = false))
+        assertEquals("浅色模式", ThemeMode.LIGHT.label)
+        assertEquals("深色模式", ThemeMode.DARK.label)
+    }
+
+    @Test
+    fun `theme mode stored name round-trips and unknown falls back to system`() {
+        assertEquals(ThemeMode.LIGHT, ThemeMode.fromNameOrNull(ThemeMode.LIGHT.name))
+        assertEquals(ThemeMode.DARK, ThemeMode.fromNameOrNull(ThemeMode.DARK.name))
+        assertNull(ThemeMode.fromNameOrNull(null))
+        assertNull(ThemeMode.fromNameOrNull("SYSTEM"))
+        assertNull(ThemeMode.fromNameOrNull("garbage"))
+    }
 }

@@ -344,7 +344,7 @@ fun PluginsScreen(onBack: () -> Unit) {
                             "已刷新「${updated?.name?.ifEmpty { sub.name } ?: sub.name}」"
                         }
                     },
-                    onDeleteSub = { sub -> removing = "sub:${sub.url}" to sub.name.ifEmpty { sub.url } },
+                    onDeleteSub = { sub -> removing = "sub:${sub.url}" to subscriptionDisplayName(sub.name) },
                     onRefreshAll = {
                         if (!busy) run {
                             store.refreshSubscriptions()
@@ -1080,7 +1080,7 @@ private fun LazyListScope.subscriptionListItems(
             "updates" -> if (!hasUpdate) return@filter false
             "failed" -> if (s.error.isNullOrBlank()) return@filter false
         }
-        subQ.isEmpty() || "${s.name} ${s.url}".lowercase().contains(subQ)
+        subQ.isEmpty() || s.name.lowercase().contains(subQ)
     }
     val subsWithUpdates = store.subscriptions.count { s ->
         s.plugins.any { e ->
@@ -1091,7 +1091,7 @@ private fun LazyListScope.subscriptionListItems(
 
     item("sub_l1_controls") {
         Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            GlassSearchField(subListSearch, onSubListSearchChange, placeholder = "搜索订阅名称或链接", minHeight = 40.dp)
+            GlassSearchField(subListSearch, onSubListSearchChange, placeholder = "搜索订阅名称", minHeight = 40.dp)
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 WorkbenchChip("全部 ${store.subscriptions.size}", subListFilter == "all") { onSubListFilterChange("all") }
                 if (subsWithUpdates > 0) WorkbenchChip("有更新 $subsWithUpdates", subListFilter == "updates", tint = c.accentWarm) { onSubListFilterChange("updates") }

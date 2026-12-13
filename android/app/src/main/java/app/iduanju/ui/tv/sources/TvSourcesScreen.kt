@@ -165,7 +165,7 @@ private fun SubscriptionsSection(
         TvGroupHeader("已添加订阅 · ${subscriptions.size}")
         TvListGroup {
             subscriptions.forEachIndexed { idx, sub ->
-                val title = sub.name.ifEmpty { sub.url }
+                val title = sub.name.ifBlank { "未命名订阅源" }
                 val subText = if (!sub.error.isNullOrBlank()) "刷新异常：${sub.error}" else "${sub.plugins.size} 个插件 · 按 OK 选择安装或更新"
                 TvListRow(
                     key = "sources:sub:$idx",
@@ -217,7 +217,7 @@ private fun openSubscriptionPicker(
             )
         }
         add(
-            TvMenuOption(key = "refresh-sub", label = "刷新订阅列表", detail = sub.url) {
+            TvMenuOption(key = "refresh-sub", label = "刷新订阅列表", detail = "重新拉取该订阅源的插件列表") {
                 scope.launch {
                     val refreshed = withContext(Dispatchers.IO) { store.refreshSubscription(sub.url) }
                     toast.show(

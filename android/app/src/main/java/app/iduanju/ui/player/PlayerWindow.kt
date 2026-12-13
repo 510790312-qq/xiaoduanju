@@ -199,8 +199,10 @@ internal fun PlayerWindowEffects(
                 val ic = WindowCompat.getInsetsController(w, w.decorView)
                 ic.show(WindowInsetsCompat.Type.systemBars())
                 val sysDark = (ctx.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
-                ic.isAppearanceLightStatusBars = !sysDark
-                ic.isAppearanceLightNavigationBars = !sysDark
+                // 退出播放器恢复到生效模式（手动浅/深优先于系统），不是系统模式。
+                val effDark = app.iduanju.ui.theme.resolveDark(app.iduanju.ui.theme.ThemePref.mode, sysDark)
+                ic.isAppearanceLightStatusBars = !effDark
+                ic.isAppearanceLightNavigationBars = !effDark
             }
         }
     }

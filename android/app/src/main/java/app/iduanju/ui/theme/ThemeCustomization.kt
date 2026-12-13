@@ -35,6 +35,25 @@ enum class ThemeAccent(val label: String, val darkAccent: Color, val lightAccent
     }
 }
 
+/**
+ * 我的 → 外观 的模式切换：只有浅色 / 深色两档。
+ * 未手动选过（存档无值）时不落档、跟随系统，选中态按系统当前模式显示；
+ * 手动选过后以手动为准，系统深浅变化不再影响。
+ */
+enum class ThemeMode(val label: String, val dark: Boolean) {
+    LIGHT("浅色模式", false),
+    DARK("深色模式", true),
+    ;
+
+    companion object {
+        /** 存档里不认识的名字（旧版本 / 手改备份）回 null = 跟随系统，绝不崩。 */
+        fun fromNameOrNull(name: String?): ThemeMode? = entries.firstOrNull { it.name == name }
+    }
+}
+
+/** 生效的深浅：手动档优先，未选过跟随系统。 */
+internal fun resolveDark(mode: ThemeMode?, systemDark: Boolean): Boolean = mode?.dark ?: systemDark
+
 /** 出厂透明度：沿用旧「液态玻璃通透度」的 72%，所有表面的透明度映射都锚定在这一点上。 */
 const val THEME_TRANSPARENCY_DEFAULT = 0.72f
 
@@ -237,6 +256,8 @@ object ThemePref {
     private const val KEY_ACCENT = "ui.theme.accent"
     // 自定义原色 "#RRGGBB"；和预设同在 "idj" 文件里，备份整份带走（shouldBackupPrefKey 只挡凭据/本机键）。
     private const val KEY_CUSTOM = "ui.theme.custom"
+    // 手动模式档位名；无值 = 从未手动选过、跟随系统。同在 "idj" 文件，备份整份带走。
+    private const val KEY_MODE = "ui.theme.mode"
     private const val KEY_TRANSPARENCY = "ui.glass.strength"
     private val prefs by lazy {
         runCatching { app.iduanju.IdjApp.instance.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE) }.getOrNull()
@@ -244,6 +265,16 @@ object ThemePref {
 
     var accent: ThemeAccent by mutableStateOf(ThemeAccent.fromName(prefs?.getString(KEY_ACCENT, null)))
         private set
+
+    /** 手动模式；null = 未选过、跟随系统。IdjTheme 读它决定深浅，改了立即重组全 App。 */
+    var mode: ThemeMode? by mutableStateOf(ThemeMode.fromNameOrNull(prefs?.getString(KEY_MODE, null)))
+        private set
+
+    fun updateMode(newMode: ThemeMode) {
+        if (mode == newMode) return
+        mode = newMode
+        prefs?.edit()?.putString(KEY_MODE, newMode.name)?.apply()
+    }
 
     /** 用户选的自定义原色（未钳制）；非空时压过预设，深浅生效色见 [effectiveAccent]。存档坏值解析不出就是 null。 */
     var custom: Color? by mutableStateOf(prefs?.getString(KEY_CUSTOM, null)?.let(::parseThemeColor))
@@ -293,6 +324,7 @@ object ThemePref {
     fun reloadFromPrefs() {
         val p = prefs ?: return
         accent = ThemeAccent.fromName(p.getString(KEY_ACCENT, null))
+        mode = ThemeMode.fromNameOrNull(p.getString(KEY_MODE, null))
         custom = p.getString(KEY_CUSTOM, null)?.let(::parseThemeColor)
         transparency = normalizeTransparency(p.getFloat(KEY_TRANSPARENCY, THEME_TRANSPARENCY_DEFAULT))
     }

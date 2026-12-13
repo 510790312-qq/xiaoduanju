@@ -6,9 +6,12 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 
 /**
  * Pixel-matched to iOS STVTheme (Theme.swift). The second block are the ui-redesign tokens
@@ -145,9 +148,26 @@ internal val Light = IdjColors(
  */
 val LocalIdjColors = compositionLocalOf { Dark }
 
-/** The player, image viewer and readers stay dark: wrap them in `IdjTheme(dark = true)`. */
+/**
+ * The player, image viewer and readers stay dark: wrap them in `IdjTheme(dark = true)`.
+ * 不传 [dark] 时走用户模式：我的 → 外观 手动选过浅色/深色就以手动为准，
+ * 没选过跟随系统。状态栏/导航栏图标明暗跟生效模式走（手动与系统不一致时
+ * enableEdgeToEdge 的系统默认会给错图标色）；小说阅读器/音乐播放页有自己的
+ * SideEffect 覆盖，子级后执行，不受影响。
+ */
 @Composable
-fun IdjTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+fun IdjTheme(dark: Boolean? = null, content: @Composable () -> Unit) {
+    val dark = dark ?: resolveDark(ThemePref.mode, isSystemInDarkTheme())
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? android.app.Activity)?.window ?: return@SideEffect
+            WindowCompat.getInsetsController(window, view).run {
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
+            }
+        }
+    }
     val accent = ThemePref.accent
     val custom = ThemePref.custom
     val transparency = ThemePref.transparency
