@@ -223,7 +223,16 @@ async fn maccms_fetch(client: &reqwest::Client, api: &str, params: &[(&str, &str
     }
     match serde_json::from_str::<Value>(cleaned) {
         Ok(v) => Ok(v),
-        Err(json_err) => parse_maccms_xml(cleaned).ok_or_else(|| json_err.to_string()),
+        Err(json_err) => {
+            // Lenient fallback only for JSON-shaped bodies, so an HTML
+            // error page still surfaces as an error instead of a bare string.
+            if jsonish_start(cleaned) {
+                if let Ok(v) = parse_lenient_json(cleaned) {
+                    return Ok(v);
+                }
+            }
+            parse_maccms_xml(cleaned).ok_or_else(|| json_err.to_string())
+        }
     }
 }
 
@@ -455,14 +464,371 @@ fn parse_json_live_groups(arr: &[Value]) -> Vec<TvChannel> {
     channels
 }
 
+/// Lenient JSON as TVBox configs are really written — a port of Android
+/// `LenientJson`: `//`, `/* */` and `#` comments, single quotes, bare keys
+/// and values, `=` for `:`, trailing / missing / doubled commas (and `;`),
+/// raw line breaks inside strings, a BOM, unknown escapes (kept verbatim,
+/// regex rules are often written with a single backslash). Strict
+/// `serde_json` rejected configs the Android app imports fine — e.g. a
+/// comment line inside the `lives` array failed with
+/// "expected `,` or `]` at line 1987". Strings are scanned as strings, so
+/// `//` and commas inside quoted URLs are never touched; a bare
+/// `http://…` value also survives because `//` right after `:` is not a
+/// comment.
+pub(crate) fn parse_lenient_json(text: &str) -> Result<Value, String> {
+    LenientParser {
+        s: text.chars().collect(),
+        i: 0,
+        depth: 0,
+    }
+    .root()
+}
+
+/// TVBox config entry point shared by every import path (file / URL /
+/// paste / drag-in / refresh, depot sub-configs, live JSON): lenient parse,
+/// with Android `TVBoxConfig.parse` parity for a leading BOM / junk before
+/// the first `{` or `[` and for HTML error pages.
+fn parse_tvbox_config_value(text: &str) -> Result<Value, String> {
+    let t = text.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']);
+    if t.starts_with('<') {
+        return Err("这个地址返回的是网页，不是 TVBox 配置".to_string());
+    }
+    let Some(start) = t.find(['{', '[']) else {
+        return Err("不是 TVBox 配置或直播列表".to_string());
+    };
+    match parse_lenient_json(t) {
+        Ok(v) => Ok(v),
+        Err(e) if start > 0 => parse_lenient_json(&t[start..]).map_err(|_| e),
+        Err(e) => Err(e),
+    }
+}
+
+struct LenientParser {
+    s: Vec<char>,
+    i: usize,
+    depth: usize,
+}
+
+impl LenientParser {
+    fn root(mut self) -> Result<Value, String> {
+        self.skip();
+        if self.i >= self.s.len() {
+            return Err("内容为空".to_string());
+        }
+        self.value()
+    }
+
+    fn fail<T>(&self, what: &str) -> Result<T, String> {
+        let upto = &self.s[..self.i.min(self.s.len())];
+        let line = upto.iter().filter(|&&c| c == '\n').count() + 1;
+        let col = upto.iter().rev().take_while(|&&c| c != '\n').count() + 1;
+        Err(format!("JSON 第 {line} 行第 {col} 列：{what}"))
+    }
+
+    fn skip(&mut self) {
+        while self.i < self.s.len() {
+            let c = self.s[self.i];
+            match c {
+                _ if c <= ' ' || c == '\u{FEFF}' || c == '\u{00A0}' || c == '\u{200B}' => {
+                    self.i += 1
+                }
+                '#' => self.line(),
+                '/' if self.peek(1) == Some('/') => self.line(),
+                '/' if self.peek(1) == Some('*') => {
+                    let mut j = self.i + 2;
+                    while j + 1 < self.s.len() && !(self.s[j] == '*' && self.s[j + 1] == '/') {
+                        j += 1;
+                    }
+                    self.i = if j + 1 < self.s.len() { j + 2 } else { self.s.len() };
+                }
+                _ => return,
+            }
+        }
+    }
+
+    fn peek(&self, ahead: usize) -> Option<char> {
+        self.s.get(self.i + ahead).copied()
+    }
+
+    fn line(&mut self) {
+        while self.i < self.s.len() && self.s[self.i] != '\n' {
+            self.i += 1;
+        }
+        if self.i < self.s.len() {
+            self.i += 1;
+        }
+    }
+
+    fn value(&mut self) -> Result<Value, String> {
+        self.skip();
+        if self.i >= self.s.len() {
+            return self.fail("内容不完整");
+        }
+        self.depth += 1;
+        if self.depth > 256 {
+            return self.fail("嵌套过深");
+        }
+        let v = match self.s[self.i] {
+            '{' => self.obj(),
+            '[' => self.arr(),
+            '"' | '\'' => self.string(self.s[self.i]).map(Value::String),
+            _ => self.bare(),
+        };
+        self.depth -= 1;
+        v
+    }
+
+    fn obj(&mut self) -> Result<Value, String> {
+        let mut out = serde_json::Map::new();
+        self.i += 1;
+        loop {
+            self.skip();
+            if self.i >= self.s.len() {
+                return self.fail("对象没有结束");
+            }
+            match self.s[self.i] {
+                '}' => {
+                    self.i += 1;
+                    return Ok(Value::Object(out));
+                }
+                ',' | ';' => {
+                    self.i += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            let key = if matches!(self.s[self.i], '"' | '\'') {
+                self.string(self.s[self.i])?
+            } else {
+                self.bare_key()?
+            };
+            self.skip();
+            if self.i >= self.s.len() || !matches!(self.s[self.i], ':' | '=') {
+                return self.fail(&format!("键 {key} 后面缺少冒号"));
+            }
+            self.i += 1;
+            self.skip();
+            if self.i < self.s.len() && matches!(self.s[self.i], ',' | '}') {
+                out.insert(key, Value::Null);
+                continue;
+            }
+            let v = self.value()?;
+            out.insert(key, v);
+        }
+    }
+
+    fn arr(&mut self) -> Result<Value, String> {
+        let mut out = Vec::new();
+        self.i += 1;
+        loop {
+            self.skip();
+            if self.i >= self.s.len() {
+                return self.fail("数组没有结束");
+            }
+            match self.s[self.i] {
+                ']' => {
+                    self.i += 1;
+                    return Ok(Value::Array(out));
+                }
+                ',' => {
+                    self.i += 1;
+                    continue;
+                }
+                '}' => return self.fail("数组没有结束"),
+                _ => {}
+            }
+            out.push(self.value()?);
+        }
+    }
+
+    fn bare_key(&mut self) -> Result<String, String> {
+        let start = self.i;
+        while self.i < self.s.len()
+            && !matches!(self.s[self.i], ':' | '=' | ',' | '}' | '{' | '\n')
+        {
+            self.i += 1;
+        }
+        if self.i == start {
+            return self.fail("键名为空");
+        }
+        Ok(self.s[start..self.i].iter().collect::<String>().trim().to_string())
+    }
+
+    fn bare(&mut self) -> Result<Value, String> {
+        let start = self.i;
+        while self.i < self.s.len() {
+            let c = self.s[self.i];
+            if matches!(c, ',' | '}' | ']' | '\n' | '\r') {
+                break;
+            }
+            if c == '/' && self.peek(1) == Some('*') {
+                break;
+            }
+            // `//` starts a comment, except in a bare `http://…` value.
+            if c == '/'
+                && self.peek(1) == Some('/')
+                && self.i > start
+                && self.s[self.i - 1] != ':'
+            {
+                break;
+            }
+            self.i += 1;
+        }
+        let t: String = self.s[start..self.i].iter().collect();
+        let t = t.trim();
+        Ok(match t {
+            "" => return self.fail("缺少值"),
+            "true" | "True" => Value::Bool(true),
+            "false" | "False" => Value::Bool(false),
+            "null" | "None" | "undefined" => Value::Null,
+            _ => lenient_number(t).unwrap_or_else(|| Value::String(t.to_string())),
+        })
+    }
+
+    fn string(&mut self, quote: char) -> Result<String, String> {
+        let mut out = String::new();
+        self.i += 1;
+        while self.i < self.s.len() {
+            let c = self.s[self.i];
+            self.i += 1;
+            match c {
+                _ if c == quote => return Ok(out),
+                '\\' => {
+                    if self.i >= self.s.len() {
+                        return self.fail("字符串没有结束");
+                    }
+                    let e = self.s[self.i];
+                    self.i += 1;
+                    match e {
+                        'n' => out.push('\n'),
+                        't' => out.push('\t'),
+                        'r' => out.push('\r'),
+                        'b' => out.push('\u{0008}'),
+                        'f' => out.push('\u{000C}'),
+                        '0' => out.push('\u{0000}'),
+                        'u' => match self.hex4() {
+                            Some(code) => out.push(self.unicode_escape(code)),
+                            None => out.push_str("\\u"),
+                        },
+                        'x' => match self.hex2() {
+                            Some(code) => out.push(char::from_u32(code).unwrap_or('\u{FFFD}')),
+                            None => out.push_str("\\x"),
+                        },
+                        '\n' => {}
+                        '\r' => {
+                            if self.peek(0) == Some('\n') {
+                                self.i += 1;
+                            }
+                        }
+                        '"' | '\'' | '\\' | '/' | '`' => out.push(e),
+                        // Unknown escape: keep both characters.
+                        _ => {
+                            out.push('\\');
+                            out.push(e);
+                        }
+                    }
+                }
+                _ => out.push(c),
+            }
+        }
+        self.fail("字符串没有结束")
+    }
+
+    fn hex4(&mut self) -> Option<u32> {
+        let part: String = self.s.get(self.i..self.i + 4)?.iter().collect();
+        let code = u32::from_str_radix(&part, 16).ok()?;
+        self.i += 4;
+        Some(code)
+    }
+
+    fn hex2(&mut self) -> Option<u32> {
+        let part: String = self.s.get(self.i..self.i + 2)?.iter().collect();
+        let code = u32::from_str_radix(&part, 16).ok()?;
+        self.i += 2;
+        Some(code)
+    }
+
+    fn unicode_escape(&mut self, code: u32) -> char {
+        // Combine a UTF-16 surrogate pair written as two \uXXXX escapes.
+        if (0xD800..0xDC00).contains(&code)
+            && self.peek(0) == Some('\\')
+            && self.peek(1) == Some('u')
+        {
+            let save = self.i;
+            self.i += 2;
+            if let Some(low) = self.hex4() {
+                if (0xDC00..0xE000).contains(&low) {
+                    let c = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                    return char::from_u32(c).unwrap_or('\u{FFFD}');
+                }
+            }
+            self.i = save;
+        }
+        char::from_u32(code).unwrap_or('\u{FFFD}')
+    }
+}
+
+fn lenient_number(t: &str) -> Option<Value> {
+    let first = t.chars().next()?;
+    if !(first.is_ascii_digit() || matches!(first, '-' | '+' | '.')) {
+        return None;
+    }
+    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        return i64::from_str_radix(hex, 16).ok().map(Value::from);
+    }
+    let n = t.strip_prefix('+').unwrap_or(t);
+    if let Ok(v) = n.parse::<i64>() {
+        return Some(Value::from(v));
+    }
+    if n.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-')) {
+        return n
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .and_then(serde_json::Number::from_f64)
+            .map(Value::Number);
+    }
+    None
+}
+
+/// True when the first meaningful token (past BOM / whitespace / comment
+/// lines) opens a JSON object or array. `#EXTM3U` and TXT genre lists are
+/// not JSON even though they start with `#`.
+fn jsonish_start(t: &str) -> bool {
+    let mut rest = t;
+    loop {
+        rest = rest.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']);
+        if let Some(r) = rest.strip_prefix("//") {
+            rest = r.split_once('\n').map(|(_, tail)| tail).unwrap_or("");
+        } else if let Some(r) = rest.strip_prefix("/*") {
+            match r.find("*/") {
+                Some(end) => rest = &r[end + 2..],
+                None => return false,
+            }
+        } else if rest.starts_with('#')
+            && !rest[1..].trim_start().to_ascii_uppercase().starts_with("EXT")
+        {
+            // A `#` comment line only counts when JSON follows it; TXT
+            // lists keep falling through to the genre parser below.
+            let tail = rest.split_once('\n').map(|(_, tail)| tail).unwrap_or("");
+            if jsonish_start(tail) {
+                return true;
+            }
+            return false;
+        } else {
+            return rest.starts_with('{') || rest.starts_with('[');
+        }
+    }
+}
+
 /// Parses M3U/M3U8, TVBox TXT (`分组,#genre#`), Xiuguo `zhubo` JSON, and TVBox JSON channel lists.
 pub fn parse_live_channels(text: &str) -> Vec<TvChannel> {
     let t = text.trim_start_matches('\u{FEFF}').trim();
     if t.is_empty() {
         return Vec::new();
     }
-    if t.starts_with('{') || t.starts_with('[') {
-        if let Ok(val) = serde_json::from_str::<Value>(t) {
+    if jsonish_start(t) {
+        if let Ok(val) = parse_lenient_json(t) {
             if let Some(arr) = val.get("zhubo").and_then(|v| v.as_array()) {
                 let chs = parse_zhubo_array(arr);
                 if !chs.is_empty() {
@@ -578,8 +944,7 @@ fn parse_positive_count(v: Option<&Value>) -> i64 {
 
 /// Extracts TVBox multi-repo (`storeHouse` / `urls`) sub-config addresses when no direct `sites` are present.
 pub fn extract_tvbox_depot_urls(text: &str, base_url: Option<&str>) -> Vec<(String, String)> {
-    let cleaned = text.trim_start_matches('\u{FEFF}').trim();
-    let Ok(val) = serde_json::from_str::<Value>(cleaned) else {
+    let Ok(val) = parse_tvbox_config_value(text) else {
         return Vec::new();
     };
     let has_store = val.get("storeHouse").and_then(|v| v.as_array()).is_some();
@@ -735,8 +1100,8 @@ pub fn parse_tvbox_json_with_base(
     text: &str,
     base_url: Option<&str>,
 ) -> Result<(Vec<MacCmsSite>, Vec<(String, String)>), String> {
-    let cleaned = text.trim_start_matches('\u{FEFF}').trim();
-    let val: Value = serde_json::from_str(cleaned).map_err(|e| format!("TVBox JSON 格式无效：{}", e))?;
+    let val: Value =
+        parse_tvbox_config_value(text).map_err(|e| format!("TVBox 配置解析失败：{e}"))?;
     let mut sites: Vec<MacCmsSite> = Vec::new();
     let mut seen_keys = HashSet::new();
     // Top-level spider JAR, inherited by JAR sites without their own `jar`
@@ -1216,6 +1581,7 @@ async fn t4_call(site: &MacCmsSite, params: &[(&str, &str)]) -> Result<Value, St
     let cleaned = body.trim_start_matches('\u{FEFF}').trim();
     let start = cleaned.find('{').unwrap_or(0);
     serde_json::from_str::<Value>(&cleaned[start..])
+        .or_else(|_| parse_lenient_json(&cleaned[start..]))
         .map_err(|_| "T4 站点没有返回有效的 JSON".to_string())
 }
 
@@ -1547,6 +1913,98 @@ mod tests {
         .unwrap();
         assert_eq!(sites[0].kind, "jar");
         assert!(sites[0].jar.is_empty() && !sites[0].supported() && !sites[0].enabled);
+    }
+
+    #[test]
+    fn parse_tvbox_tolerates_comments_and_trailing_commas() {
+        // Regression: a comment line inside the `lives` array (and trailing
+        // commas) made strict serde_json fail with
+        // "expected `,` or `]` at line 1987" while Android imported fine.
+        let cfg = "{\n\
+            // 点播站点\n\
+            \"sites\": [\n\
+                {\"key\":\"a\",\"name\":\"甲站\",\"type\":1,\"api\":\"https://a.example.com/api.php/provide/vod/\",},\n\
+                /* 块注释\n                   跨行 */\n\
+                {\"key\":\"b\",\"name\":\"乙站\",\"type\":3,\"api\":\"csp_B\"} // 行尾注释\n\
+            ],\n\
+            # 直播\n\
+            \"lives\": [\n\
+                {\"name\":\"直播一\",\"type\":0,\"url\":\"https://live.example.com/one.txt\",},\n\
+                // 线路二\n\
+                {\"name\":\"直播二\",\"type\":0,\"url\":\"https://live.example.com/two.txt\"},\n\
+            ],\n\
+        }";
+        let (sites, lives) = parse_tvbox_json(cfg).unwrap();
+        assert_eq!(sites.len(), 2);
+        assert_eq!(sites[0].name, "甲站");
+        assert_eq!(lives.len(), 2);
+        assert_eq!(lives[1].1, "https://live.example.com/two.txt");
+    }
+
+    #[test]
+    fn parse_lenient_json_android_parity() {
+        // BOM, single quotes, bare keys/values, `=`, missing commas,
+        // semicolons, raw newline in a string, unknown escape kept verbatim,
+        // and `//` / commas inside quoted URLs untouched.
+        let v = parse_lenient_json(
+            "\u{FEFF}{sites:[{name:'甲,站',type=1,api:\"https://a.example.com/x//y?a=1,b=2\"} {name:'乙站';type:3;api:'csp_B';ext:\"line1\nline2 \\d+\"}],flag:True,none:undefined}",
+        )
+        .unwrap();
+        let sites = v["sites"].as_array().unwrap();
+        assert_eq!(sites.len(), 2);
+        assert_eq!(sites[0]["name"], "甲,站");
+        assert_eq!(sites[0]["api"], "https://a.example.com/x//y?a=1,b=2");
+        assert_eq!(sites[1]["name"], "乙站");
+        assert_eq!(sites[1]["ext"], "line1\nline2 \\d+");
+        assert_eq!(v["flag"], true);
+        assert!(v["none"].is_null());
+
+        // Bare URL value: `//` after `:` is not a comment.
+        let v = parse_lenient_json("{url:http://live.example.com/a.txt}").unwrap();
+        assert_eq!(v["url"], "http://live.example.com/a.txt");
+
+        // Numbers: hex, signed, float; non-numbers stay strings.
+        let v = parse_lenient_json("{a:0x10,b:+3,c:1.5,d:abc123}").unwrap();
+        assert_eq!(v["a"], 16);
+        assert_eq!(v["b"], 3);
+        assert_eq!(v["c"], 1.5);
+        assert_eq!(v["d"], "abc123");
+
+        // Leading junk before the object (Android fallback) and friendly
+        // line/column errors.
+        let (sites, _) = parse_tvbox_json(
+            "配置说明文字\n{\"sites\":[{\"name\":\"甲站\",\"type\":1,\"api\":\"https://a.example.com/api.php/provide/vod/\"}]}",
+        )
+        .unwrap();
+        assert_eq!(sites.len(), 1);
+        let err = parse_lenient_json("{\n\"a\": [1,\n}").unwrap_err();
+        assert!(err.contains("第 3 行"), "{err}");
+        assert!(parse_tvbox_json("<html>404</html>")
+            .unwrap_err()
+            .contains("网页"));
+    }
+
+    #[test]
+    fn parse_live_and_depot_tolerate_lenient_json() {
+        // zhubo live JSON with comments / trailing comma.
+        let chs = parse_live_channels(
+            "// 直播列表\n{\"zhubo\":[{\"title\":\"频道一\",\"address\":\"http://live.example.com/1.flv\",},],}",
+        );
+        assert_eq!(chs.len(), 1);
+        assert_eq!(chs[0].name, "频道一");
+
+        // Multi-repo depot with comments.
+        let depot = extract_tvbox_depot_urls(
+            "{// 多仓\n\"storeHouse\":[{\"sourceName\":\"线路一\",\"sourceUrl\":\"https://cfg.example.com/one.json\",},],}",
+            None,
+        );
+        assert_eq!(depot.len(), 1);
+        assert_eq!(depot[0].1, "https://cfg.example.com/one.json");
+
+        // TXT genre lists still parse as TXT, not JSON.
+        let chs = parse_live_channels("# 注释\n央视,#genre#\nCCTV1,http://live.example.com/cctv1.m3u8\n");
+        assert_eq!(chs.len(), 1);
+        assert_eq!(chs[0].group, "央视");
     }
 
     #[test]
