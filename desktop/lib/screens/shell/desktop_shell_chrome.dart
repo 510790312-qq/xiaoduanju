@@ -13,6 +13,15 @@ extension _DesktopShellChromeExt on _DesktopShellState {
         allSources.isNotEmpty;
     // TVBox 页顶栏不显示全局搜索栏，其余页面保留（Ctrl+K 不受影响）。
     final showGlobalSearch = ctrl.activeTab != NavTab.tvbox;
+    // TVBox 页的点播/直播切换移到顶栏 logo 旁（同一行、logo 右侧），
+    // 页面内容整体上挪填补原按钮行；其他页顶栏不变。TVBox 未启用时
+    // 页面只有启用提示、详情/演员浮层盖住页面时也不显示，避免切到
+    // 看不见的面板。沉浸模式下整个顶栏本就不渲染。
+    final showTvBoxModeToggle =
+        ctrl.activeTab == NavTab.tvbox &&
+        ctrl.settings.enableTvbox &&
+        ctrl.inspectingDetail == null &&
+        ctrl.inspectingActor == null;
     final w = metrics.size.width;
     // Small-window degradation: secondary text drops out first, then the
     // search pill collapses to an icon; the source/folder strip always
@@ -55,6 +64,26 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                   ),
                 ],
                 SizedBox(width: metrics.navGap + 4),
+                if (showTvBoxModeToggle) ...[
+                  // 点播/直播：与 TVBox 页共用 tvBoxModeController 状态
+                  // （手动选择/自动切换/持久化逻辑不变）。小窗逐级收窄
+                  // （152→132→112，应用名已在 veryCompact 隐藏、搜索栏
+                  // 本页不占位），两段标签始终完整可点、不与右侧主题/
+                  // 窗口按钮重叠，中间 Spacer 吸收剩余宽度变化。
+                  AnimatedBuilder(
+                    animation: tvBoxModeController,
+                    builder: (_, _) => SizedBox(
+                      width: veryCompact ? 112 : (compact ? 132 : 152),
+                      child: YMSegmentedTabs(
+                        labels: const ['点播', '直播'],
+                        selectedIndex: tvBoxEffectiveMode(ctrl),
+                        onChanged: (i) => tvBoxSetMode(ctrl, i),
+                        height: metrics.controlHeight,
+                      ),
+                    ),
+                  ),
+                  SizedBox(width: metrics.navGap + 4),
+                ],
                 // Source channels on Home (direct mouse-wheel horizontal scroll + left/right arrows + Manage modal!)
                 if (showHomeSourceBar) ...[
                   Expanded(

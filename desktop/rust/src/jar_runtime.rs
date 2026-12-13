@@ -1243,6 +1243,36 @@ impl JarRuntime {
                             Err(_) => {}
                         }
                     }
+                    // Parameter-shape retries with the original tid,
+                    // still spider-first: 筛选 defaults as `extend`
+                    // (some spiders only substitute 分类url filter
+                    // placeholders from extend and return empty when
+                    // it is `{}`), `filter: false`, and a 0-based
+                    // first page. Android's call is (tid, page, true,
+                    // extend) — these only run after that exact call
+                    // (and the tid variants) came back empty, and any
+                    // spider result wins over the host scrape below.
+                    for (pg, filter, extend) in category_param_variants(&obj, type_id, page) {
+                        if let Some(log) = &self.log {
+                            log("jar", "WARN", "分类为空，换 category 参数形态重试");
+                        }
+                        match self
+                            .category_once_params(
+                                &self.effective_site(site),
+                                type_id,
+                                &pg,
+                                filter,
+                                extend,
+                            )
+                            .await
+                        {
+                            Ok(retry) if !retry.items.is_empty() => {
+                                return Ok(retry.into_result(page));
+                            }
+                            Ok(retry) => attempt = retry,
+                            Err(_) => {}
+                        }
+                    }
                     match self.host_rule_category(site, &obj, type_id, page).await {
                         Ok((items, pagecount, fetch_diag)) => {
                             if !items.is_empty() {
@@ -1310,15 +1340,34 @@ impl JarRuntime {
         // for host-synthesized categories that is the rule's 分类值,
         // exactly what categoryContent substitutes into 分类url's
         // {cateId}.
+        self.category_once_params(site, type_id, &page.to_string(), true, json!({}))
+            .await
+    }
+
+    async fn category_once_params(
+        self: &Arc<Self>,
+        site: &MacCmsSite,
+        type_id: &str,
+        pg: &str,
+        filter: bool,
+        extend: Value,
+    ) -> Result<CategoryAttempt, String> {
         let text = self
             .call_string(
                 site,
                 "category",
-                json!({ "tid": type_id, "pg": page.to_string(), "filter": true, "extend": {} }),
+                json!({ "tid": type_id, "pg": pg, "filter": filter, "extend": extend }),
             )
             .await?;
         let resp = parse_spider_json(&text);
         let mut items = extract_maccms_items(&resp, &site.key);
+        if items.is_empty() {
+            // The spider answered with a list the strict vod_* mapper
+            // dropped (alias field names, list nested under data/…).
+            // A spider result must never fall through to the host
+            // scrape, so salvage it here.
+            items = salvage_spider_items(&resp, &site.key);
+        }
         for it in &mut items {
             it.cover = self.rewrite_cover(site, &it.cover);
         }
@@ -1635,11 +1684,25 @@ fn build_category_url(
         None => return home,
     };
     let mut url = template;
+    // drpy first-page bracket: `list/{cateId}[_p{catePg}].html`
+    // omits the bracketed segment on page 1.
+    loop {
+        let Some(open) = url.find('[') else { break };
+        let Some(close) = url[open..].find(']').map(|i| open + i) else { break };
+        let segment = &url[open + 1..close];
+        if !segment.contains("{catePg}") && !segment.contains("{page}") && !segment.contains("{pg}")
+        {
+            break;
+        }
+        let replacement = if page <= 1 { String::new() } else { segment.to_string() };
+        url = format!("{}{}{}", &url[..open], replacement, &url[close + 1..]);
+    }
+    let cate_value = encode_cate_value(tid);
     for (placeholder, value) in [
-        ("{cateId}", tid),
-        ("{cateid}", tid),
-        ("{tid}", tid),
-        ("{id}", tid),
+        ("{cateId}", cate_value.as_str()),
+        ("{cateid}", cate_value.as_str()),
+        ("{tid}", cate_value.as_str()),
+        ("{id}", cate_value.as_str()),
         ("{catePg}", &page.to_string()),
         ("{catepg}", &page.to_string()),
         ("{page}", &page.to_string()),
@@ -1647,6 +1710,18 @@ fn build_category_url(
     ] {
         url = url.replace(placeholder, value);
     }
+    // 筛选 placeholders ({class}/{area}/{year}/…) take the rule's
+    // filter defaults, exactly what the spider substitutes when
+    // extend is empty; any placeholder left over is dropped rather
+    // than fetched literally (a literal `{area}` in the address
+    // makes many sites answer with their homepage, footer logos
+    // and all).
+    for (key, value) in rule_filter_defaults(obj, tid) {
+        if let Some(v) = value.as_str() {
+            url = url.replace(&format!("{{{key}}}"), &encode_cate_value(v));
+        }
+    }
+    url = strip_placeholders(&url);
     // A template that is only the placeholder, with tid already a
     // full address (spider-provided type_id), is that address.
     join_rule_url(home.as_deref(), &url)
@@ -1680,7 +1755,221 @@ fn tid_variants(obj: &serde_json::Map<String, Value>, tid: &str, page: i32) -> V
             push(cat.name);
         }
     }
-    out.truncate(3);
+    // Encoding shapes: a 分类值 with Chinese/specials may need to
+    // reach the spider percent-encoded (it concatenates the tid
+    // into 分类url verbatim), and an already-encoded value may
+    // need decoding before the spider re-encodes it.
+    push(percent_encode(tid));
+    push(percent_decode(tid));
+    out.truncate(5);
+    out
+}
+
+/// Percent-encodes only the characters that would break the
+/// 分类url a 分类值 is substituted into (space, `&`, `#`, `?`, …).
+/// `/` and existing `%XX` pass through (path-like values stay
+/// path-like); non-ASCII is left for the URL parser, which encodes
+/// it the same way a browser would.
+fn encode_cate_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        if matches!(
+            c,
+            ' ' | '&' | '#' | '?' | '+' | '"' | '<' | '>' | '\\' | '^' | '`' | '{' | '}' | '|'
+        ) || (c as u32) < 0x20
+        {
+            for b in c.to_string().bytes() {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Drops leftover `{placeholder}` segments from a 分类url template.
+fn strip_placeholders(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    let mut rest = url;
+    while let Some(open) = rest.find('{') {
+        let Some(close) = rest[open..].find('}').map(|i| open + i) else { break };
+        let inner = &rest[open + 1..close];
+        if !inner.is_empty()
+            && inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            out.push_str(&rest[..open]);
+            rest = &rest[close + 1..];
+        } else {
+            out.push_str(&rest[..=open]);
+            rest = &rest[open + 1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 筛选 defaults from the rule as an `extend` object: the first
+/// value of each filter for this tid (or `*` / the only entry).
+/// Forms: `筛选: {tid: [{key, name, value: [{n, v}, …]}]}` (XBPQ),
+/// a bare filter array, or a plain `{key: value}` map.
+fn rule_filter_defaults(
+    obj: &serde_json::Map<String, Value>,
+    tid: &str,
+) -> serde_json::Map<String, Value> {
+    let mut out = serde_json::Map::new();
+    let Some(filters) = obj
+        .get("筛选")
+        .or_else(|| obj.get("分类筛选"))
+        .or_else(|| obj.get("filter"))
+        .or_else(|| obj.get("filters"))
+    else {
+        return out;
+    };
+    let entries: Vec<Value> = match filters {
+        Value::Array(arr) => arr.clone(),
+        Value::Object(map) => {
+            let picked = map
+                .get(tid)
+                .or_else(|| map.get("*"))
+                .or_else(|| map.values().next());
+            match picked {
+                Some(Value::Array(arr)) => arr.clone(),
+                Some(Value::Object(simple)) => {
+                    for (k, v) in simple {
+                        if let Some(s) = v.as_str() {
+                            out.insert(k.clone(), Value::String(s.to_string()));
+                        }
+                    }
+                    return out;
+                }
+                _ => {
+                    for (k, v) in map {
+                        if let Some(s) = v.as_str() {
+                            out.insert(k.clone(), Value::String(s.to_string()));
+                        }
+                    }
+                    return out;
+                }
+            }
+        }
+        _ => return out,
+    };
+    for entry in &entries {
+        let Some(map) = entry.as_object() else { continue };
+        let Some(key) = ["key", "name", "字段"]
+            .iter()
+            .find_map(|k| map.get(*k).and_then(|v| v.as_str()))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let value = match map.get("value").or_else(|| map.get("值")) {
+            Some(Value::Array(values)) => values.first().and_then(|first| match first {
+                Value::Object(v) => ["v", "value", "值"]
+                    .iter()
+                    .find_map(|k| v.get(*k).and_then(|x| x.as_str()))
+                    .map(|s| s.to_string()),
+                Value::String(s) => Some(s.clone()),
+                _ => None,
+            }),
+            Some(Value::String(s)) => Some(s.clone()),
+            _ => ["v", "default", "默认值"]
+                .iter()
+                .find_map(|k| map.get(*k).and_then(|x| x.as_str()))
+                .map(|s| s.to_string()),
+        };
+        if let Some(value) = value {
+            out.insert(key, Value::String(value));
+        }
+    }
+    out
+}
+
+/// Alternate `categoryContent` parameter shapes worth one spider
+/// retry each after the Android-shaped call (tid, page, true, `{}`)
+/// came back empty: 筛选 defaults as extend, `filter: false`, and
+/// a 0-based first page. Never repeats the original shape.
+fn category_param_variants(
+    obj: &serde_json::Map<String, Value>,
+    tid: &str,
+    page: i32,
+) -> Vec<(String, bool, Value)> {
+    let mut out: Vec<(String, bool, Value)> = Vec::new();
+    let defaults = rule_filter_defaults(obj, tid);
+    if !defaults.is_empty() {
+        out.push((page.to_string(), true, Value::Object(defaults)));
+    }
+    out.push((page.to_string(), false, json!({})));
+    if page == 1 {
+        out.push(("0".to_string(), true, json!({})));
+    }
+    out
+}
+
+/// Salvages a spider category list the strict vod_* mapper dropped:
+/// alias field names (`name`/`id`/`pic`/…) and a list nested under
+/// `data`/`result`/`items` instead of `list`. Only runs when the
+/// standard mapping found nothing, so a spider that did answer is
+/// never replaced by the host scrape.
+fn salvage_spider_items(resp: &Value, site_key: &str) -> Vec<MediaItem> {
+    fn find_list(value: &Value, depth: usize) -> Option<&Vec<Value>> {
+        let obj = value.as_object()?;
+        for key in ["list", "data", "result", "items", "rows"] {
+            match obj.get(key) {
+                Some(Value::Array(arr)) if arr.iter().any(|v| v.is_object()) => {
+                    return Some(arr);
+                }
+                Some(inner) if depth < 2 => {
+                    if let Some(arr) = find_list(inner, depth + 1) {
+                        return Some(arr);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    fn field<'a>(obj: &'a serde_json::Map<String, Value>, names: &[&str]) -> String {
+        names
+            .iter()
+            .find_map(|n| match obj.get(*n) {
+                Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                Some(Value::Number(n)) => Some(n.to_string()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+    let Some(list) = find_list(resp, 0) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in list {
+        let Some(map) = entry.as_object() else { continue };
+        let id = field(map, &["vod_id", "id", "url", "link", "href"]);
+        let title = field(map, &["vod_name", "name", "title", "vod_title"]);
+        if id.is_empty() || title.is_empty() {
+            continue;
+        }
+        let cover = field(map, &["vod_pic", "pic", "img", "cover", "image", "thumb"]);
+        let cover = cover
+            .strip_prefix("//")
+            .map(|rest| format!("https://{rest}"))
+            .unwrap_or(cover);
+        out.push(MediaItem {
+            id,
+            plugin_id: site_key.to_string(),
+            title: clean_title(&title),
+            cover,
+            remarks: field(map, &["vod_remarks", "remarks", "note", "subtitle", "status"]),
+            kind: Some(PluginType::Video),
+            ..Default::default()
+        });
+        if out.len() >= RULE_LIST_MAX_ITEMS {
+            break;
+        }
+    }
     out
 }
 
@@ -1713,7 +2002,26 @@ impl JarRuntime {
         let Some(url) = build_category_url(obj, tid, page) else {
             return Err("规则无分类url/主页url，无法抓取".to_string());
         };
-        self.host_rule_scrape(site, obj, &url, page).await
+        let (items, pagecount, diag) = self.host_rule_scrape(site, obj, &url, page).await?;
+        if !items.is_empty() || page != 1 {
+            return Ok((items, pagecount, diag));
+        }
+        // Some 分类url templates are 0-based ({catePg} starts at 0);
+        // page 1 of those is an error/empty page. One retry with
+        // pg=0 before giving up — only when the template actually
+        // carries a page placeholder that changes the address.
+        if let Some(url0) = build_category_url(obj, tid, 0) {
+            if url0 != url {
+                if let Ok((items0, pagecount0, diag0)) =
+                    self.host_rule_scrape(site, obj, &url0, page).await
+                {
+                    if !items0.is_empty() {
+                        return Ok((items0, pagecount0, diag0));
+                    }
+                }
+            }
+        }
+        Ok((items, pagecount, diag))
     }
 
     /// Fetches `url` and parses it as a rule list page (category
@@ -1893,6 +2201,13 @@ fn decode_page_bytes(bytes: &[u8], charset: Option<&str>) -> (String, &'static s
 /// relative shapes); cover/remarks resolved/cleaned; duplicates by
 /// link dropped. Also returns the page count and the 数组 block
 /// count for diagnostics.
+///
+/// Strictness contract: when the rule carries an 数组 field and it
+/// cuts at least one block, only those blocks become items — never
+/// the generic anchor scrape. The generic heuristic runs only when
+/// the 数组 field is missing or cuts zero blocks, and it filters
+/// footer/nav/partner-logo regions (the failure that put
+/// rta-logo/asacp-style cooperation logos on the poster wall).
 fn parse_rule_list(
     obj: &serde_json::Map<String, Value>,
     html: &str,
@@ -1901,9 +2216,13 @@ fn parse_rule_list(
     page: i32,
 ) -> (Vec<MediaItem>, i32, usize) {
     let array_rule = rule_field(obj, &["数组", "列表数组", "分类数组", "列表", "首页数组"]);
-    let blocks: Vec<String> = match array_rule {
-        Some(rule) => extract_rule_all(html, rule),
-        None => Vec::new(),
+    // A JSON category page (API-style 分类url): the 数组 rule is a
+    // JSON path and the field rules are keys/paths into each entry.
+    let json_page = parse_json_page(html);
+    let blocks: Vec<String> = match (array_rule, &json_page) {
+        (Some(rule), Some(json)) if is_json_path_rule(rule) => json_path_blocks(json, rule),
+        (Some(rule), _) => extract_rule_all(html, rule),
+        (None, _) => Vec::new(),
     };
     let block_count = blocks.len();
     let title_rule = rule_field(obj, &["标题", "名称", "title", "name", "vod_name"]);
@@ -1916,9 +2235,17 @@ fn parse_rule_list(
 
     let mut items: Vec<MediaItem> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
-    let mut push_item = |items: &mut Vec<MediaItem>, title: String, link: String, cover: String, remarks: String| {
-        let title: String = clean_text(&title).chars().take(120).collect();
+    let mut push_item = |items: &mut Vec<MediaItem>,
+                         title: String,
+                         link: String,
+                         cover: String,
+                         remarks: String| {
+        let title: String = clean_title(&title).chars().take(120).collect();
+        let remarks: String = clean_text(&remarks).chars().take(60).collect();
         if title.is_empty() || link.is_empty() || seen.contains(&link) {
+            return;
+        }
+        if is_junk_item(&title, &link, &cover, &remarks, page_url) {
             return;
         }
         seen.push(link.clone());
@@ -1927,7 +2254,7 @@ fn parse_rule_list(
             plugin_id: site_key.to_string(),
             title,
             cover,
-            remarks: clean_text(&remarks).chars().take(60).collect(),
+            remarks,
             kind: Some(PluginType::Video),
             ..Default::default()
         });
@@ -1937,49 +2264,90 @@ fn parse_rule_list(
         if items.len() >= RULE_LIST_MAX_ITEMS {
             break;
         }
-        let link_raw = link_rule
-            .and_then(|r| extract_rule_first(block, r))
-            .filter(|s| !s.trim().is_empty())
+        // Field extraction: JSON blocks read keys/paths first, HTML
+        // blocks read the extraction rule; both fall back to the
+        // common attribute/key shapes.
+        let block_json = parse_json_page(block);
+        let field = |rule: Option<&str>, keys: &[&str]| -> Option<String> {
+            if let Some(json) = &block_json {
+                if let Some(r) = rule {
+                    if let Some(v) = json_field(json, r) {
+                        return Some(v);
+                    }
+                }
+                for key in keys {
+                    if let Some(v) = json_field(json, key) {
+                        return Some(v);
+                    }
+                }
+            }
+            rule.and_then(|r| extract_rule_first(block, r))
+                .filter(|s| !s.trim().is_empty())
+        };
+        let link_raw = field(link_rule, &["url", "link", "href", "vod_id", "id"])
             .or_else(|| attr_value(block, "href"));
-        let Some(link) = link_raw.and_then(|l| resolve_page_url(page_url, &l)) else {
+        let Some(link) = link_raw.and_then(|l| resolve_item_link(page_url, &l, block)) else {
             continue;
         };
-        let title = title_rule
-            .and_then(|r| extract_rule_first(block, r))
+        let title = field(title_rule, &["name", "title", "vod_name"])
             .filter(|s| !clean_text(s).is_empty())
             .or_else(|| attr_value(block, "title"))
             .or_else(|| attr_value(block, "alt"))
             .unwrap_or_default();
-        let cover = pic_rule
-            .and_then(|r| extract_rule_first(block, r))
-            .filter(|s| is_usable_cover(s))
-            .or_else(|| {
-                ["data-original", "data-src", "data-lazy-src", "src"]
-                    .iter()
-                    .find_map(|a| attr_value(block, a).filter(|s| is_usable_cover(s)))
-            })
+        let rule_cover = field(pic_rule, &["pic", "img", "cover", "image", "vod_pic", "thumb"]);
+        let cover = pick_cover(block, pic_rule, rule_cover.as_deref())
             .and_then(|c| resolve_page_url(page_url, first_srcset_url(&c)))
             .unwrap_or_default();
-        let remarks = remarks_rule
-            .and_then(|r| extract_rule_first(block, r))
+        let remarks = field(remarks_rule, &["remarks", "note", "subtitle", "vod_remarks", "status"])
             .unwrap_or_default();
         push_item(&mut items, title, link, cover, remarks);
     }
 
-    if items.is_empty() {
-        // No 数组 rule (or it matched nothing): generic anchor+image
-        // scrape, still better than an empty wall. Only anchors
-        // wrapping an image or carrying a title, so nav links stay
-        // out as much as possible.
-        for (title, link, cover) in generic_anchor_items(html) {
-            if items.len() >= RULE_LIST_MAX_ITEMS {
-                break;
+    if array_rule.is_none() || block_count == 0 {
+        // No 数组 rule, or it cut nothing: generic heuristic, with
+        // footer/nav/partner filtering. A JSON page heuristically
+        // reads its first array of objects; an HTML page reads
+        // scored anchor+image pairs. Better an empty wall (with the
+        // diagnostic error) than a wall of cooperation logos.
+        if let Some(json) = &json_page {
+            for block in json_heuristic_blocks(json) {
+                if items.len() >= RULE_LIST_MAX_ITEMS {
+                    break;
+                }
+                let Some(entry) = parse_json_page(&block) else { continue };
+                let title = ["name", "title", "vod_name"]
+                    .iter()
+                    .find_map(|k| json_field(&entry, k))
+                    .unwrap_or_default();
+                let link_raw = ["url", "link", "href", "vod_id", "id"]
+                    .iter()
+                    .find_map(|k| json_field(&entry, k));
+                let Some(link) = link_raw.and_then(|l| resolve_item_link(page_url, &l, &block))
+                else {
+                    continue;
+                };
+                let cover = ["pic", "img", "cover", "image", "vod_pic", "thumb"]
+                    .iter()
+                    .find_map(|k| json_field(&entry, k))
+                    .and_then(|c| resolve_page_url(page_url, first_srcset_url(&c)))
+                    .unwrap_or_default();
+                let remarks = ["remarks", "note", "subtitle", "vod_remarks", "status"]
+                    .iter()
+                    .find_map(|k| json_field(&entry, k))
+                    .unwrap_or_default();
+                push_item(&mut items, title, link, cover, remarks);
             }
-            let Some(link) = resolve_page_url(page_url, &link) else {
-                continue;
-            };
-            let cover = resolve_page_url(page_url, &cover).unwrap_or_default();
-            push_item(&mut items, title, link, cover, String::new());
+        } else {
+            for (title, link, cover, remarks) in generic_anchor_items(html, page_url) {
+                if items.len() >= RULE_LIST_MAX_ITEMS {
+                    break;
+                }
+                let Some(link) = resolve_page_url(page_url, &link) else {
+                    continue;
+                };
+                let cover = resolve_page_url(page_url, &cover).unwrap_or_default();
+                push_item(&mut items, title, link, cover, remarks);
+            }
         }
     }
 
@@ -1993,6 +2361,409 @@ fn parse_rule_list(
         }
     });
     (items, pagecount.max(page), block_count)
+}
+
+/// A scraped link as an item id: absolute/relative addresses resolve
+/// against the page; a bare token (numeric id, slug) stays a token
+/// when the block carries no real href — resolving it against the
+/// page directory would invent an address the spider never issued.
+fn resolve_item_link(page_url: &str, raw: &str, block: &str) -> Option<String> {
+    let raw = decode_entities(raw.trim());
+    let raw = raw.trim();
+    if raw.is_empty() || raw == "#" {
+        return None;
+    }
+    let is_token = !raw.contains('/')
+        && !raw.contains('.')
+        && !raw.contains('?')
+        && !raw.contains(':');
+    if is_token {
+        if let Some(href) = attr_value(block, "href") {
+            if href.trim() != raw {
+                if let Some(resolved) = resolve_page_url(page_url, &href) {
+                    return Some(resolved);
+                }
+            }
+        }
+        return Some(raw.to_string());
+    }
+    resolve_page_url(page_url, raw)
+}
+
+/// Lazy-load image attributes, most specific first. `src` is last:
+/// on lazy pages it holds a placeholder while the real cover sits
+/// in one of these.
+const LAZY_COVER_ATTRS: &[&str] = &[
+    "data-original",
+    "data-src",
+    "data-lazy-src",
+    "data-lazy",
+    "data-echo",
+    "data-url",
+    "data-thumb",
+    "data-cover",
+    "data-pic",
+    "data-image",
+    "lazy-src",
+];
+
+/// Picks the cover for one block: the rule's value when it is a real
+/// image, but a lazy-load attribute wins over a plain-`src` rule
+/// (that src is usually the placeholder) and over any placeholder
+/// value. `srcset` is the last resort.
+fn pick_cover(block: &str, pic_rule: Option<&str>, rule_cover: Option<&str>) -> Option<String> {
+    let lazy = LAZY_COVER_ATTRS
+        .iter()
+        .find_map(|a| attr_value(block, a).filter(|s| is_real_cover(s)));
+    let rule_cover = rule_cover.map(|s| s.trim()).filter(|s| is_usable_cover(s));
+    let rule_is_plain_src = pic_rule.is_some_and(|r| {
+        let lower = r.to_ascii_lowercase();
+        lower.contains("src") && !lower.contains("data-")
+    });
+    if rule_is_plain_src {
+        if let Some(lazy) = lazy {
+            return Some(lazy);
+        }
+    }
+    if let Some(cover) = rule_cover {
+        if is_real_cover(cover) {
+            return Some(cover.to_string());
+        }
+        if let Some(lazy) = lazy {
+            return Some(lazy);
+        }
+        return Some(cover.to_string());
+    }
+    lazy.or_else(|| {
+        attr_value(block, "src")
+            .filter(|s| is_real_cover(s))
+            .or_else(|| attr_value(block, "data-srcset").map(|s| first_srcset_url(&s).to_string()))
+            .or_else(|| attr_value(block, "srcset").map(|s| first_srcset_url(&s).to_string()))
+    })
+}
+
+/// A cover value that is an actual image, not a lazy-load
+/// placeholder (`data:` URI, blank/loading/default graphic, …).
+fn is_real_cover(raw: &str) -> bool {
+    if !is_usable_cover(raw) {
+        return false;
+    }
+    let lower = raw.trim().to_ascii_lowercase();
+    let file = lower
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .rsplit('/')
+        .next()
+        .unwrap_or("");
+    !matches!(
+        file,
+        "blank.gif"
+            | "blank.png"
+            | "loading.gif"
+            | "loading.png"
+            | "placeholder.png"
+            | "placeholder.jpg"
+            | "default.png"
+            | "default.jpg"
+            | "nopic.png"
+            | "nopic.jpg"
+            | "no_pic.png"
+            | "no-pic.png"
+            | "spacer.gif"
+            | "transparent.gif"
+            | "transparent.png"
+            | "1x1.gif"
+            | "1x1.png"
+            | "grey.gif"
+            | "gray.gif"
+            | "lazy.gif"
+            | "lazy.png"
+    ) && !file.starts_with("placeholder")
+        && !file.starts_with("loading")
+}
+
+/// Title cleanup: tag-stripped text with a filename-style suffix
+/// removed (`rta-logo.png` → `rta-logo`, `cover.jpg?v=2` → `cover`).
+fn clean_title(raw: &str) -> String {
+    let text = clean_text(raw);
+    let trimmed = text.trim();
+    let stem = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    for ext in [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".avif"] {
+        if stem.len() > ext.len()
+            && stem.to_ascii_lowercase().ends_with(ext)
+            && !stem[..stem.len() - ext.len()].contains(' ')
+        {
+            return stem[..stem.len() - ext.len()].trim().to_string();
+        }
+    }
+    text
+}
+
+/// A title that looks like an image filename / slug rather than a
+/// programme name: ASCII letters/digits/`-`/`_` only, with a hyphen
+/// or underscore (`rta-logo`, `pineapple-support-v2`, `stop-ncii-v2`)
+/// or a `logo`/`icon`/`badge` word in it.
+fn is_slug_title(title: &str) -> bool {
+    let t = title.trim();
+    if t.is_empty() || t.contains(char::is_whitespace) {
+        return false;
+    }
+    if !t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+        return false;
+    }
+    let lower = t.to_ascii_lowercase();
+    lower.contains('-')
+        || lower.contains('_')
+        || lower.contains("logo")
+        || lower.contains("icon")
+        || lower.contains("badge")
+}
+
+/// Whether a scraped item is footer/partner junk rather than
+/// content: a filename/logo-style title combined with an off-site
+/// link or a logo cover, or a logo cover with no subtitle. Applied
+/// on both the rule and generic paths; a real item (programme
+/// title, same-site detail link, remarks) never trips it.
+fn is_junk_item(title: &str, link: &str, cover: &str, remarks: &str, page_url: &str) -> bool {
+    let slug = is_slug_title(title);
+    let logo_word = {
+        let lower = title.to_ascii_lowercase();
+        lower.contains("logo") || lower.contains("partner") || lower.contains("sponsor")
+    };
+    let cover_logo = {
+        let lower = cover.to_ascii_lowercase();
+        let file = lower.rsplit('/').next().unwrap_or("");
+        file.contains("logo") || file.contains("partner") || file.contains("badge")
+    };
+    let external = match (Url::parse(link), Url::parse(page_url)) {
+        (Ok(l), Ok(p)) => {
+            matches!(l.scheme(), "http" | "https")
+                && l.host_str().is_some()
+                && l.host_str() != p.host_str()
+        }
+        _ => false,
+    };
+    (slug && (external || cover_logo || logo_word))
+        || (logo_word && external)
+        || (cover_logo && external && remarks.is_empty())
+}
+
+// ---------------------------------------------------------- JSON rule pages
+
+/// The page as JSON when it actually is one (API-style 分类url),
+/// leniently parsed like the rule itself.
+fn parse_json_page(text: &str) -> Option<Value> {
+    let t = text.trim_start_matches('\u{FEFF}').trim();
+    if !(t.starts_with('{') || t.starts_with('[')) {
+        return None;
+    }
+    parse_lenient_json(t).ok()
+}
+
+/// An 数组/field rule written as a JSON path or bare key:
+/// `$.data.list[*]`, `data.list`, `list`, `name`, … — as opposed to
+/// the HTML forms (literal `&&`, selector, regex, attribute name).
+fn is_json_path_rule(rule: &str) -> bool {
+    let r = rule.trim();
+    if r.is_empty() || r.contains("&&") || r.contains('<') || r.contains('@') {
+        return false;
+    }
+    if r.starts_with('$') {
+        return true;
+    }
+    // Dotted/bracketed path of identifier segments.
+    r.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '[' | ']' | '*' | '-'))
+        && r.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && !is_attr_name(r)
+}
+
+/// Navigates a JSON path (`$.data.list[*]`, `data[0].items`,
+/// `$..list` for a recursive key search). `[*]`/`[]` flatten arrays.
+fn json_path_values<'a>(root: &'a Value, rule: &str) -> Vec<&'a Value> {
+    let mut path = rule.trim();
+    if let Some(rest) = path.strip_prefix('$') {
+        path = rest;
+    }
+    let mut current: Vec<&Value> = vec![root];
+    let mut rest = path;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("..") {
+            // Recursive descent: first value under this key anywhere.
+            let key: String = after
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .collect();
+            if key.is_empty() {
+                return Vec::new();
+            }
+            fn find_key<'a>(value: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
+                match value {
+                    Value::Object(map) => {
+                        if let Some(v) = map.get(key) {
+                            out.push(v);
+                        }
+                        for v in map.values() {
+                            find_key(v, key, out);
+                        }
+                    }
+                    Value::Array(arr) => {
+                        for v in arr {
+                            find_key(v, key, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut next = Vec::new();
+            for value in &current {
+                find_key(value, &key, &mut next);
+            }
+            current = next;
+            rest = &after[key.len()..];
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix('.') {
+            rest = after;
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix('[') {
+            let Some(close) = after.find(']') else { return Vec::new() };
+            let inside = after[..close].trim().trim_matches(['"', '\'']);
+            let mut next = Vec::new();
+            for value in &current {
+                match value {
+                    Value::Array(arr) => {
+                        if inside == "*" || inside.is_empty() {
+                            next.extend(arr.iter());
+                        } else if let Ok(i) = inside.parse::<usize>() {
+                            if let Some(v) = arr.get(i) {
+                                next.push(v);
+                            }
+                        }
+                    }
+                    Value::Object(map) => {
+                        if let Some(v) = map.get(inside) {
+                            next.push(v);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            current = next;
+            rest = &after[close + 1..];
+            continue;
+        }
+        let key: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        if key.is_empty() {
+            return Vec::new();
+        }
+        let mut next = Vec::new();
+        for value in &current {
+            match value {
+                Value::Object(map) => {
+                    if let Some(v) = map.get(&key) {
+                        next.push(v);
+                    }
+                }
+                Value::Array(arr) => {
+                    for entry in arr {
+                        if let Some(v) = entry.as_object().and_then(|m| m.get(&key)) {
+                            next.push(v);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        current = next;
+        rest = &rest[key.len()..];
+        if current.is_empty() {
+            return Vec::new();
+        }
+    }
+    current
+}
+
+/// Blocks for a JSON-path 数组 rule: the array elements at the path
+/// (or the single object there), serialized for field extraction.
+fn json_path_blocks(root: &Value, rule: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for value in json_path_values(root, rule) {
+        match value {
+            Value::Array(arr) => {
+                for entry in arr {
+                    out.push(entry.to_string());
+                }
+            }
+            Value::Object(_) => out.push(value.to_string()),
+            _ => {}
+        }
+        if out.len() >= RULE_LIST_MAX_ITEMS * 2 {
+            break;
+        }
+    }
+    out
+}
+
+/// Heuristic blocks for a JSON page whose 数组 rule is missing or
+/// cut nothing: the first array of objects under the usual keys,
+/// searched a few levels deep.
+fn json_heuristic_blocks(root: &Value) -> Vec<String> {
+    fn find(value: &Value, depth: usize) -> Option<Vec<String>> {
+        match value {
+            Value::Array(arr) if arr.iter().any(|v| v.is_object()) => {
+                Some(arr.iter().map(|v| v.to_string()).collect())
+            }
+            Value::Object(map) => {
+                for key in ["list", "data", "result", "items", "rows", "videos", "rooms"] {
+                    if let Some(inner) = map.get(key) {
+                        if let Some(found) = find(inner, depth + 1) {
+                            return Some(found);
+                        }
+                    }
+                }
+                if depth < 3 {
+                    for inner in map.values() {
+                        if let Some(found) = find(inner, depth + 1) {
+                            return Some(found);
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+    find(root, 0).unwrap_or_default()
+}
+
+/// One field from a JSON block by key/path rule. Non-string scalars
+/// stringify (numeric ids); objects/arrays yield nothing.
+fn json_field(block: &Value, rule: &str) -> Option<String> {
+    if !is_json_path_rule(rule) && !rule.trim().starts_with('$') {
+        // A bare key with characters is_json_path_rule rejects
+        // (e.g. Chinese keys) still reads directly.
+        if let Some(v) = block.as_object().and_then(|m| m.get(rule.trim())) {
+            return json_scalar(v);
+        }
+        return None;
+    }
+    json_path_values(block, rule)
+        .into_iter()
+        .find_map(json_scalar)
+        .filter(|s| !s.trim().is_empty())
+}
+
+fn json_scalar(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
 }
 
 /// Total pages from the rule's 页码/总页数 extraction, when it is an
@@ -2052,34 +2823,172 @@ fn first_srcset_url(raw: &str) -> &str {
     raw.split(',').next().unwrap_or(raw).split_whitespace().next().unwrap_or(raw)
 }
 
-/// Anchors wrapping an image (or with a title + image nearby in the
-/// same anchor): (title, href, cover) triples for the generic
-/// fallback. Bounded and regex-based; the rule path is primary.
-fn generic_anchor_items(html: &str) -> Vec<(String, String, String)> {
-    let Ok(re) = regex::Regex::new(r#"(?is)<a\b([^>]*)>(.*?)</a>"#) else {
+/// Generic heuristic items: anchors wrapping an image, scored so
+/// footer/nav/partner-logo anchors stay out. Returns (title, href,
+/// cover, remarks) — remarks is any anchor text beyond the title
+/// (a subtitle/status line is a strong content signal; partner
+/// logos never carry one). Only used when the rule's 数组 field is
+/// missing or cut zero blocks.
+fn generic_anchor_items(html: &str, page_url: &str) -> Vec<(String, String, String, String)> {
+    let Ok(anchor_sel) = scraper::Selector::parse("a[href]") else {
         return Vec::new();
     };
+    let Ok(img_sel) = scraper::Selector::parse("img") else {
+        return Vec::new();
+    };
+    let doc = scraper::Html::parse_document(html);
+    let page_host = Url::parse(page_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()));
+    // Region markers: an anchor inside one of these (by tag, class
+    // or id, on itself or any ancestor) is chrome, not content.
+    const CHROME_MARKERS: &[&str] = &[
+        "footer", "header", "nav", "menu", "sidebar", "partner", "copyright", "social",
+        "share", "friendlink", "friend-link", "breadcrumb", "pagination", "toolbar",
+        "topbar", "bottombar", "sponsor", "advert", "banner-ad",
+    ];
+    let chrome = |el: &scraper::ElementRef| -> bool {
+        let value = el.value();
+        if matches!(value.name(), "footer" | "header" | "nav" | "aside" | "form") {
+            return true;
+        }
+        let marker = format!(
+            "{} {}",
+            value.attr("class").unwrap_or(""),
+            value.attr("id").unwrap_or("")
+        )
+        .to_ascii_lowercase();
+        CHROME_MARKERS.iter().any(|m| marker.contains(m))
+    };
     let mut out = Vec::new();
-    for cap in re.captures_iter(html) {
+    for anchor in doc.select(&anchor_sel) {
         if out.len() >= RULE_LIST_MAX_ITEMS {
             break;
         }
-        let (attrs, inner) = (&cap[1], &cap[2]);
-        let Some(href) = attr_value(attrs, "href") else {
+        let Some(href) = anchor.value().attr("href").map(|s| s.trim().to_string()) else {
             continue;
         };
-        let cover = ["data-original", "data-src", "data-lazy-src", "src"]
-            .iter()
-            .find_map(|a| attr_value(inner, a).filter(|s| is_usable_cover(s)));
-        let Some(cover) = cover else { continue };
-        let title = attr_value(attrs, "title")
-            .or_else(|| attr_value(inner, "alt"))
-            .or_else(|| attr_value(inner, "title"))
-            .unwrap_or_else(|| clean_text(inner));
-        if clean_text(&title).is_empty() {
+        if href.is_empty() || href == "#" || href == "/" {
             continue;
         }
-        out.push((title, href, cover));
+        let href_lower = href.to_ascii_lowercase();
+        if href_lower.starts_with("javascript:")
+            || href_lower.starts_with("mailto:")
+            || href_lower.contains("/login")
+            || href_lower.contains("/register")
+            || href_lower.contains("/search")
+        {
+            continue;
+        }
+        if chrome(&anchor)
+            || anchor
+                .ancestors()
+                .filter_map(scraper::ElementRef::wrap)
+                .any(|a| chrome(&a))
+        {
+            continue;
+        }
+        let Some(img) = anchor.select(&img_sel).next() else {
+            continue;
+        };
+        let cover = LAZY_COVER_ATTRS
+            .iter()
+            .find_map(|a| img.value().attr(a).filter(|s| is_real_cover(s)))
+            .or_else(|| img.value().attr("src").filter(|s| is_real_cover(s)))
+            .or_else(|| {
+                img.value()
+                    .attr("data-srcset")
+                    .or_else(|| img.value().attr("srcset"))
+                    .map(first_srcset_url)
+                    .filter(|s| is_real_cover(s))
+            });
+        let Some(cover) = cover.map(|s| s.to_string()) else {
+            continue;
+        };
+        // Title: anchor title, img alt, else the anchor's first
+        // text line; remaining text is the subtitle/remarks.
+        let anchor_text = clean_text(&anchor.text().collect::<Vec<_>>().join(" "));
+        let title = anchor
+            .value()
+            .attr("title")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                img.value()
+                    .attr("alt")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                img.value()
+                    .attr("title")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_else(|| anchor_text.clone());
+        let title = clean_title(&title);
+        if title.is_empty() {
+            continue;
+        }
+        let remarks = if anchor_text.len() > title.len() && anchor_text.contains(&title) {
+            clean_text(&anchor_text.replacen(&title, "", 1))
+        } else if anchor_text != title {
+            anchor_text.clone()
+        } else {
+            String::new()
+        };
+        // Scoring: content signals up, partner/logo signals down.
+        // Threshold keeps same-site programme items and drops
+        // off-site logo links even outside a marked footer.
+        let mut score: i32 = 0;
+        let resolved_host = Url::parse(page_url)
+            .ok()
+            .and_then(|base| base.join(&href).ok())
+            .and_then(|u| u.host_str().map(|h| h.to_string()));
+        if resolved_host.is_some() && resolved_host == page_host {
+            score += 2;
+        } else {
+            score -= 3; // off-site: partner/ad link until proven otherwise
+        }
+        if title.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+            || title.contains(char::is_whitespace)
+        {
+            score += 2;
+        }
+        if !remarks.is_empty() {
+            score += 1;
+        }
+        if is_slug_title(&title) {
+            score -= 3;
+        }
+        let junk_words = format!(
+            "{} {} {} {}",
+            title.to_ascii_lowercase(),
+            cover.to_ascii_lowercase(),
+            anchor.value().attr("class").unwrap_or("").to_ascii_lowercase(),
+            img.value().attr("class").unwrap_or("").to_ascii_lowercase()
+        );
+        if ["logo", "partner", "sponsor", "badge", "icon-"]
+            .iter()
+            .any(|w| junk_words.contains(w))
+        {
+            score -= 4;
+        }
+        // Declared tiny dimensions are icons/logos, not posters.
+        let dim = |name: &str| {
+            img.value()
+                .attr(name)
+                .and_then(|v| v.trim().trim_end_matches("px").parse::<i32>().ok())
+        };
+        if let (Some(w), Some(h)) = (dim("width"), dim("height")) {
+            if w <= 200 && h <= 80 {
+                score -= 2;
+            }
+        }
+        if score < 3 {
+            continue;
+        }
+        out.push((title, href, cover, remarks));
     }
     out
 }
@@ -2222,6 +3131,16 @@ fn extract_rule_all(fragment: &str, rule: &str) -> Vec<String> {
             let text = clean_text(fragment);
             return if text.is_empty() { Vec::new() } else { vec![text] };
         }
+        // drpy pair form: `selector&&attr`, `selector&&Text`,
+        // `selector&&selector` (数组: ".list&&li"). The selector
+        // side carries no `<`/`=`/quote, which is what separates it
+        // from the XBPQ literal form (`title="&&"`, `<li>&&</li>`).
+        if is_selector_like(before) {
+            let paired = extract_selector_pair_all(fragment, before, after);
+            if !paired.is_empty() {
+                return paired;
+            }
+        }
         let literal = extract_literal_all(fragment, before, after);
         if !literal.is_empty() {
             return literal;
@@ -2300,6 +3219,18 @@ fn extract_literal_all(fragment: &str, before: &str, after: &str) -> Vec<String>
             out.push(tail.to_string());
             break;
         }
+        // Tag-balanced cut: 数组 `<div class="item">&&</div>` whose
+        // items nest further divs must end at the matching close,
+        // not the first inner `</div>` (which can truncate the
+        // block before its link/cover and empty the whole list).
+        if let Some((value_end, next)) = balanced_tag_cut(before, after, tail) {
+            out.push(tail[..value_end].to_string());
+            if next == 0 || next >= tail.len() {
+                break;
+            }
+            rest = &tail[next..];
+            continue;
+        }
         match find_wildcard_start(tail, after) {
             Some((value_end, next)) => {
                 out.push(tail[..value_end].to_string());
@@ -2312,6 +3243,69 @@ fn extract_literal_all(fragment: &str, before: &str, after: &str) -> Vec<String>
         }
     }
     out
+}
+
+/// When `before` ends with an opening tag and `after` is exactly
+/// its closing tag, finds the matching close in `tail` counting
+/// nested same-tag opens. Returns (value end, offset past the
+/// closing tag). `None` for any other rule shape.
+fn balanced_tag_cut(before: &str, after: &str, tail: &str) -> Option<(usize, usize)> {
+    let before = before.trim_end();
+    if !before.ends_with('>') || before.ends_with("/>") {
+        return None;
+    }
+    let open_start = before.rfind('<')?;
+    let tag: String = before[open_start + 1..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    if tag.is_empty() || before[open_start..].starts_with("</") {
+        return None;
+    }
+    let after = after.trim();
+    if !after.eq_ignore_ascii_case(&format!("</{tag}>")) {
+        return None;
+    }
+    let lower = tail.to_ascii_lowercase();
+    let open_pat = format!("<{}", tag.to_ascii_lowercase());
+    let close_pat = format!("</{}>", tag.to_ascii_lowercase());
+    let mut depth = 1usize;
+    let mut pos = 0usize;
+    loop {
+        let next_open = lower[pos..].find(&open_pat).map(|i| pos + i);
+        let next_close = lower[pos..].find(&close_pat).map(|i| pos + i);
+        match (next_open, next_close) {
+            (_, None) => return None,
+            (Some(open), Some(close)) if open < close => {
+                // Only a real tag open counts (`<divx` does not),
+                // and a self-closing `<div/>` does not nest.
+                let after_name = lower.as_bytes().get(open + open_pat.len());
+                let boundary = matches!(
+                    after_name,
+                    Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b'\r') | Some(b'>')
+                        | Some(b'/')
+                );
+                if boundary {
+                    let tag_end = lower[open..].find('>').map(|i| open + i);
+                    let self_closing = tag_end
+                        .is_some_and(|end| lower[open..end].trim_end().ends_with('/'));
+                    if !self_closing {
+                        depth += 1;
+                    }
+                    pos = tag_end.map(|end| end + 1).unwrap_or(open + open_pat.len());
+                } else {
+                    pos = open + open_pat.len();
+                }
+            }
+            (_, Some(close)) => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((close, close + close_pat.len()));
+                }
+                pos = close + close_pat.len();
+            }
+        }
+    }
 }
 
 /// Finds `pattern` (with `*` wildcards) in `text`; returns the end
@@ -2329,15 +3323,37 @@ fn find_wildcard_span(text: &str, pattern: &str) -> Option<(usize, usize)> {
     if !pattern.contains('*') {
         return text.find(pattern).map(|i| (i, i + pattern.len()));
     }
-    let mut parts = pattern.split('*').filter(|p| !p.is_empty());
-    let first = parts.next()?;
-    let start = text.find(first)?;
-    let mut pos = start + first.len();
-    for part in parts {
-        let found = text[pos..].find(part)? + pos;
-        pos = found + part.len();
+    // `*` covers a variable attribute middle, not half the page:
+    // each gap is bounded, and a head whose tail only matches far
+    // away retries at the next head occurrence instead of swallowing
+    // the items in between into one block.
+    const MAX_WILDCARD_GAP: usize = 1024;
+    let parts: Vec<&str> = pattern.split('*').filter(|p| !p.is_empty()).collect();
+    let (first, rest_parts) = parts.split_first()?;
+    let mut search_from = 0usize;
+    loop {
+        let start = text[search_from..].find(first).map(|i| search_from + i)?;
+        let mut pos = start + first.len();
+        let mut matched = true;
+        for part in rest_parts {
+            match text[pos..].find(part).map(|i| pos + i) {
+                Some(found) if found - pos <= MAX_WILDCARD_GAP => {
+                    pos = found + part.len();
+                }
+                _ => {
+                    matched = false;
+                    break;
+                }
+            }
+        }
+        if matched {
+            return Some((start, pos));
+        }
+        search_from = start + first.len();
+        if search_from >= text.len() {
+            return None;
+        }
     }
-    Some((start, pos))
 }
 
 /// Regex extraction: capture group 1 when present, else the whole
@@ -2396,9 +3412,87 @@ fn extract_selector_all(fragment: &str, selector: &str, attr: Option<&str>) -> V
 fn is_attr_name(rule: &str) -> bool {
     matches!(
         rule,
-        "href" | "src" | "title" | "alt" | "data-original" | "data-src" | "data-lazy-src"
-            | "data-url" | "poster"
-    )
+        "href" | "src" | "title" | "alt" | "poster" | "data-original" | "data-src"
+            | "data-lazy-src" | "data-url"
+    ) || (rule.starts_with("data-")
+        && rule.len() > 5
+        && rule.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+}
+
+/// A rule side written as a CSS selector rather than a literal HTML
+/// fragment: starts with a tag/class/id/attribute marker, contains
+/// no `<`, `=`-quoted attribute or `&&`, and parses as a selector.
+fn is_selector_like(side: &str) -> bool {
+    let s = side.trim();
+    if s.is_empty()
+        || s.contains('<')
+        || s.contains("&&")
+        || s.contains('"')
+        || s.contains('=')
+            && !s.contains('[')
+    {
+        return false;
+    }
+    let first = s.chars().next().unwrap_or(' ');
+    if !(first.is_ascii_alphabetic() || matches!(first, '.' | '#' | '[' | '*')) {
+        return false;
+    }
+    // A bare word is a tag selector only when it is a plausible tag;
+    // otherwise it is a literal marker (`title&&"` style rules are
+    // already excluded by the quote check, bare `href&&x` is not a
+    // selector pair).
+    if s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && is_attr_name(s) {
+        return false;
+    }
+    scraper::Selector::parse(s).is_ok()
+}
+
+/// drpy `selector&&after` extraction: elements matching `before`,
+/// then per element the attribute named by `after`, its text
+/// (`Text`), or the outer HTML of descendants matching `after` as
+/// a selector (the 数组 form, e.g. `.list&&li`).
+fn extract_selector_pair_all(fragment: &str, before: &str, after: &str) -> Vec<String> {
+    let Ok(sel) = scraper::Selector::parse(before.trim()) else {
+        return Vec::new();
+    };
+    let doc = scraper::Html::parse_fragment(fragment);
+    let after = after.trim();
+    let mut out = Vec::new();
+    for el in doc.select(&sel) {
+        if out.len() >= RULE_LIST_MAX_ITEMS * 2 {
+            break;
+        }
+        if after.eq_ignore_ascii_case("text") {
+            let text = clean_text(&el.text().collect::<Vec<_>>().join(" "));
+            if !text.is_empty() {
+                out.push(text);
+            }
+        } else if is_attr_name(after) {
+            // The element itself first (`a&&href`, `img&&data-src`),
+            // then a descendant carrying the attribute.
+            let value = el.value().attr(after).map(|s| s.to_string()).or_else(|| {
+                let inner = scraper::Selector::parse(&format!("[{after}]")).ok()?;
+                el.select(&inner)
+                    .next()
+                    .and_then(|d| d.value().attr(after).map(|s| s.to_string()))
+            });
+            if let Some(value) = value {
+                if !value.trim().is_empty() {
+                    out.push(value);
+                }
+            }
+        } else if is_selector_like(after) {
+            if let Ok(inner_sel) = scraper::Selector::parse(after) {
+                for inner in el.select(&inner_sel) {
+                    out.push(inner.html());
+                    if out.len() >= RULE_LIST_MAX_ITEMS * 2 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn is_inline_ext(ext: &str) -> bool {
@@ -2833,7 +3927,7 @@ async fn fetch_jar_bytes_capped(url: &str, cap: usize) -> Result<Vec<u8>, String
     let lower = url.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
         let parsed = Url::parse(url).map_err(|_| "JAR 地址无效".to_string())?;
-        if is_blocked_private_host(parsed.host_str().unwrap_or("")) {
+        if !allow_private_tvbox() && is_blocked_private_host(parsed.host_str().unwrap_or("")) {
             return Err("JAR 地址为内网地址，已拦截".to_string());
         }
         let client = crate::net_proxy::apply_proxy_policy(
@@ -2848,7 +3942,7 @@ async fn fetch_jar_bytes_capped(url: &str, cap: usize) -> Result<Vec<u8>, String
             .send()
             .await
             .map_err(|_| "JAR 下载失败：网络请求出错".to_string())?;
-        if is_blocked_private_host(resp.url().host_str().unwrap_or("")) {
+        if !allow_private_tvbox() && is_blocked_private_host(resp.url().host_str().unwrap_or("")) {
             return Err("JAR 地址为内网地址，已拦截".to_string());
         }
         if !resp.status().is_success() {
@@ -3477,5 +4571,259 @@ mod tests {
         );
         assert!(!err.contains("live.example.com"), "{err}");
         assert!(err.contains("category 原始返回"), "{err}");
+    }
+
+    /// Demo page shaped like the reported failure: a real poster
+    /// wall plus a footer strip of cooperation-partner logos
+    /// (rta-logo / asacp / pineapple-support-v2 / stop-ncii-v2,
+    /// off-site links, filename titles, no subtitles).
+    const DEMO_PAGE_WITH_FOOTER_LOGOS: &str = r#"<html><body>
+        <header class="site-header"><a href="/"><img src="/img/site-logo.png" alt="site-logo"></a>
+        <nav><a href="/cate/nv">女主播</a><a href="/login"><img src="/img/login-icon.png" alt="login"></a></nav></header>
+        <main><ul class="rooms">
+        <li class="item"><a href="/room/101.html" title="主播甲的直播间"><img data-src="/cover/101.jpg" src="/img/loading.gif"><span class="rm">直播中 · 1.2万人</span></a></li>
+        <li class="item"><a href="/room/102.html" title="主播乙的直播间"><img data-src="/cover/102.jpg" src="/img/loading.gif"><span class="rm">直播中 · 8000人</span></a></li>
+        </ul></main>
+        <footer class="site-footer"><div class="partners">
+        <a href="https://rta.example.org/"><img src="/img/rta-logo.png" alt="rta-logo"></a>
+        <a href="https://asacp.example.org/"><img src="/img/asacp.png" alt="asacp"></a>
+        <a href="https://pineapple.example.org/"><img src="/img/pineapple-support-v2.png" alt="pineapple-support-v2"></a>
+        <a href="https://stopncii.example.org/"><img src="/img/stop-ncii-v2.png" alt="stop-ncii-v2"></a>
+        </div><p>Copyright</p></footer>
+        </body></html>"#;
+
+    #[test]
+    fn rule_array_cuts_exactly_and_never_grabs_footer_logos() {
+        // Strict 数组切分: only the two rule blocks, footer logos
+        // on the same page never enter the wall.
+        let rule = r#"{"主页url":"https://live.example.com","分类url":"/cate/{cateId}-{catePg}.html",
+            "数组":"<li class=\"item\">&&</li>","标题":"title=\"&&\"",
+            "图片":"src=\"&&\"","链接":"href=\"&&\"","副标题":"<span class=\"rm\">&&</span>"}"#;
+        let obj = rule_object(rule).unwrap();
+        let (items, _, blocks) = parse_rule_list(
+            &obj,
+            DEMO_PAGE_WITH_FOOTER_LOGOS,
+            "https://live.example.com/cate/nv-1.html",
+            "tv_x",
+            1,
+        );
+        assert_eq!(blocks, 2);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "主播甲的直播间");
+        // Plain-src rule, but src is the loading placeholder: the
+        // lazy data-src cover wins.
+        assert_eq!(items[0].cover, "https://live.example.com/cover/101.jpg");
+        assert_eq!(items[0].remarks, "直播中 · 1.2万人");
+        assert!(items.iter().all(|i| !i.title.contains("logo")));
+
+        // 数组 blocks exist but field rules match nothing inside
+        // them: still no generic scrape — an empty result with a
+        // diagnostic beats a footer-logo wall.
+        let rule = r#"{"主页url":"https://live.example.com","分类url":"/cate/{cateId}-{catePg}.html",
+            "数组":"<span class=\"rm\">&&</span>","标题":"data-nope=\"&&\"","链接":"data-nope2=\"&&\""}"#;
+        let obj = rule_object(rule).unwrap();
+        let (items, _, blocks) = parse_rule_list(
+            &obj,
+            DEMO_PAGE_WITH_FOOTER_LOGOS,
+            "https://live.example.com/cate/nv-1.html",
+            "tv_x",
+            1,
+        );
+        assert_eq!(blocks, 2);
+        assert!(items.is_empty(), "{items:?}");
+    }
+
+    #[test]
+    fn generic_heuristic_filters_footer_partner_logos() {
+        // No 数组 field at all: heuristic runs, but header/nav/
+        // footer regions, off-site partner links and slug titles
+        // are filtered; the real rooms survive with subtitles.
+        let obj = rule_object(
+            r#"{"主页url":"https://live.example.com","分类url":"/cate/{cateId}-{catePg}.html"}"#,
+        )
+        .unwrap();
+        let (items, _, blocks) = parse_rule_list(
+            &obj,
+            DEMO_PAGE_WITH_FOOTER_LOGOS,
+            "https://live.example.com/cate/nv-1.html",
+            "tv_x",
+            1,
+        );
+        assert_eq!(blocks, 0);
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert_eq!(items[0].title, "主播甲的直播间");
+        assert_eq!(items[0].cover, "https://live.example.com/cover/101.jpg");
+        assert!(items[0].remarks.contains("直播中"));
+
+        // 数组 present but cutting zero blocks: same heuristic.
+        let obj = rule_object(
+            r#"{"主页url":"https://live.example.com","分类url":"/cate/{cateId}-{catePg}.html",
+                "数组":"<li class=\"no-such-class\">&&</li>"}"#,
+        )
+        .unwrap();
+        let (items, _, blocks) = parse_rule_list(
+            &obj,
+            DEMO_PAGE_WITH_FOOTER_LOGOS,
+            "https://live.example.com/cate/nv-1.html",
+            "tv_x",
+            1,
+        );
+        assert_eq!(blocks, 0);
+        assert_eq!(items.len(), 2, "{items:?}");
+
+        // A page that is only footer logos yields nothing, not a
+        // logo wall (unmarked footer, off-site slug links).
+        let only_logos = r#"<div class="bottom"><a href="https://rta.example.org/"><img src="/rta-logo.png" alt="rta-logo.png"></a>
+            <a href="https://asacp.example.org/"><img src="/asacp.png" alt="asacp"></a></div>"#;
+        let obj = rule_object(r#"{"主页url":"https://live.example.com"}"#).unwrap();
+        let (items, _, _) =
+            parse_rule_list(&obj, only_logos, "https://live.example.com/cate/nv-1.html", "tv_x", 1);
+        assert!(items.is_empty(), "{items:?}");
+    }
+
+    #[test]
+    fn rule_list_json_path_array_and_fields() {
+        // API-style 分类url: 数组 is a JSON path, fields are keys.
+        let rule = r#"{"主页url":"https://api.example.com","分类url":"/api/list?cate={cateId}&pg={catePg}",
+            "数组":"$.data.list[*]","标题":"name","图片":"cover","链接":"url","副标题":"status"}"#;
+        let obj = rule_object(rule).unwrap();
+        let page = r#"{"code":0,"data":{"list":[
+            {"name":"主播甲","cover":"//img.example.com/1.jpg","url":"/room/1","status":"直播中"},
+            {"name":"主播乙","cover":"/img/2.jpg","url":"/room/2","status":"回放"}]}}"#;
+        let (items, _, blocks) =
+            parse_rule_list(&obj, page, "https://api.example.com/api/list?cate=nv&pg=1", "tv_x", 1);
+        assert_eq!(blocks, 2);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "主播甲");
+        assert_eq!(items[0].id, "https://api.example.com/room/1");
+        assert_eq!(items[0].cover, "https://img.example.com/1.jpg");
+        assert_eq!(items[0].remarks, "直播中");
+
+        // Dotted path without $, numeric id stays a bare token.
+        let rule = r#"{"主页url":"https://api.example.com","数组":"data.items",
+            "标题":"title","图片":"pic","链接":"id"}"#;
+        let obj = rule_object(rule).unwrap();
+        let page = r#"{"data":{"items":[{"title":"片一","pic":"/p1.jpg","id":12345}]}}"#;
+        let (items, _, _) =
+            parse_rule_list(&obj, page, "https://api.example.com/list", "tv_x", 1);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "12345");
+    }
+
+    #[test]
+    fn rule_list_drpy_selector_pairs_and_nested_div_array() {
+        // drpy 数组 selector&&selector + selector&&attr fields.
+        let rule = r#"{"主页url":"https://x.example.com","分类url":"/c/{cateId}-{catePg}",
+            "数组":".rooms&&li","标题":"a&&title","图片":"img&&data-src","链接":"a&&href",
+            "副标题":".rm&&Text"}"#;
+        let obj = rule_object(rule).unwrap();
+        let (items, _, blocks) = parse_rule_list(
+            &obj,
+            DEMO_PAGE_WITH_FOOTER_LOGOS,
+            "https://x.example.com/c/nv-1",
+            "tv_x",
+            1,
+        );
+        assert_eq!(blocks, 2);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "主播甲的直播间");
+        assert_eq!(items[0].cover, "https://x.example.com/cover/101.jpg");
+        assert_eq!(items[0].id, "https://x.example.com/room/101.html");
+
+        // Literal 数组 over nested same-tag items: balanced cut
+        // keeps the whole item (link/cover after inner divs).
+        let rule = r#"{"主页url":"https://x.example.com","分类url":"/c/{cateId}-{catePg}",
+            "数组":"<div class=\"card\">&&</div>","标题":"title=\"&&\"",
+            "图片":"data-src=\"&&\"","链接":"href=\"&&\""}"#;
+        let obj = rule_object(rule).unwrap();
+        let html = r#"<div class="card"><div class="thumb"><div class="badge">HD</div></div>
+            <a href="/v/1" title="片一"><img data-src="/p1.jpg"></a></div>
+            <div class="card"><div class="thumb"></div>
+            <a href="/v/2" title="片二"><img data-src="/p2.jpg"></a></div>"#;
+        let (items, _, blocks) =
+            parse_rule_list(&obj, html, "https://x.example.com/c/1-1", "tv_x", 1);
+        assert_eq!(blocks, 2);
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert_eq!(items[0].title, "片一");
+        assert_eq!(items[1].cover, "https://x.example.com/p2.jpg");
+    }
+
+    #[test]
+    fn title_filename_suffix_and_junk_item_filter() {
+        assert_eq!(clean_title("rta-logo.png"), "rta-logo");
+        assert_eq!(clean_title("cover.jpg?v=2"), "cover");
+        assert_eq!(clean_title("主播甲的直播间"), "主播甲的直播间");
+        assert_eq!(clean_title("My Movie 2024.jpg"), "My Movie 2024.jpg");
+        assert!(is_slug_title("pineapple-support-v2"));
+        assert!(!is_slug_title("主播甲"));
+        assert!(is_junk_item(
+            "rta-logo",
+            "https://rta.example.org/",
+            "https://live.example.com/rta-logo.png",
+            "",
+            "https://live.example.com/cate/nv-1.html"
+        ));
+        assert!(!is_junk_item(
+            "主播甲的直播间",
+            "https://live.example.com/room/101.html",
+            "https://live.example.com/cover/101.jpg",
+            "直播中",
+            "https://live.example.com/cate/nv-1.html"
+        ));
+    }
+
+    #[test]
+    fn category_url_filter_placeholders_bracket_and_encoding() {
+        // 筛选 defaults fill {class}/{area}; leftover placeholders
+        // drop; first-page bracket omits on page 1; a 分类值 with
+        // `&`/space is encoded so it cannot break the query.
+        let rule = r#"{"主页url":"https://x.example.com","分类url":"/list/{cateId}-{class}-{area}-{year}[_p{catePg}].html",
+            "筛选":{"nv":[{"key":"class","name":"类型","value":[{"n":"全部","v":"all"},{"n":"歌舞","v":"dance"}]},
+                          {"key":"area","name":"地区","value":[{"n":"全部","v":""}]}]}}"#;
+        let obj = rule_object(rule).unwrap();
+        assert_eq!(
+            build_category_url(&obj, "nv", 1).as_deref(),
+            Some("https://x.example.com/list/nv-all--.html")
+        );
+        assert_eq!(
+            build_category_url(&obj, "nv", 3).as_deref(),
+            Some("https://x.example.com/list/nv-all--_p3.html")
+        );
+        let obj = rule_object(
+            r#"{"主页url":"https://x.example.com","分类url":"/list?cate={cateId}&pg={catePg}"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            build_category_url(&obj, "a&b c", 1).as_deref(),
+            Some("https://x.example.com/list?cate=a%26b%20c&pg=1")
+        );
+        // extend defaults + param variants (spider-first retries).
+        let obj = rule_object(rule).unwrap();
+        let defaults = rule_filter_defaults(&obj, "nv");
+        assert_eq!(defaults.get("class").and_then(|v| v.as_str()), Some("all"));
+        let variants = category_param_variants(&obj, "nv", 1);
+        assert_eq!(variants.len(), 3);
+        assert_eq!(variants[0].1, true);
+        assert_eq!(variants[1].1, false);
+        assert_eq!(variants[2].0, "0");
+        // tid encoding variants.
+        let variants = tid_variants(&obj, "女主播", 1);
+        assert!(variants.iter().any(|v| v.contains("%E5%A5%B3")), "{variants:?}");
+    }
+
+    #[test]
+    fn salvage_spider_items_alias_fields_and_nested_list() {
+        // Spider answered, strict vod_* mapping would drop it: the
+        // salvage keeps it so the host scrape never replaces it.
+        let resp = json!({"data": {"list": [
+            {"name": "主播甲", "id": 101, "pic": "//img.example.com/1.jpg", "status": "直播中"},
+            {"title": "主播乙", "url": "/room/2", "cover": "/2.jpg"}
+        ]}});
+        let items = salvage_spider_items(&resp, "tv_x");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, "101");
+        assert_eq!(items[0].cover, "https://img.example.com/1.jpg");
+        assert_eq!(items[1].title, "主播乙");
+        assert!(salvage_spider_items(&json!({"list": []}), "tv_x").is_empty());
     }
 }

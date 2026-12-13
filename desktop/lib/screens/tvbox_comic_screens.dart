@@ -45,6 +45,106 @@ class _SiteProbe {
   const _SiteProbe(this.status, [this.ms]);
 }
 
+// ==================== 点播 / 直播 mode (shared with the shell titlebar) ====================
+//
+// The 点播/直播 toggle lives in the desktop shell titlebar (next to the
+// logo, TVBox page only), while the panes it switches live in
+// [TvBoxScreen]. The manual pick therefore cannot stay private to the
+// screen state: it is held here so both sides read/write the same value.
+// `null` = no manual pick yet for the current config: follow the
+// persisted setting, auto-switching when one side is empty (Android
+// parity). Picking a side persists it via settings `tvboxMode` exactly
+// as before; switching/importing a config resets back to auto.
+class TvBoxModeController extends ChangeNotifier {
+  int? _manualMode;
+
+  int? get manualMode => _manualMode;
+
+  void setManualMode(int mode) {
+    if (_manualMode == mode) return;
+    _manualMode = mode;
+    notifyListeners();
+  }
+
+  void resetToAuto() {
+    if (_manualMode == null) return;
+    _manualMode = null;
+    notifyListeners();
+  }
+}
+
+/// Singleton bridge between the titlebar toggle and [TvBoxScreen].
+final tvBoxModeController = TvBoxModeController();
+
+/// Legacy entries imported before config ownership was recorded and
+/// not attributable to a single config.
+bool tvBoxHasLegacy(AppController ctrl) =>
+    ctrl.maccmsSites.any((s) => s.belongsToConfig(kTvboxLegacyConfigId)) ||
+    ctrl.liveSources.any((l) => l.belongsToConfig(kTvboxLegacyConfigId));
+
+/// The config whose content is shown: the persisted selection when
+/// still valid, else the first imported config, else the legacy
+/// entry. Only this config's sites/live lists are displayed.
+String? tvBoxSelectedConfigId(AppController ctrl) {
+  final saved = ctrl.settings.tvboxConfigId;
+  if (saved == kTvboxLegacyConfigId && tvBoxHasLegacy(ctrl)) return saved;
+  if (ctrl.tvboxConfigs.any((c) => c.id == saved)) return saved;
+  if (ctrl.tvboxConfigs.isNotEmpty) return ctrl.tvboxConfigs.first.id;
+  if (tvBoxHasLegacy(ctrl)) return kTvboxLegacyConfigId;
+  return null;
+}
+
+/// Visible 点播 sites of the selected config only: config-hidden
+/// sites stay out, adult sites only behind the adult gate (Android
+/// `visibleSites` parity).
+List<MacCmsSite> tvBoxVodSites(AppController ctrl) {
+  final configId = tvBoxSelectedConfigId(ctrl);
+  if (configId == null) return const [];
+  return ctrl.maccmsSites
+      .where(
+        (s) =>
+            s.belongsToConfig(configId) &&
+            !s.hide &&
+            (!s.adult || ctrl.settings.showAdult),
+      )
+      .toList();
+}
+
+/// Live lists of the selected config only.
+List<LivePlaylistSource> tvBoxLiveSources(AppController ctrl) {
+  final configId = tvBoxSelectedConfigId(ctrl);
+  if (configId == null) return const [];
+  return ctrl.liveSources.where((l) => l.belongsToConfig(configId)).toList();
+}
+
+/// Effective 点播 (0) / 直播 (1) mode: the manual pick when there is
+/// one, else the persisted choice auto-switching away from an empty
+/// side. Callers that already computed the site/live lists pass their
+/// lengths to avoid recomputing them.
+int tvBoxEffectiveMode(
+  AppController ctrl, {
+  int? vodSiteCount,
+  int? liveSourceCount,
+}) {
+  final manual = tvBoxModeController.manualMode;
+  var mode = manual ?? ctrl.settings.tvboxMode;
+  if (manual == null) {
+    final vodEmpty = (vodSiteCount ?? tvBoxVodSites(ctrl).length) == 0;
+    final liveEmpty = (liveSourceCount ?? tvBoxLiveSources(ctrl).length) == 0;
+    if (mode == 0 && vodEmpty && !liveEmpty) mode = 1;
+    if (mode == 1 && liveEmpty && !vodEmpty) mode = 0;
+  }
+  return mode;
+}
+
+/// Manual 点播/直播 pick from either the titlebar toggle or the site
+/// picker: remember it for this config and persist it. The settings
+/// update notifies the controller, so shell and screen both rebuild.
+void tvBoxSetMode(AppController ctrl, int mode) {
+  tvBoxModeController.setManualMode(mode);
+  unawaited(ctrl.updateSettings(ctrl.settings.copyWith(tvboxMode: mode)));
+}
+
 class TvBoxScreen extends StatefulWidget {
   final AppController ctrl;
   const TvBoxScreen({super.key, required this.ctrl});
@@ -61,9 +161,8 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
   String _sourceQuery = '';
   String? _loadingLiveId;
   TvChannel? _playingChannel;
-  // 点播 / 直播 mode (null = follow persisted setting + Android-style
-  // auto-switch when one side is empty).
-  int? _mode;
+  // 点播 / 直播 mode lives in [tvBoxModeController]: the toggle sits in
+  // the shell titlebar, outside this screen's state.
   String? _vodSiteKey;
   final _vodSearchCtrl = TextEditingController();
   final _vodScrollCtrl = ScrollController();
@@ -148,23 +247,11 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
 
   // ==================== Selected config ====================
 
-  /// Legacy entries imported before config ownership was recorded and
-  /// not attributable to a single config.
-  bool _hasLegacy(AppController ctrl) =>
-      ctrl.maccmsSites.any((s) => s.belongsToConfig(kTvboxLegacyConfigId)) ||
-      ctrl.liveSources.any((l) => l.belongsToConfig(kTvboxLegacyConfigId));
+  // Selected-config helpers are top-level ([tvBoxHasLegacy] etc.) so
+  // the shell titlebar toggle resolves the same effective mode.
+  bool _hasLegacy(AppController ctrl) => tvBoxHasLegacy(ctrl);
 
-  /// The config whose content is shown: the persisted selection when
-  /// still valid, else the first imported config, else the legacy
-  /// entry. Only this config's sites/live lists are displayed.
-  String? _selectedConfigId(AppController ctrl) {
-    final saved = ctrl.settings.tvboxConfigId;
-    if (saved == kTvboxLegacyConfigId && _hasLegacy(ctrl)) return saved;
-    if (ctrl.tvboxConfigs.any((c) => c.id == saved)) return saved;
-    if (ctrl.tvboxConfigs.isNotEmpty) return ctrl.tvboxConfigs.first.id;
-    if (_hasLegacy(ctrl)) return kTvboxLegacyConfigId;
-    return null;
-  }
+  String? _selectedConfigId(AppController ctrl) => tvBoxSelectedConfigId(ctrl);
 
   String _configName(AppController ctrl, String? configId) {
     if (configId == kTvboxLegacyConfigId) return '旧数据';
@@ -176,10 +263,11 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
   void _selectConfig(String configId) {
     final ctrl = widget.ctrl;
     if (_selectedConfigId(ctrl) == configId) return;
+    // Re-apply 点播/直播 auto-switch for this config.
+    tvBoxModeController.resetToAuto();
     setState(() {
       _selectedSourceIdx = 0;
       _selectedGroup = null;
-      _mode = null; // re-apply 点播/直播 auto-switch for this config
       // Keep the current 点播 site only when it also belongs to the
       // newly selected config; otherwise the pane reloads its first
       // supported site.
@@ -207,29 +295,12 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
   }
 
   /// Live lists of the selected config only.
-  List<LivePlaylistSource> _liveSources(AppController ctrl) {
-    final configId = _selectedConfigId(ctrl);
-    if (configId == null) return const [];
-    return ctrl.liveSources.where((l) => l.belongsToConfig(configId)).toList();
-  }
+  List<LivePlaylistSource> _liveSources(AppController ctrl) => tvBoxLiveSources(ctrl);
 
   // ==================== 点播 (VOD) ====================
 
-  /// Visible 点播 sites of the selected config only: config-hidden
-  /// sites stay out, adult sites only behind the adult gate (Android
-  /// `visibleSites` parity).
-  List<MacCmsSite> _vodSites(AppController ctrl) {
-    final configId = _selectedConfigId(ctrl);
-    if (configId == null) return const [];
-    return ctrl.maccmsSites
-        .where(
-          (s) =>
-              s.belongsToConfig(configId) &&
-              !s.hide &&
-              (!s.adult || ctrl.settings.showAdult),
-        )
-        .toList();
-  }
+  /// Visible 点播 sites of the selected config only.
+  List<MacCmsSite> _vodSites(AppController ctrl) => tvBoxVodSites(ctrl);
 
   MacCmsSite? _currentVodSite(AppController ctrl) {
     final sites = _vodSites(ctrl);
@@ -239,9 +310,10 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
   }
 
   void _setMode(int mode) {
-    if (_mode == mode) return;
-    setState(() => _mode = mode);
-    unawaited(widget.ctrl.updateSettings(widget.ctrl.settings.copyWith(tvboxMode: mode)));
+    if (tvBoxModeController.manualMode == mode) return;
+    // Shared with the titlebar toggle; the settings update inside
+    // notifies the controller, rebuilding this screen with the pane.
+    tvBoxSetMode(widget.ctrl, mode);
   }
 
   void _selectVodSite(MacCmsSite site) {
@@ -420,10 +492,10 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     // The imported config is already the selected one; reset the
     // per-config selections and load its first live list right away
     // so a successful import is immediately visible.
+    tvBoxModeController.resetToAuto();
     setState(() {
       _selectedSourceIdx = 0;
       _selectedGroup = null;
-      _mode = null;
       _vodSiteKey = null;
       _vodLoadedKey = null;
       _vodItems = const [];
@@ -2293,19 +2365,25 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
 
     // 点播 / 直播 effective mode: persisted choice, auto-switching when
     // one side is empty until the user picks manually (Android parity).
+    // The toggle itself sits in the shell titlebar next to the logo
+    // (TVBox page only) and shares this state via [tvBoxModeController].
     final vodSites = _vodSites(ctrl);
     final selectedConfigId = _selectedConfigId(ctrl);
-    var mode = _mode ?? ctrl.settings.tvboxMode;
-    if (_mode == null) {
-      if (mode == 0 && vodSites.isEmpty && liveSources.isNotEmpty) mode = 1;
-      if (mode == 1 && liveSources.isEmpty && vodSites.isNotEmpty) mode = 0;
-    }
+    final mode = tvBoxEffectiveMode(
+      ctrl,
+      vodSiteCount: vodSites.length,
+      liveSourceCount: liveSources.length,
+    );
 
     // Standard Split Channel-List + Preview Monitor Mode.
-    // TVBox 页顶栏已去掉全局搜索栏，内容整体上挪：顶部只留与首页文件夹条
-    // 相同的 2px 间距（按自适应顶栏高度算，小窗口也同步上挪），不再预留
-    // 通用 contentTop 的 8px 空白；顶栏本身高度不变，内容不会被其遮挡。
+    // TVBox 页顶栏已去掉全局搜索栏、点播/直播按钮移到顶栏 logo 旁，内容
+    // 整体上挪填补原按钮行：顶部只留与首页文件夹条相同的 2px 间距（按
+    // 自适应顶栏高度算，小窗口也同步上挪）；原按钮行的当前配置计数并入
+    // 「已导入配置」标签行、☰ 选站与导入按钮并入配置卡片行，不再单独
+    // 占一行。无任何配置时两行一起省略，站点条/空状态（含导入按钮）
+    // 直接顶到顶栏下。
     final metrics = IdjLayout.of(context);
+    final hasConfigs = ctrl.tvboxConfigs.isNotEmpty || _hasLegacy(ctrl);
     return Focus(
       focusNode: _focusNode,
       onKeyEvent: (n, e) => _handleKey(n, e, filtered),
@@ -2314,93 +2392,102 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                SizedBox(
-                  width: 152,
-                  child: YMSegmentedTabs(
-                    labels: const ['点播', '直播'],
-                    selectedIndex: mode,
-                    onChanged: _setMode,
-                    height: 36,
+            if (hasConfigs) ...[
+              Row(
+                children: [
+                  // Small windows: the label shortens first and the
+                  // count ellipsizes; nothing overlaps.
+                  Flexible(
+                    child: Text(
+                      metrics.compact ? '已导入配置' : '已导入配置（点击切换，只显示该配置的内容）',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: c.secondary, fontSize: 12, fontWeight: FontWeight.w800),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Text(
-                    selectedConfigId == null
-                        ? 'TVBox 与直播'
-                        : '当前「${_configName(ctrl, selectedConfigId)}」· ${vodSites.length} 个点播站点 · ${liveSources.length} 个直播列表',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: c.secondary, fontSize: 13, fontWeight: FontWeight.w600),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    flex: 2,
+                    child: Text(
+                      selectedConfigId == null
+                          ? 'TVBox 与直播'
+                          : '当前「${_configName(ctrl, selectedConfigId)}」· ${vodSites.length} 个点播站点 · ${liveSources.length} 个直播列表',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: c.secondary, fontSize: 12.5, fontWeight: FontWeight.w600),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 12),
-                YMControlSurface(
-                  radius: 999,
-                  width: 36,
-                  height: 34,
-                  tooltip: '选择要观看的网站',
-                  onTap: () => _openSitePicker(c, ctrl, vodSites, liveSources),
-                  child: Center(
-                    child: Icon(Icons.menu_rounded, size: 18, color: c.text),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                YMAsyncButton(
-                  label: '导入直播源 / TVBox',
-                  icon: Icons.add_rounded,
-                  filled: true,
-                  height: 34,
-                  loading: ctrl.importingSource,
-                  onPressed: _openAddLiveDialog,
-                ),
-              ],
-            ),
-            if (ctrl.tvboxConfigs.isNotEmpty || _hasLegacy(ctrl)) ...[
-              const SizedBox(height: 8),
-              Text(
-                '已导入配置（点击切换，只显示该配置的内容）',
-                style: TextStyle(color: c.secondary, fontSize: 12, fontWeight: FontWeight.w800),
+                ],
               ),
               const SizedBox(height: 6),
-              HorizontalWheelScrollView(
-                height: 52,
-                child: Row(
-                  children: [
-                    for (final cfg in ctrl.tvboxConfigs)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: _buildConfigCard(
-                          c,
-                          ctrl,
-                          id: cfg.id,
-                          name: cfg.name.isEmpty ? '未命名配置' : cfg.name,
-                          summary: cfg.summary,
-                          selected: selectedConfigId == cfg.id,
-                          onRefresh: cfg.hasUrl ? () => ctrl.refreshTvboxConfig(cfg.id) : null,
-                        ),
+              // ☰ 选站 / 导入与配置卡片同一行（卡片区横向滚动让位），
+              // 不再单独占高，站点条/分类/海报墙整段上挪填满原按钮行。
+              Row(
+                children: [
+                  Expanded(
+                    child: HorizontalWheelScrollView(
+                      height: 52,
+                      child: Row(
+                        children: [
+                          for (final cfg in ctrl.tvboxConfigs)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: _buildConfigCard(
+                                c,
+                                ctrl,
+                                id: cfg.id,
+                                name: cfg.name.isEmpty ? '未命名配置' : cfg.name,
+                                summary: cfg.summary,
+                                selected: selectedConfigId == cfg.id,
+                                onRefresh: cfg.hasUrl ? () => ctrl.refreshTvboxConfig(cfg.id) : null,
+                              ),
+                            ),
+                          if (_hasLegacy(ctrl))
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: _buildConfigCard(
+                                c,
+                                ctrl,
+                                id: kTvboxLegacyConfigId,
+                                name: '旧数据（未归属）',
+                                summary:
+                                    '${ctrl.maccmsSites.where((s) => s.belongsToConfig(kTvboxLegacyConfigId)).length} 个站点 · ${ctrl.liveSources.where((l) => l.belongsToConfig(kTvboxLegacyConfigId)).length} 个直播源 · 刷新各配置可自动归属',
+                                selected: selectedConfigId == kTvboxLegacyConfigId,
+                                onRefresh: null,
+                              ),
+                            ),
+                        ],
                       ),
-                    if (_hasLegacy(ctrl))
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: _buildConfigCard(
-                          c,
-                          ctrl,
-                          id: kTvboxLegacyConfigId,
-                          name: '旧数据（未归属）',
-                          summary:
-                              '${ctrl.maccmsSites.where((s) => s.belongsToConfig(kTvboxLegacyConfigId)).length} 个站点 · ${ctrl.liveSources.where((l) => l.belongsToConfig(kTvboxLegacyConfigId)).length} 个直播源 · 刷新各配置可自动归属',
-                          selected: selectedConfigId == kTvboxLegacyConfigId,
-                          onRefresh: null,
-                        ),
-                      ),
-                  ],
-                ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  YMControlSurface(
+                    radius: 999,
+                    width: 36,
+                    height: 34,
+                    tooltip: '选择要观看的网站',
+                    onTap: () => _openSitePicker(c, ctrl, vodSites, liveSources),
+                    child: Center(
+                      child: Icon(Icons.menu_rounded, size: 18, color: c.text),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  // Small windows: import drops to 「导入」 (full text in
+                  // the tooltip); ☰/导入 stay fixed-size and tappable,
+                  // the config cards scroll in the remaining width.
+                  YMAsyncButton(
+                    label: metrics.veryCompact ? '导入' : '导入直播源 / TVBox',
+                    tooltip: '导入直播源 / TVBox',
+                    icon: Icons.add_rounded,
+                    filled: true,
+                    height: 34,
+                    loading: ctrl.importingSource,
+                    onPressed: _openAddLiveDialog,
+                  ),
+                ],
               ),
+              const SizedBox(height: 10),
             ],
-            const SizedBox(height: 10),
             Expanded(
               child: mode == 0
                   ? _buildVodPane(c, ctrl, vodSites)
