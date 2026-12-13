@@ -297,9 +297,39 @@ public class OkHttp {
     private static OkResult execute(OkHttpClient client, Request request) {
         try (Response res = client.newCall(request).execute()) {
             ResponseBody body = res.body();
-            return new OkResult(res.code(), body == null ? "" : body.string(), res.headers().toMultimap());
+            return new OkResult(res.code(), body == null ? "" : decode(body), res.headers().toMultimap());
         } catch (IOException | IllegalArgumentException e) {
             return new OkResult(500, "", new HashMap<>());
+        }
+    }
+
+    /**
+     * Body text with the declared charset when there is one. Rule and
+     * page hosts in this ecosystem often serve GBK bytes as bare
+     * text/plain (or with a wrong UTF-8 label): decoding those as
+     * UTF-8 mojibakes the Chinese XBPQ field names, which the spider
+     * then reads as "no 分类 field" and answers with an empty class
+     * list. Bytes that are not valid UTF-8 fall back to GB18030.
+     */
+    public static String decode(ResponseBody body) throws IOException {
+        byte[] bytes = body.bytes();
+        MediaType type = body.contentType();
+        java.nio.charset.Charset charset = type == null ? null : type.charset();
+        if (charset != null && !java.nio.charset.StandardCharsets.UTF_8.equals(charset)) {
+            return new String(bytes, charset);
+        }
+        try {
+            return java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+                    .replaceFirst("^\uFEFF", "");
+        } catch (java.nio.charset.CharacterCodingException notUtf8) {
+            try {
+                return new String(bytes, java.nio.charset.Charset.forName("GB18030"));
+            } catch (RuntimeException noGb18030) {
+                return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+            }
         }
     }
 }

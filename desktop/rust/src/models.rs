@@ -1192,6 +1192,11 @@ pub struct AppSettings {
     /// recorded; empty/invalid falls back to the first config.
     #[serde(default)]
     pub tvbox_config_id: String,
+    /// Site-picker categories the user unchecked (hidden): picker kind
+    /// groups "jar" | "cms" | "t4" | "js" | "py" | "unsupported" |
+    /// "live". Empty (default) shows every category.
+    #[serde(default)]
+    pub tvbox_hidden_kinds: Vec<String>,
     #[serde(default)]
     pub enable_maccms: bool,
     #[serde(default = "default_true")]
@@ -1332,6 +1337,7 @@ impl Default for AppSettings {
             tvbox_mode: 0,
             tvbox_site_key: String::new(),
             tvbox_config_id: String::new(),
+            tvbox_hidden_kinds: Vec::new(),
             enable_maccms: false,
             enable_telegram: true,
             show_adult: false,

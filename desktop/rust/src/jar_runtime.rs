@@ -16,7 +16,9 @@
 //! `data_dir/tvbox/jar-sandbox`. Subscription-derived URLs (the jar spec)
 //! stay inside this module and error messages never echo them.
 
-use crate::maccms_tvbox::{detail_from_vod, extract_maccms_items, parse_pagecount, t4_categories};
+use crate::maccms_tvbox::{
+    detail_from_vod, extract_maccms_items, parse_lenient_json, parse_pagecount, t4_categories,
+};
 use crate::models::{CategoryDef, HomeResult, MacCmsSite, MediaDetail, PageResult};
 use crate::plugin_runtime::LogSink;
 use crate::security::is_blocked_private_host;
@@ -372,6 +374,13 @@ pub struct JarRuntime {
     proxy_port: u16,
     log: Option<LogSink>,
     pool: Mutex<ProcPool>,
+    /// Site key → rule text fetched by the host for a remote-`ext` site
+    /// whose spider returned no categories. Once installed, every call
+    /// for the site re-inits the spider with the rule inline (the other
+    /// standard XBPQ `ext` form), bypassing whatever made the spider's
+    /// own rule fetch fail (UA / proxy / TLS / encoding / relative
+    /// address). In-memory only: `home` re-installs it after a restart.
+    ext_overrides: Mutex<HashMap<String, String>>,
 }
 
 impl JarRuntime {
@@ -381,7 +390,26 @@ impl JarRuntime {
             proxy_port,
             log,
             pool: Mutex::new(ProcPool::default()),
+            ext_overrides: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The site as calls should see it: with the host-fetched rule
+    /// inline when an override was installed for it.
+    fn effective_site(&self, site: &MacCmsSite) -> MacCmsSite {
+        let mut effective = site.clone();
+        if let Some(rule) = self.ext_overrides.lock().get(&site.key) {
+            effective.ext = rule.clone();
+        }
+        effective
+    }
+
+    fn has_ext_override(&self, site: &MacCmsSite) -> bool {
+        self.ext_overrides.lock().contains_key(&site.key)
+    }
+
+    fn ext_override(&self, site: &MacCmsSite) -> Option<String> {
+        self.ext_overrides.lock().get(&site.key).cloned()
     }
 
     pub fn proxy_port(&self) -> u16 {
@@ -916,8 +944,9 @@ impl JarRuntime {
         site: &MacCmsSite,
         params: HashMap<String, String>,
     ) -> Result<JarProxyReply, String> {
+        let effective = self.effective_site(site);
         let v = self
-            .call_value(site, "proxy", json!({ "params": params }))
+            .call_value(&effective, "proxy", json!({ "params": params }))
             .await?;
         let code = match v.get("code") {
             Some(Value::Number(n)) => n.as_u64().unwrap_or(200) as u16,
@@ -973,24 +1002,18 @@ impl JarRuntime {
         rewrite_local_proxy_url(cover, self.proxy_port, &site.key)
     }
 
-    pub async fn home(self: &Arc<Self>, site: &MacCmsSite) -> Result<HomeResult, String> {
-        // Android behaviour: homeContent(filter=true) gives the classes,
-        // homeVideoContent gives the recommendation list; either may be
-        // empty / fail without sinking the other.
+    /// One home round: `homeContent(filter=true)` for the classes plus
+    /// `homeVideoContent` for the recommendation list (Android
+    /// behaviour; either may be empty / fail without sinking the
+    /// other). Raw returns and the home error are kept for the
+    /// empty-result diagnostics in [`JarRuntime::home`].
+    async fn home_once(self: &Arc<Self>, site: &MacCmsSite) -> HomeAttempt {
         let home_raw = self.call_string(site, "home", json!({ "filter": true })).await;
         let video_raw = self.call_string(site, "homeVideo", json!({})).await;
-        let home = home_raw.as_ref().map(|s| parse_spider_json(s));
-        let video = video_raw.as_ref().map(|s| parse_spider_json(s));
-        let (home, video) = match (home, video) {
-            (Ok(h), v) => (h, v.ok()),
-            (Err(e), Ok(v)) => {
-                if extract_maccms_items(&v, &site.key).is_empty() {
-                    return Err(e.clone());
-                }
-                (json!({}), Some(v))
-            }
-            (Err(e), Err(_)) => return Err(e.clone()),
-        };
+        let spider_alive = home_raw.is_ok() || video_raw.is_ok();
+        let home_err = home_raw.as_ref().err().cloned();
+        let home = home_raw.as_deref().map(parse_spider_json).unwrap_or_else(|_| json!({}));
+        let video = video_raw.as_deref().ok().map(parse_spider_json);
         let mut categories = vec![CategoryDef {
             id: "__latest__".to_string(),
             name: "推荐".to_string(),
@@ -1009,19 +1032,107 @@ impl JarRuntime {
         for it in &mut items {
             it.cover = self.rewrite_cover(site, &it.cover);
         }
-        if categories.len() <= 1 && items.is_empty() {
-            // Spiders swallow their own fetch/parse failures and return
-            // empty JSON; surface what actually came back (URLs redacted)
-            // so the empty state is diagnosable instead of a dead end.
-            let home_part = home_raw.as_deref().unwrap_or("");
-            let video_part = video_raw.as_deref().unwrap_or("");
-            return Err(format!(
-                "站点没有返回分类和内容（home 原始返回：{}；homeVideo 原始返回：{}）。可刷新配置后重试，或换一个站点",
-                raw_summary(home_part),
-                raw_summary(video_part)
-            ));
+        HomeAttempt {
+            categories,
+            items,
+            home_raw: home_raw.unwrap_or_default(),
+            video_raw: video_raw.unwrap_or_default(),
+            home_err,
+            spider_alive,
         }
-        Ok(HomeResult { categories, items })
+    }
+
+    pub async fn home(self: &Arc<Self>, site: &MacCmsSite) -> Result<HomeResult, String> {
+        let effective = self.effective_site(site);
+        let attempt = self.home_once(&effective).await;
+        if attempt.categories.len() > 1 {
+            return Ok(attempt.into_result());
+        }
+        if !attempt.spider_alive {
+            // Init / jar failures keep their actionable error; the ext
+            // shape still helps tell a broken rule address apart.
+            let err = attempt.home_err.clone().unwrap_or_else(|| "JAR 站点调用失败".to_string());
+            return Err(format!("{err}（{}）", ext_shape(&site.ext)));
+        }
+        // The spider answered but produced no classes — the XBPQ/HBPQ
+        // family does this when its rule never loaded (remote rule
+        // fetch failed inside the spider, relative/clan ext, GBK rule
+        // decoded as UTF-8) or when the rule has no 分类 field and the
+        // homepage category scrape failed. The host can read the same
+        // rule itself: synthesize the categories from 分类/分类值 so
+        // the site stays browsable via categoryContent, and for a
+        // remote ext first retry with the fetched rule inline, which
+        // also repairs category/detail/search when the spider's own
+        // fetch was the problem.
+        let (rule_text, diag) = match self.ext_override(site) {
+            // Already running on the host-fetched rule: reuse it
+            // instead of fetching the remote rule on every home.
+            Some(rule) => {
+                let diag = format!(
+                    "{}；已内嵌宿主抓取的规则；{}",
+                    ext_shape(&site.ext),
+                    rule_fields_diag(&rule)
+                );
+                (Some(rule), diag)
+            }
+            None => self.rule_text(site).await,
+        };
+        let fallback = rule_text.as_deref().map(parse_rule_categories).unwrap_or_default();
+        if is_remote_ext(&site.ext) && !self.has_ext_override(site) {
+            if let Some(rule) = &rule_text {
+                self.ext_overrides.lock().insert(site.key.clone(), rule.clone());
+                if let Some(log) = &self.log {
+                    log("jar", "WARN", "站点未返回分类，已改用宿主抓取的规则内嵌重试");
+                }
+                let retry = self.home_once(&self.effective_site(site)).await;
+                if retry.categories.len() > 1 {
+                    return Ok(retry.into_result());
+                }
+                if !fallback.is_empty() {
+                    let mut categories = retry.categories;
+                    categories.extend(fallback);
+                    return Ok(HomeResult { categories, items: retry.items });
+                }
+                if !retry.items.is_empty() {
+                    return Ok(retry.into_result());
+                }
+                // Inline retry was empty too; report against the retry
+                // (the rule the spider now definitely holds).
+                return Err(empty_home_error(&retry, &diag));
+            }
+        }
+        if !fallback.is_empty() {
+            let mut categories = attempt.categories;
+            categories.extend(fallback);
+            return Ok(HomeResult { categories, items: attempt.items });
+        }
+        if !attempt.items.is_empty() {
+            return Ok(attempt.into_result());
+        }
+        Err(empty_home_error(&attempt, &diag))
+    }
+
+    /// Rule text for `site` plus a UI-safe diagnostic line (ext shape,
+    /// fetch status/length, rule fields present — never the ext
+    /// address or rule values). Inline ext is the rule itself; a
+    /// remote ext is fetched by the host with the app proxy policy.
+    async fn rule_text(&self, site: &MacCmsSite) -> (Option<String>, String) {
+        let shape = ext_shape(&site.ext);
+        if is_inline_ext(&site.ext) {
+            let rule = site.ext.trim().to_string();
+            let fields = rule_fields_diag(&rule);
+            return (Some(rule), format!("{shape}；{fields}"));
+        }
+        if is_remote_ext(&site.ext) {
+            return match fetch_remote_rule(site.ext.trim()).await {
+                Ok((rule, fetch_diag)) => {
+                    let fields = rule_fields_diag(&rule);
+                    (Some(rule), format!("{shape}；{fetch_diag}；{fields}"))
+                }
+                Err(fetch_diag) => (None, format!("{shape}；{fetch_diag}")),
+            };
+        }
+        (None, shape)
     }
 
     pub async fn category(
@@ -1041,7 +1152,30 @@ impl JarRuntime {
                 next_cursor: None,
             });
         }
+        let mut result = self.category_once(&self.effective_site(site), type_id, page).await?;
+        if result.items.is_empty() && is_remote_ext(&site.ext) && !self.has_ext_override(site) {
+            // Entered without a prior home round (restart / restored
+            // page): the spider may hold no rule because its own
+            // remote fetch failed. Install the host-fetched rule
+            // inline and retry once, mirroring `home`.
+            if let (Some(rule), _) = self.rule_text(site).await {
+                self.ext_overrides.lock().insert(site.key.clone(), rule);
+                result = self.category_once(&self.effective_site(site), type_id, page).await?;
+            }
+        }
+        Ok(result)
+    }
+
+    async fn category_once(
+        self: &Arc<Self>,
+        site: &MacCmsSite,
+        type_id: &str,
+        page: i32,
+    ) -> Result<PageResult, String> {
         // Category filters (extend) are not wired up on desktop yet.
+        // `tid` is the spider's own type_id — for host-synthesized
+        // categories that is the rule's 分类值, exactly what
+        // categoryContent substitutes into 分类url's {cateId}.
         let text = self
             .call_string(
                 site,
@@ -1071,9 +1205,10 @@ impl JarRuntime {
         keyword: &str,
         page: i32,
     ) -> Result<PageResult, String> {
+        let effective = self.effective_site(site);
         let text = self
             .call_string(
-                site,
+                &effective,
                 "search",
                 json!({ "key": keyword, "quick": false, "pg": page }),
             )
@@ -1099,8 +1234,9 @@ impl JarRuntime {
         site: &MacCmsSite,
         vod_id: &str,
     ) -> Result<MediaDetail, String> {
+        let effective = self.effective_site(site);
         let text = self
-            .call_string(site, "detail", json!({ "ids": [vod_id] }))
+            .call_string(&effective, "detail", json!({ "ids": [vod_id] }))
             .await?;
         let resp = parse_spider_json(&text);
         let first = resp
@@ -1123,9 +1259,10 @@ impl JarRuntime {
         flag: &str,
         episode_id: &str,
     ) -> Result<(String, HashMap<String, String>), String> {
+        let effective = self.effective_site(site);
         let text = self
             .call_string(
-                site,
+                &effective,
                 "player",
                 json!({ "flag": flag, "id": episode_id, "vipFlags": [] }),
             )
@@ -1182,6 +1319,350 @@ impl JarRuntime {
             );
         }
         Ok((url, headers))
+    }
+}
+
+/// Result of one home round, raw returns kept for diagnostics.
+struct HomeAttempt {
+    categories: Vec<CategoryDef>,
+    items: Vec<crate::models::MediaItem>,
+    home_raw: String,
+    video_raw: String,
+    home_err: Option<String>,
+    spider_alive: bool,
+}
+
+impl HomeAttempt {
+    fn into_result(self) -> HomeResult {
+        HomeResult { categories: self.categories, items: self.items }
+    }
+}
+
+/// Empty-home error: raw returns (URLs redacted) plus the ext/rule
+/// diagnostic, so a screenshot pinpoints which link of the chain
+/// broke — ext shape, rule fetch, or rule fields — without ever
+/// exposing the ext (rule) address.
+fn empty_home_error(attempt: &HomeAttempt, diag: &str) -> String {
+    let home_part = match &attempt.home_err {
+        Some(err) => format!("调用失败：{}", raw_summary(err)),
+        None => raw_summary(&attempt.home_raw),
+    };
+    format!(
+        "站点没有返回分类和内容（home 原始返回：{}；homeVideo 原始返回：{}；{}）。可刷新配置后重试，或换一个站点",
+        home_part,
+        raw_summary(&attempt.video_raw),
+        diag
+    )
+}
+
+fn is_inline_ext(ext: &str) -> bool {
+    let t = ext.trim_start();
+    t.starts_with('{') || t.starts_with('[')
+}
+
+fn is_remote_ext(ext: &str) -> bool {
+    let lower = ext.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// UI-safe ext description: shape and length only, never the address.
+/// A relative path means the stored site predates relative-ext
+/// resolution at import (or the config had no base URL) — refreshing
+/// the config rewrites it; `clan://` is an Android-local rule file
+/// the desktop cannot read.
+fn ext_shape(ext: &str) -> String {
+    let t = ext.trim();
+    let len = t.chars().count();
+    if t.is_empty() {
+        return "ext 为空".to_string();
+    }
+    let lower = t.to_ascii_lowercase();
+    if is_inline_ext(t) {
+        format!("ext 为内嵌规则（长度 {len}）")
+    } else if is_remote_ext(t) {
+        format!("ext 为远程规则地址（长度 {len}）")
+    } else if lower.starts_with("clan://") {
+        format!("ext 为 clan 本地规则地址（长度 {len}，桌面端无法读取）")
+    } else if lower.starts_with("file://") {
+        format!("ext 为本地文件地址（长度 {len}）")
+    } else if t.starts_with("./")
+        || t.starts_with("../")
+        || t.starts_with('/')
+        || (t.contains('/')
+            && [".json", ".txt", ".js"]
+                .iter()
+                .any(|suf| lower.split(['?', '#']).next().unwrap_or("").ends_with(suf)))
+    {
+        format!("ext 为相对路径（长度 {len}，未按配置地址解析，刷新或重新导入配置可修复）")
+    } else {
+        format!("ext 为普通文本（长度 {len}）")
+    }
+}
+
+/// Which known XBPQ rule fields the rule carries (names only). A rule
+/// without 分类 relies on the spider scraping categories off the
+/// homepage; one with 分类 but no synthesized categories has an
+/// empty/unrecognized 分类 value.
+fn rule_fields_diag(rule: &str) -> String {
+    let Some(obj) = rule_object(rule) else {
+        return "规则未解析出 JSON 对象".to_string();
+    };
+    let known = ["分类", "分类值", "主页url", "分类url", "数组", "搜索url"];
+    let present: Vec<&str> = known.iter().copied().filter(|k| obj.contains_key(*k)).collect();
+    if present.is_empty() {
+        return format!("规则不含已知 XBPQ 字段（共 {} 个字段）", obj.len());
+    }
+    let mut out = format!("规则含字段：{}", present.join("、"));
+    if let Some(cate) = obj.get("分类") {
+        let cate_len = match cate {
+            Value::String(s) => s.trim().chars().count(),
+            Value::Array(a) => a.len(),
+            _ => 0,
+        };
+        out.push_str(&format!("（分类长度 {cate_len}）"));
+    }
+    out
+}
+
+/// The rule object inside rule text: the top-level object when it
+/// carries rule fields, else a nested object that does (some rules
+/// wrap), else the top-level object itself. Lenient parse: real
+/// rules carry comments / single quotes / trailing commas the
+/// spider's own parser tolerates.
+fn rule_object(rule: &str) -> Option<serde_json::Map<String, Value>> {
+    let t = rule.trim_start_matches('\u{FEFF}').trim();
+    let value = parse_lenient_json(t).ok().or_else(|| {
+        let (start, end) = (t.find('{')?, t.rfind('}')?);
+        (end > start).then(|| parse_lenient_json(&t[start..=end]).ok()).flatten()
+    })?;
+    let obj = match value {
+        Value::Object(map) => map,
+        Value::Array(arr) => arr.into_iter().find_map(|v| match v {
+            Value::Object(map) => Some(map),
+            _ => None,
+        })?,
+        _ => return None,
+    };
+    let is_rule = |m: &serde_json::Map<String, Value>| {
+        ["分类", "分类值", "主页url", "分类url"].iter().any(|k| m.contains_key(*k))
+    };
+    if is_rule(&obj) {
+        return Some(obj);
+    }
+    for v in obj.values() {
+        if let Value::Object(inner) = v {
+            if is_rule(inner) {
+                return Some(inner.clone());
+            }
+        }
+    }
+    Some(obj)
+}
+
+/// Categories synthesized from an XBPQ rule's 分类/分类值, for when
+/// the spider's home returns an empty `class`. `id` is the 分类值 —
+/// exactly the `tid` categoryContent substitutes into 分类url's
+/// `{cateId}` — and `name` is the display name. Forms covered:
+/// `分类: "电影$1#电视剧$2"` (name$value pairs), the 海阔 form
+/// `分类: "电影&电视剧"` + `分类值: "1&2"`, `#`-separated name/value
+/// lists, bare names (name doubles as the value), and array forms.
+fn parse_rule_categories(rule: &str) -> Vec<CategoryDef> {
+    let Some(obj) = rule_object(rule) else {
+        return Vec::new();
+    };
+    let values = rule_value_list(obj.get("分类值"));
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    match obj.get("分类") {
+        Some(Value::String(text)) => {
+            let text = text.trim();
+            // `#` separates pairs in the standard form; a lone
+            // `&`-joined list is the 海阔 form. `&` inside a pair
+            // list only appears when every entry carries `$`.
+            let entries: Vec<&str> = if text.contains('#') {
+                text.split('#').collect()
+            } else if text.contains('&') {
+                text.split('&').collect()
+            } else if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![text]
+            };
+            for (i, entry) in entries.iter().enumerate() {
+                let entry = entry.trim();
+                if entry.is_empty() {
+                    continue;
+                }
+                match entry.split_once('$') {
+                    Some((name, value)) => {
+                        pairs.push((name.trim().to_string(), value.trim().to_string()));
+                    }
+                    None => {
+                        let value = values.get(i).cloned().unwrap_or_else(|| entry.to_string());
+                        pairs.push((entry.to_string(), value));
+                    }
+                }
+            }
+        }
+        Some(Value::Array(arr)) => {
+            for (i, item) in arr.iter().enumerate() {
+                match item {
+                    Value::String(text) => match text.trim().split_once('$') {
+                        Some((name, value)) => {
+                            pairs.push((name.trim().to_string(), value.trim().to_string()));
+                        }
+                        None if !text.trim().is_empty() => {
+                            let name = text.trim().to_string();
+                            let value = values.get(i).cloned().unwrap_or_else(|| name.clone());
+                            pairs.push((name, value));
+                        }
+                        _ => {}
+                    },
+                    Value::Object(map) => {
+                        let name = ["type_name", "name", "标题", "分类"]
+                            .iter()
+                            .find_map(|k| map.get(*k).and_then(|v| v.as_str()))
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let value = ["type_id", "id", "值", "分类值"]
+                            .iter()
+                            .find_map(|k| map.get(*k))
+                            .map(|v| match v {
+                                Value::String(s) => s.trim().to_string(),
+                                other => other.to_string(),
+                            })
+                            .filter(|v| !v.is_empty())
+                            .or_else(|| values.get(i).cloned())
+                            .unwrap_or_else(|| name.clone());
+                        if !name.is_empty() {
+                            pairs.push((name, value));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    if pairs.is_empty() {
+        // No 分类 field: the spider normally scrapes categories off
+        // the homepage. A 分类url without a {cateId} placeholder is a
+        // fixed list page, so one 全部 category still gets the user
+        // into categoryContent (tid is not substituted anywhere).
+        let cate_url = obj.get("分类url").and_then(|v| v.as_str()).unwrap_or("");
+        if !cate_url.trim().is_empty() && !cate_url.contains("{cateId}") {
+            pairs.push(("全部".to_string(), "全部".to_string()));
+        }
+    }
+    let mut out: Vec<CategoryDef> = Vec::new();
+    for (name, id) in pairs {
+        let name: String = name.chars().take(60).collect();
+        let id: String = id.chars().take(200).collect();
+        if name.is_empty() || id.is_empty() || out.iter().any(|c: &CategoryDef| c.id == id) {
+            continue;
+        }
+        out.push(CategoryDef { id, name, is_rank: false, group: None, is_home: false });
+        if out.len() >= 200 {
+            break;
+        }
+    }
+    out
+}
+
+/// 分类值 as a list: `&`- or `#`-separated text, or a JSON array.
+fn rule_value_list(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::String(text)) => {
+            let text = text.trim();
+            if text.is_empty() {
+                Vec::new()
+            } else if text.contains('&') {
+                text.split('&').map(|v| v.trim().to_string()).collect()
+            } else {
+                text.split('#').map(|v| v.trim().to_string()).collect()
+            }
+        }
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .map(|v| match v {
+                Value::String(s) => s.trim().to_string(),
+                other => other.to_string(),
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+const RULE_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+/// Host-side fetch of a remote rule `ext`: app proxy policy, the same
+/// mobile UA the jarhost sends, redirects followed, private hosts
+/// blocked before and after redirects, body capped. Returns the
+/// rule text plus a UI-safe diagnostic (status / length / decode
+/// note, never the address). Decoding honours the Content-Type
+/// charset; a body that is not valid UTF-8 and declares no charset
+/// is decoded as GB18030 — GBK rule files served as bare text/plain
+/// otherwise reach the spider (and this parser) with their Chinese
+/// field names mojibake'd, which reads as "no 分类 field".
+async fn fetch_remote_rule(url: &str) -> Result<(String, String), String> {
+    let parsed = Url::parse(url).map_err(|_| "规则抓取失败：地址无效".to_string())?;
+    if is_blocked_private_host(parsed.host_str().unwrap_or("")) {
+        return Err("规则抓取失败：地址为内网地址，已拦截".to_string());
+    }
+    let client = crate::net_proxy::apply_proxy_policy(
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .user_agent("Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"),
+    )
+    .build()
+    .map_err(|e| format!("规则抓取失败：{e}"))?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| "规则抓取失败：网络请求出错".to_string())?;
+    if is_blocked_private_host(resp.url().host_str().unwrap_or("")) {
+        return Err("规则抓取失败：跳转到内网地址，已拦截".to_string());
+    }
+    let status = resp.status().as_u16();
+    let charset = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|ct| {
+            ct.split(';').skip(1).find_map(|part| {
+                part.trim().strip_prefix("charset=").map(|c| c.trim_matches('"').to_string())
+            })
+        });
+    let mut body: Vec<u8> = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| "规则抓取失败：网络请求出错".to_string())?;
+        if body.len() + chunk.len() > RULE_MAX_BYTES {
+            return Err(format!("规则抓取失败：HTTP {status}，规则文件过大"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("规则抓取失败：HTTP {status}，长度 {} 字节", body.len()));
+    }
+    let (text, decode_note) = decode_rule_bytes(&body, charset.as_deref());
+    Ok((text, format!("规则抓取 HTTP {status}，长度 {} 字节{decode_note}", body.len())))
+}
+
+fn decode_rule_bytes(bytes: &[u8], charset: Option<&str>) -> (String, &'static str) {
+    if let Some(label) = charset {
+        if let Some(encoding) = encoding_rs::Encoding::for_label(label.as_bytes()) {
+            let (text, _, _) = encoding.decode(bytes);
+            return (text.into_owned(), "");
+        }
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => (text.trim_start_matches('\u{FEFF}').to_string(), ""),
+        Err(_) => {
+            let (text, _, _) = encoding_rs::GB18030.decode(bytes);
+            (text.into_owned(), "（按 GB18030 解码）")
+        }
     }
 }
 
@@ -1707,6 +2188,96 @@ mod tests {
         let socks = java_proxy_props(Some("socks5://127.0.0.1:10808"));
         assert!(socks.contains(&"-DsocksProxyHost=127.0.0.1".to_string()));
         assert!(!socks.iter().any(|p| p.contains("https.proxyHost")));
+    }
+
+    #[test]
+    fn rule_categories_parse_xbpq_forms() {
+        let pairs = |rule: &str| {
+            parse_rule_categories(rule)
+                .into_iter()
+                .map(|c| (c.name, c.id))
+                .collect::<Vec<_>>()
+        };
+        // Standard form: name$value pairs separated by #.
+        assert_eq!(
+            pairs(r#"{"主页url":"https://x.example.com","分类url":"https://x.example.com/list/{cateId}-{catePg}.html","分类":"电影$1#电视剧$2#韩剧$22"}"#),
+            vec![
+                ("电影".to_string(), "1".to_string()),
+                ("电视剧".to_string(), "2".to_string()),
+                ("韩剧".to_string(), "22".to_string()),
+            ]
+        );
+        // 海阔 form: names and values in parallel &-lists.
+        assert_eq!(
+            pairs(r#"{"分类":"电影&电视剧&动漫","分类值":"dianying&dianshiju&dongman","分类url":"https://x.example.com/{cateId}/{catePg}"}"#),
+            vec![
+                ("电影".to_string(), "dianying".to_string()),
+                ("电视剧".to_string(), "dianshiju".to_string()),
+                ("动漫".to_string(), "dongman".to_string()),
+            ]
+        );
+        // #-separated parallel lists, and bare names doubling as values.
+        assert_eq!(
+            pairs(r#"{"分类":"电影#电视剧","分类值":"1#2"}"#),
+            vec![("电影".to_string(), "1".to_string()), ("电视剧".to_string(), "2".to_string())]
+        );
+        assert_eq!(
+            pairs(r#"{"分类":"直播#回放"}"#),
+            vec![("直播".to_string(), "直播".to_string()), ("回放".to_string(), "回放".to_string())]
+        );
+        // Lenient rule text (comments, single quotes, trailing comma)
+        // and a wrapped rule object.
+        assert_eq!(
+            pairs("{// rule\n'分类':'电影$1#电视剧$2',}"),
+            vec![("电影".to_string(), "1".to_string()), ("电视剧".to_string(), "2".to_string())]
+        );
+        assert_eq!(
+            pairs(r#"{"规则":{"分类":"电影$1"}}"#),
+            vec![("电影".to_string(), "1".to_string())]
+        );
+        // Array forms.
+        assert_eq!(
+            pairs(r#"{"分类":["电影$1",{"type_name":"电视剧","type_id":2}]}"#),
+            vec![("电影".to_string(), "1".to_string()), ("电视剧".to_string(), "2".to_string())]
+        );
+        // No 分类 but a fixed 分类url: one 全部 category.
+        assert_eq!(
+            pairs(r#"{"主页url":"https://x.example.com","分类url":"https://x.example.com/list/{catePg}.html"}"#),
+            vec![("全部".to_string(), "全部".to_string())]
+        );
+        // No 分类 and a {cateId} placeholder: nothing to synthesize.
+        assert!(pairs(r#"{"分类url":"https://x.example.com/{cateId}-{catePg}.html"}"#).is_empty());
+        assert!(pairs("not json").is_empty());
+        assert!(pairs(r#"{"分类":""}"#).is_empty());
+    }
+
+    #[test]
+    fn ext_shape_and_rule_diag_hide_addresses() {
+        assert_eq!(ext_shape(""), "ext 为空");
+        assert!(ext_shape(r#"{"分类":"电影$1"}"#).starts_with("ext 为内嵌规则"));
+        let remote = ext_shape("https://rules.example.com/lib/chat.json");
+        assert!(remote.starts_with("ext 为远程规则地址"), "{remote}");
+        assert!(!remote.contains("rules.example.com"), "{remote}");
+        assert!(ext_shape("./lib/chat.json").contains("相对路径"));
+        assert!(ext_shape("clan://localhost/lib/chat.json").contains("clan"));
+        let diag = rule_fields_diag(r#"{"主页url":"https://x.example.com","分类url":"https://x.example.com/{cateId}","分类":""}"#);
+        assert!(diag.contains("主页url") && diag.contains("分类长度 0"), "{diag}");
+        assert!(!diag.contains("x.example.com"), "{diag}");
+        assert!(rule_fields_diag("garbage").contains("未解析出 JSON"));
+    }
+
+    #[test]
+    fn rule_bytes_decode_gbk_without_charset() {
+        // "分类" in GBK, served without a charset.
+        let gbk = [0xB7u8, 0xD6, 0xC0, 0xE0];
+        let (text, note) = decode_rule_bytes(&gbk, None);
+        assert_eq!(text, "分类");
+        assert!(note.contains("GB18030"), "{note}");
+        let (text, note) = decode_rule_bytes("分类".as_bytes(), None);
+        assert_eq!(text, "分类");
+        assert!(note.is_empty());
+        let (text, _) = decode_rule_bytes(&gbk, Some("gbk"));
+        assert_eq!(text, "分类");
     }
 
     #[test]

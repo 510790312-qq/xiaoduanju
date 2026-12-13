@@ -1537,6 +1537,39 @@ impl CoreEngine {
                 let ms = probe_stream_latency(&url).await;
                 Ok(json!({ "url": url, "latencyMs": ms }))
             }
+            // Site-picker speed test: the UI passes a site key (or a
+            // live-list id) and only ever receives a status + latency —
+            // the probed address (api / ext / jar host) stays in Rust,
+            // since ext/jar can carry subscription URLs.
+            "tvbox.probe_site" => {
+                let key = str_p("key");
+                let live_id = str_p("liveId");
+                let target = {
+                    let s = self.store.read();
+                    if !live_id.is_empty() {
+                        s.state
+                            .live_sources
+                            .iter()
+                            .find(|x| x.id == live_id)
+                            .and_then(crate::tvbox_probe::live_probe_target)
+                    } else {
+                        s.state
+                            .maccms_sites
+                            .iter()
+                            .find(|x| x.key == key)
+                            .filter(|x| !x.adult || s.state.settings.show_adult)
+                            .and_then(crate::tvbox_probe::site_probe_target)
+                    }
+                };
+                let outcome = match target {
+                    Some(origin) => crate::tvbox_probe::probe_origin(&origin).await,
+                    None => crate::tvbox_probe::ProbeOutcome::NoTarget,
+                };
+                Ok(json!({
+                    "status": outcome.status(),
+                    "latencyMs": outcome.latency_ms(),
+                }))
+            }
 
             // -------- Backup & WebDAV Sync --------
             "backup.export_file" => {

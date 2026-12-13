@@ -17,6 +17,7 @@ pub mod settings_patch;
 pub mod state;
 pub mod sync;
 pub mod telegram;
+pub mod tvbox_probe;
 pub mod updater;
 
 use crate::models::RpcResponse;

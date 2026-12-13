@@ -1549,6 +1549,7 @@ class AppSettings {
   final int tvboxMode; // 0 点播 | 1 直播
   final String tvboxSiteKey;
   final String tvboxConfigId; // selected imported TVBox config ('' = first, kTvboxLegacyConfigId = legacy)
+  final List<String> tvboxHiddenKinds; // site-picker categories unchecked/hidden ('jar'|'cms'|'t4'|'js'|'py'|'unsupported'|'live'); empty = all shown
   final bool enableMaccms;
   final bool enableTelegram;
   final bool showAdult;
@@ -1596,6 +1597,7 @@ class AppSettings {
     this.tvboxMode = 0,
     this.tvboxSiteKey = '',
     this.tvboxConfigId = '',
+    this.tvboxHiddenKinds = const [],
     this.enableMaccms = false,
     this.enableTelegram = true,
     this.showAdult = false,
@@ -1644,6 +1646,7 @@ class AppSettings {
     int? tvboxMode,
     String? tvboxSiteKey,
     String? tvboxConfigId,
+    List<String>? tvboxHiddenKinds,
     bool? enableMaccms,
     bool? enableTelegram,
     bool? showAdult,
@@ -1690,6 +1693,7 @@ class AppSettings {
     tvboxMode: tvboxMode ?? this.tvboxMode,
     tvboxSiteKey: tvboxSiteKey ?? this.tvboxSiteKey,
     tvboxConfigId: tvboxConfigId ?? this.tvboxConfigId,
+    tvboxHiddenKinds: tvboxHiddenKinds ?? this.tvboxHiddenKinds,
     enableMaccms: enableMaccms ?? this.enableMaccms,
     enableTelegram: enableTelegram ?? this.enableTelegram,
     showAdult: showAdult ?? this.showAdult,
@@ -1738,6 +1742,7 @@ class AppSettings {
     'tvboxMode': tvboxMode,
     'tvboxSiteKey': tvboxSiteKey,
     'tvboxConfigId': tvboxConfigId,
+    'tvboxHiddenKinds': tvboxHiddenKinds,
     'enableMaccms': enableMaccms,
     'enableTelegram': enableTelegram,
     'showAdult': showAdult,
@@ -1796,6 +1801,7 @@ class AppSettings {
     tvboxMode: ((j['tvboxMode'] as num?)?.toInt() ?? 0).clamp(0, 1),
     tvboxSiteKey: (j['tvboxSiteKey'] ?? '').toString(),
     tvboxConfigId: (j['tvboxConfigId'] ?? '').toString(),
+    tvboxHiddenKinds: ((j['tvboxHiddenKinds'] as List?) ?? const []).map((e) => e.toString()).toList(),
     enableMaccms: j['enableMaccms'] == true,
     enableTelegram: j['enableTelegram'] != false,
     showAdult: j['showAdult'] == true,

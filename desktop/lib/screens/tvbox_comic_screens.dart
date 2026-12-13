@@ -14,6 +14,37 @@ import '../widgets/pc_management_dialogs.dart';
 
 // ==================== 1. TVBox & Live TV (with Fullscreen Immersive Theater Mode) ====================
 
+/// Site-picker categories in display order: (kind group, label).
+/// Only kinds present in the selected config are shown; each carries
+/// a persisted show/hide checkbox (settings `tvboxHiddenKinds`).
+const _kPickerKinds = <(String, String)>[
+  ('jar', 'JAR'),
+  ('cms', 'CMS'),
+  ('t4', 'T4'),
+  ('js', 'JS'),
+  ('py', 'PY'),
+  ('unsupported', '不支持'),
+  ('live', '直播'),
+];
+
+/// Picker kind group for a site (CMS XML/JSON merge into one CMS).
+String _pickerKindOf(MacCmsSite site) => switch (site.kind) {
+  'cms-xml' || 'cms-json' => 'cms',
+  't4' => 't4',
+  'jar' => 'jar',
+  'js' => 'js',
+  'py' => 'py',
+  _ => 'unsupported',
+};
+
+/// One site-picker speed-probe result: status is
+/// pending | ok | timeout | fail | none (no measurable address).
+class _SiteProbe {
+  final String status;
+  final int? ms;
+  const _SiteProbe(this.status, [this.ms]);
+}
+
 class TvBoxScreen extends StatefulWidget {
   final AppController ctrl;
   const TvBoxScreen({super.key, required this.ctrl});
@@ -50,6 +81,13 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
   bool _immersiveHudVisible = true;
   bool _immersiveChannelDrawer = false;
   Timer? _hudTimer;
+  // Site-picker speed test: results keyed by site key / 'live:<id>',
+  // kept on the screen so closing/reopening the picker keeps them.
+  final Map<String, _SiteProbe> _probeResults = {};
+  int _probeGen = 0;
+  bool _probeRunning = false;
+  int _probeDone = 0;
+  int _probeTotal = 0;
 
   @override
   void initState() {
@@ -577,7 +615,12 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
   }
 
   /// Menu-button site picker: lists the selected config's 点播 sites
-  /// (and live lists); picking one switches to its content.
+  /// (grouped by kind) and live lists; picking one switches to its
+  /// content. The category row above the list carries a show/hide
+  /// checkbox per kind present in this config (persisted, default all
+  /// shown), and the 测速 button probes every currently displayed
+  /// entry's domain via the Rust core (5s timeout, 8 at a time) —
+  /// picking a site stays possible while a probe run is in flight.
   Future<void> _openSitePicker(
     IdjColors c,
     AppController ctrl,
@@ -590,28 +633,79 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
         ? -1
         : _selectedSourceIdx.clamp(0, liveSources.length - 1);
     var query = '';
+    var dialogOpen = true;
+    final hidden = {...ctrl.settings.tvboxHiddenKinds};
     final searchCtrl = TextEditingController();
+    // Categories actually present in this config, with total counts.
+    final kindCounts = <String, int>{};
+    for (final s in sites) {
+      kindCounts.update(_pickerKindOf(s), (v) => v + 1, ifAbsent: () => 1);
+    }
+    if (liveSources.isNotEmpty) kindCounts['live'] = liveSources.length;
+    final categories = [
+      for (final (kind, label) in _kPickerKinds)
+        if ((kindCounts[kind] ?? 0) > 0) (kind, label, kindCounts[kind]!),
+    ];
+
     await showDialog<void>(
       context: context,
       builder: (dialogContext) {
         return StatefulBuilder(
           builder: (dialogContext, setDialogState) {
+            void refresh() {
+              if (dialogOpen) setDialogState(() {});
+            }
+
+            void toggleKind(String kind) {
+              setDialogState(() {
+                if (hidden.contains(kind)) {
+                  hidden.remove(kind);
+                } else {
+                  hidden.add(kind);
+                }
+              });
+              final ordered = [
+                for (final (k, _) in _kPickerKinds)
+                  if (hidden.contains(k)) k,
+              ];
+              unawaited(
+                ctrl.updateSettings(
+                  ctrl.settings.copyWith(tvboxHiddenKinds: ordered),
+                ),
+              );
+            }
+
             final q = query.trim().toLowerCase();
             final shownSites = sites
-                .where((s) => q.isEmpty || s.name.toLowerCase().contains(q))
+                .where(
+                  (s) =>
+                      !hidden.contains(_pickerKindOf(s)) &&
+                      (q.isEmpty || s.name.toLowerCase().contains(q)),
+                )
                 .toList();
             final shownLives = <(int, LivePlaylistSource)>[
               for (int i = 0; i < liveSources.length; i++)
-                if (q.isEmpty || liveSources[i].name.toLowerCase().contains(q))
+                if (!hidden.contains('live') &&
+                    (q.isEmpty || liveSources[i].name.toLowerCase().contains(q)))
                   (i, liveSources[i]),
             ];
+            final grouped = <String, List<MacCmsSite>>{};
+            for (final s in shownSites) {
+              grouped.putIfAbsent(_pickerKindOf(s), () => []).add(s);
+            }
+            final hiddenPresent = categories.where((e) => hidden.contains(e.$1)).length;
+            final probeTargets = <(String, Map<String, dynamic>)>[
+              for (final s in shownSites) (s.key, {'key': s.key}),
+              for (final (_, src) in shownLives) ('live:${src.id}', {'liveId': src.id}),
+            ];
+
             return Dialog(
               backgroundColor: Colors.transparent,
               child: YMDockSurface(
                 radius: 24,
                 padding: const EdgeInsets.all(24),
                 child: SizedBox(
-                  width: 520,
+                  width: 560,
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -643,7 +737,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                                 Text(
                                   configId == null
                                       ? '尚未导入配置'
-                                      : '当前配置「${_configName(ctrl, configId)}」· ${sites.length} 个站点 · ${liveSources.length} 个直播列表',
+                                      : '当前配置「${_configName(ctrl, configId)}」· ${sites.length} 个站点 · ${liveSources.length} 个直播列表${hiddenPresent > 0 ? ' · 已隐藏 $hiddenPresent 类' : ''}',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(color: c.secondary, fontSize: 11.5),
@@ -659,12 +753,47 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                         ],
                       ),
                       const SizedBox(height: 14),
-                      YMTextField(
-                        controller: searchCtrl,
-                        placeholder: '搜索网站 / 直播列表…',
-                        leadingIcon: Icons.search_rounded,
-                        onChanged: (v) => setDialogState(() => query = v),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: YMTextField(
+                              controller: searchCtrl,
+                              placeholder: '搜索网站 / 直播列表…',
+                              leadingIcon: Icons.search_rounded,
+                              onChanged: (v) => setDialogState(() => query = v),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          _probeButton(
+                            c,
+                            enabled: _probeRunning || probeTargets.isNotEmpty,
+                            onTap: () {
+                              if (_probeRunning) {
+                                _stopSiteProbe(refresh);
+                              } else {
+                                unawaited(_runSiteProbe(probeTargets, refresh));
+                              }
+                            },
+                          ),
+                        ],
                       ),
+                      if (categories.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final (kind, label, count) in categories)
+                              _kindChip(
+                                c,
+                                label: label,
+                                count: count,
+                                shown: !hidden.contains(kind),
+                                onTap: () => toggleKind(kind),
+                              ),
+                          ],
+                        ),
+                      ],
                       const SizedBox(height: 10),
                       if (shownSites.isEmpty && shownLives.isEmpty)
                         Padding(
@@ -673,97 +802,107 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                             child: Text(
                               sites.isEmpty && liveSources.isEmpty
                                   ? '当前配置暂无可选择的网站，请先导入 TVBox 配置'
-                                  : '没有匹配「$query」的网站',
+                                  : q.isEmpty
+                                      ? '已隐藏全部类型，勾选上方分类即可显示'
+                                      : '没有匹配「$query」的网站${hiddenPresent > 0 ? '（部分类型已隐藏）' : ''}',
                               style: TextStyle(color: c.secondary, fontSize: 13),
                             ),
                           ),
                         )
                       else
                         ConstrainedBox(
-                          constraints: const BoxConstraints(maxHeight: 440),
+                          constraints: const BoxConstraints(maxHeight: 420),
                           child: ListView(
                             shrinkWrap: true,
                             children: [
-                              if (shownSites.isNotEmpty) ...[
-                                Padding(
-                                  padding: const EdgeInsets.only(top: 4, bottom: 6),
-                                  child: Text(
-                                    '点播网站',
-                                    style: TextStyle(
-                                      color: c.secondary,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w800,
+                              for (final (kind, label) in _kPickerKinds)
+                                if (kind != 'live' && (grouped[kind]?.isNotEmpty ?? false)) ...[
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 6, bottom: 6),
+                                    child: Text(
+                                      '$label · ${grouped[kind]!.length}',
+                                      style: TextStyle(
+                                        color: c.secondary,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w800,
+                                      ),
                                     ),
                                   ),
-                                ),
-                                for (final site in shownSites)
-                                  ListTile(
-                                    dense: true,
-                                    contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                                    leading: Icon(
-                                      site.key == currentSiteKey
-                                          ? Icons.check_circle_rounded
-                                          : Icons.language_rounded,
-                                      size: 17,
-                                      color: site.key == currentSiteKey
-                                          ? c.accent
-                                          : site.supported
-                                              ? c.secondary
-                                              : c.tertiary,
-                                    ),
-                                    title: Text(
-                                      site.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: !site.supported
-                                            ? c.tertiary
-                                            : site.key == currentSiteKey
-                                                ? c.accent
-                                                : c.text,
-                                        fontSize: 13.5,
-                                        fontWeight: site.key == currentSiteKey
-                                            ? FontWeight.w800
-                                            : FontWeight.w500,
+                                  for (final site in grouped[kind]!)
+                                    ListTile(
+                                      dense: true,
+                                      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                                      leading: Icon(
+                                        site.key == currentSiteKey
+                                            ? Icons.check_circle_rounded
+                                            : Icons.language_rounded,
+                                        size: 17,
+                                        color: site.key == currentSiteKey
+                                            ? c.accent
+                                            : site.supported
+                                                ? c.secondary
+                                                : c.tertiary,
                                       ),
-                                    ),
-                                    trailing: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 5,
-                                        vertical: 1,
+                                      title: Row(
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              site.name,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                color: !site.supported
+                                                    ? c.tertiary
+                                                    : site.key == currentSiteKey
+                                                        ? c.accent
+                                                        : c.text,
+                                                fontSize: 13.5,
+                                                fontWeight: site.key == currentSiteKey
+                                                    ? FontWeight.w800
+                                                    : FontWeight.w500,
+                                              ),
+                                            ),
+                                          ),
+                                          _probeLabel(c, site.key),
+                                        ],
                                       ),
-                                      decoration: BoxDecoration(
-                                        color: (site.supported ? c.accent : c.danger)
-                                            .withValues(alpha: 0.14),
-                                        borderRadius: BorderRadius.circular(4),
-                                      ),
-                                      child: Text(
-                                        site.kindBadge,
-                                        style: TextStyle(
-                                          color: site.supported ? c.accent : c.danger,
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.w800,
+                                      trailing: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 5,
+                                          vertical: 1,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: (site.supported ? c.accent : c.danger)
+                                              .withValues(alpha: 0.14),
+                                          borderRadius: BorderRadius.circular(4),
+                                        ),
+                                        child: Text(
+                                          site.kindBadge,
+                                          style: TextStyle(
+                                            color: site.supported ? c.accent : c.danger,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w800,
+                                          ),
                                         ),
                                       ),
+                                      onTap: () {
+                                        if (!site.supported) {
+                                          ctrl.showToast(
+                                            site.unsupportedReason ?? '该站点类型桌面端暂不支持',
+                                          );
+                                          return;
+                                        }
+                                        Navigator.of(dialogContext).pop();
+                                        _setMode(0);
+                                        _selectVodSite(site);
+                                      },
                                     ),
-                                    onTap: () {
-                                      if (!site.supported) {
-                                        ctrl.showToast(
-                                          site.unsupportedReason ?? '该站点类型桌面端暂不支持',
-                                        );
-                                        return;
-                                      }
-                                      Navigator.of(dialogContext).pop();
-                                      _setMode(0);
-                                      _selectVodSite(site);
-                                    },
-                                  ),
-                              ],
+                                ],
                               if (shownLives.isNotEmpty) ...[
                                 Padding(
                                   padding: const EdgeInsets.only(top: 10, bottom: 6),
                                   child: Text(
-                                    '直播列表',
+                                    '直播 · ${shownLives.length}',
                                     style: TextStyle(
                                       color: c.secondary,
                                       fontSize: 12,
@@ -782,18 +921,43 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                                       size: 17,
                                       color: idx == currentLiveIdx ? c.accent : c.secondary,
                                     ),
-                                    title: Text(
-                                      src.channels.isNotEmpty
-                                          ? '${src.name} (${src.channels.length})'
-                                          : src.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: idx == currentLiveIdx ? c.accent : c.text,
-                                        fontSize: 13.5,
-                                        fontWeight: idx == currentLiveIdx
-                                            ? FontWeight.w800
-                                            : FontWeight.w500,
+                                    title: Row(
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            src.channels.isNotEmpty
+                                                ? '${src.name} (${src.channels.length})'
+                                                : src.name,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: idx == currentLiveIdx ? c.accent : c.text,
+                                              fontSize: 13.5,
+                                              fontWeight: idx == currentLiveIdx
+                                                  ? FontWeight.w800
+                                                  : FontWeight.w500,
+                                            ),
+                                          ),
+                                        ),
+                                        _probeLabel(c, 'live:${src.id}'),
+                                      ],
+                                    ),
+                                    trailing: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 5,
+                                        vertical: 1,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: c.accent.withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                      child: Text(
+                                        '直播',
+                                        style: TextStyle(
+                                          color: c.accent,
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w800,
+                                        ),
                                       ),
                                     ),
                                     onTap: () {
@@ -815,7 +979,224 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
         );
       },
     );
+    dialogOpen = false;
     searchCtrl.dispose();
+  }
+
+  /// Category chip with a show/hide checkbox: checked shows that kind
+  /// in the picker list, unchecked hides it (persisted by the caller).
+  Widget _kindChip(
+    IdjColors c, {
+    required String label,
+    required int count,
+    required bool shown,
+    required VoidCallback onTap,
+  }) {
+    return Tooltip(
+      message: shown ? '取消勾选后隐藏 $label 类网站' : '勾选后显示 $label 类网站',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: shown ? c.accentSoft : c.controlBg,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: shown ? c.accentLine : c.hairline),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 16,
+                  height: 16,
+                  decoration: BoxDecoration(
+                    color: shown ? c.accent : Colors.transparent,
+                    borderRadius: BorderRadius.circular(4.5),
+                    border: Border.all(color: shown ? c.accent : c.tertiary, width: 1.4),
+                  ),
+                  child: shown
+                      ? Icon(Icons.check_rounded, size: 12, color: c.onAccent)
+                      : null,
+                ),
+                const SizedBox(width: 7),
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: shown ? c.text : c.tertiary,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  '$count',
+                  style: TextStyle(color: c.tertiary, fontSize: 11, fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 测速 button: idle / running (done/total, tap to stop) / re-run.
+  Widget _probeButton(IdjColors c, {required bool enabled, required VoidCallback onTap}) {
+    final label = _probeRunning
+        ? '测速中 $_probeDone/$_probeTotal · 停止'
+        : _probeResults.isEmpty
+            ? '测速'
+            : '重新测速';
+    return Tooltip(
+      message: '对当前显示的网站测速（域名连通性，单个 5 秒超时）',
+      child: MouseRegion(
+        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        child: GestureDetector(
+          onTap: enabled ? onTap : null,
+          child: Opacity(
+            opacity: enabled ? 1 : 0.45,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: _probeRunning ? c.accent : c.accentSoft,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: c.accentLine),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_probeRunning)
+                    SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: c.onAccent),
+                    )
+                  else
+                    Icon(Icons.speed_rounded, size: 16, color: c.accent),
+                  const SizedBox(width: 6),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      color: _probeRunning ? c.onAccent : c.accent,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Probe result shown right after a site/live name: `123ms`, or
+  /// 失败 / 超时 / — (no measurable address); a spinner while pending.
+  Widget _probeLabel(IdjColors c, String id) {
+    final r = _probeResults[id];
+    if (r == null) return const SizedBox.shrink();
+    final Widget child = switch (r.status) {
+      'pending' => SizedBox(
+          width: 11,
+          height: 11,
+          child: CircularProgressIndicator(strokeWidth: 1.8, color: c.accent),
+        ),
+      'ok' => Text(
+          '${r.ms ?? 0}ms',
+          style: TextStyle(
+            color: (r.ms ?? 0) < 300
+                ? c.ok
+                : (r.ms ?? 0) < 1000
+                    ? c.accentWarm
+                    : c.danger,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+      'timeout' => Text(
+          '超时',
+          style: TextStyle(color: c.danger, fontSize: 11.5, fontWeight: FontWeight.w700),
+        ),
+      'none' => Text(
+          '—',
+          style: TextStyle(color: c.tertiary, fontSize: 11.5, fontWeight: FontWeight.w700),
+        ),
+      _ => Text(
+          '失败',
+          style: TextStyle(color: c.danger, fontSize: 11.5, fontWeight: FontWeight.w700),
+        ),
+    };
+    return Padding(padding: const EdgeInsets.only(left: 8), child: child);
+  }
+
+  /// Probes every target (site key / live id) through the Rust core
+  /// with at most 8 in flight; each probe times out at 5s in Rust
+  /// (8s guard here). Results land in [_probeResults] progressively
+  /// and [refresh] repaints the picker; selecting a site meanwhile
+  /// just closes the dialog and the run keeps filling the map.
+  Future<void> _runSiteProbe(
+    List<(String, Map<String, dynamic>)> targets,
+    void Function() refresh,
+  ) async {
+    final core = widget.ctrl.core;
+    if (core == null) {
+      widget.ctrl.showToast('核心未就绪，无法测速');
+      return;
+    }
+    final gen = ++_probeGen;
+    _probeRunning = true;
+    _probeDone = 0;
+    _probeTotal = targets.length;
+    for (final (id, _) in targets) {
+      _probeResults[id] = const _SiteProbe('pending');
+    }
+    refresh();
+    var next = 0;
+    Future<void> worker() async {
+      while (gen == _probeGen) {
+        final i = next++;
+        if (i >= targets.length) return;
+        final (id, params) = targets[i];
+        _SiteProbe result;
+        try {
+          final res = await core
+              .invoke('tvbox.probe_site', params)
+              .timeout(const Duration(seconds: 8));
+          final map = res is Map ? res : const <String, dynamic>{};
+          result = _SiteProbe(
+            (map['status'] ?? 'fail').toString(),
+            (map['latencyMs'] as num?)?.toInt(),
+          );
+        } on TimeoutException {
+          result = const _SiteProbe('timeout');
+        } catch (_) {
+          result = const _SiteProbe('fail');
+        }
+        if (gen != _probeGen) return;
+        _probeResults[id] = result;
+        _probeDone++;
+        refresh();
+      }
+    }
+
+    final workers = targets.length < 8 ? targets.length : 8;
+    await Future.wait([for (var i = 0; i < workers; i++) worker()]);
+    if (gen == _probeGen) {
+      _probeRunning = false;
+      refresh();
+    }
+  }
+
+  /// Stops the current probe run: in-flight results are discarded
+  /// (generation check) and pending spinners are cleared.
+  void _stopSiteProbe(void Function() refresh) {
+    _probeGen++;
+    _probeRunning = false;
+    _probeResults.removeWhere((_, r) => r.status == 'pending');
+    refresh();
   }
 
   Widget _buildVodPane(IdjColors c, AppController ctrl, List<MacCmsSite> sites) {

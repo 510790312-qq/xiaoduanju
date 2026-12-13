@@ -80,7 +80,13 @@ public class SpiderApi {
         try {
             List<Future<String>> futures = new ArrayList<>();
             for (JsonElement element : array) {
-                if (!element.isJsonObject()) continue;
+                // Keep one result slot per input element: spiders index
+                // the result array by request position, so dropping a
+                // malformed element would shift every later result.
+                if (!element.isJsonObject()) {
+                    futures.add(java.util.concurrent.CompletableFuture.completedFuture(""));
+                    continue;
+                }
                 final JsonObject request = element.getAsJsonObject();
                 futures.add(executor.submit(() -> request(request)));
             }
@@ -115,7 +121,7 @@ public class SpiderApi {
             if ("POST".equalsIgnoreCase(string(request, "method"))) builder.post(body(request));
             try (Response response = OkHttp.client().newCall(builder.build()).execute()) {
                 ResponseBody responseBody = response.body();
-                return responseBody == null ? "" : responseBody.string();
+                return responseBody == null ? "" : OkHttp.decode(responseBody);
             }
         } catch (Throwable th) {
             SpiderDebug.log(th);

@@ -184,6 +184,7 @@ public final class Main {
             }
             spider = (Spider) instance;
             spider.siteKey = siteKey;
+            System.err.println("[jarhost] init " + api + " ext=" + extShape(ext));
             // Newer jars (XBPQ/HBPQ family) dereference the host callback
             // without a null check, and some already use it inside
             // init(context, ext) to fetch the ext rule (api.multiReq).
@@ -391,6 +392,16 @@ public final class Main {
                 reply.put("result", proxy(args));
             } else {
                 String result = dispatch(method, args);
+                if (("home".equals(method) || "homeVideo".equals(method))
+                        && (result == null || result.trim().isEmpty()
+                            || result.replace(" ", "").contains("\"class\":[]"))) {
+                    // The empty-class failure mode is otherwise invisible
+                    // in logs: the spider swallows its own rule-fetch /
+                    // parse failure and answers normally.
+                    System.err.println("[jarhost] " + method + " returned "
+                            + (result == null ? "null" : "length " + result.length())
+                            + ": " + summarize(result));
+                }
                 reply.put("result", result == null ? "" : result);
             }
             return reply;
@@ -518,6 +529,30 @@ public final class Main {
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    /** ext shape + length for logs; the address itself never logs. */
+    private static String extShape(String ext) {
+        String t = ext == null ? "" : ext.trim();
+        if (t.isEmpty()) return "empty";
+        String lower = t.toLowerCase(java.util.Locale.ROOT);
+        String shape;
+        if (t.startsWith("{") || t.startsWith("[")) shape = "inline-rule";
+        else if (lower.startsWith("http://") || lower.startsWith("https://")) shape = "remote-rule";
+        else if (lower.startsWith("clan://")) shape = "clan";
+        else if (lower.startsWith("file://")) shape = "file";
+        else if (t.startsWith("./") || t.startsWith("../") || t.startsWith("/")) shape = "relative-path";
+        else shape = "text";
+        return shape + "(len=" + t.length() + ")";
+    }
+
+
+    /** One-line, URL-redacted summary of a spider return for logs. */
+    private static String summarize(String result) {
+        if (result == null) return "null";
+        String collapsed = result.replaceAll("\\s+", " ").trim();
+        collapsed = collapsed.replaceAll("https?://[^\\s\"'<>\\)\\]}]+", "https://...");
+        return collapsed.length() > 200 ? collapsed.substring(0, 200) : collapsed;
     }
 
     // ------------------------------------------------------------------ errors
