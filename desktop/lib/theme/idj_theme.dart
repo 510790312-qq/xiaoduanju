@@ -177,7 +177,8 @@ class IdjLayout {
   static const double contentLeft = 76;
   static const double contentRight = 16;
   static const double contentRightWide = 20;
-  static const double titlebarHeight = 54;
+  static const double titlebarHeight = 64;
+  static const double contentTop = titlebarHeight + 8;
   static const double folderFontSize = 15;
   static const FontWeight folderFontWeight = FontWeight.w800;
 }

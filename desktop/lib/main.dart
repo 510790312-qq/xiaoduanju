@@ -21,9 +21,9 @@ Future<void> main() async {
     size: Size(1360, 860),
     minimumSize: Size(960, 640),
     center: true,
-    backgroundColor: Color(0xFF0A0A0C),
+    backgroundColor: Colors.transparent,
     titleBarStyle: TitleBarStyle.hidden,
-    title: 'i短剧',
+    title: 'X短剧',
   );
   windowManager.waitUntilReadyToShow(windowOptions, () async {
     await windowManager.show();
@@ -66,9 +66,14 @@ class IDuanJuDesktopApp extends StatelessWidget {
       animation: controller,
       builder: (_, _) {
         final dark = controller.settings.darkMode;
+        // Native window backdrop follows the mode so no dark frame strip
+        // shows around the Flutter surface in light mode (and vice versa).
+        windowManager.setBackgroundColor(
+          dark ? const Color(0xFF0A0A0C) : const Color(0xFFF6F5F1),
+        );
         final preset = controller.settings.fontPreset;
         return MaterialApp(
-          title: 'i短剧',
+          title: 'X短剧',
           debugShowCheckedModeBanner: false,
           scrollBehavior: const DesktopScrollBehavior(),
           themeMode: dark ? ThemeMode.dark : ThemeMode.light,

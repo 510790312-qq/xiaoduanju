@@ -45,7 +45,7 @@ class _ActorProfileScreenState extends State<ActorProfileScreen> {
             slivers: [
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 64, IdjLayout.contentRightWide, 20),
+                  padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, IdjLayout.contentTop, IdjLayout.contentRightWide, 20),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [

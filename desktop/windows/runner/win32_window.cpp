@@ -16,6 +16,15 @@ namespace {
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
+// Window border color attribute (Windows 11); DWMWA_COLOR_NONE removes the
+// visible frame border entirely.
+#ifndef DWMWA_BORDER_COLOR
+#define DWMWA_BORDER_COLOR 34
+#endif
+#ifndef DWMWA_COLOR_NONE
+#define DWMWA_COLOR_NONE 0xFFFFFFFE
+#endif
+
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
 /// Registry key for app theme preference.
@@ -179,6 +188,17 @@ Win32Window::MessageHandler(HWND hwnd,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
   switch (message) {
+    case WM_NCCALCSIZE: {
+      // Frameless: the client area covers the whole window so no system
+      // frame/border strip is reserved around the Flutter surface.
+      // Maximized windows keep the default calculation so the window does
+      // not spill over the taskbar or other monitors.
+      if (wparam == TRUE && !IsZoomed(hwnd)) {
+        return 0;
+      }
+      return DefWindowProc(window_handle_, message, wparam, lparam);
+    }
+
     case WM_DESTROY:
       window_handle_ = nullptr;
       Destroy();
@@ -285,4 +305,7 @@ void Win32Window::UpdateTheme(HWND const window) {
     DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
                           &enable_dark_mode, sizeof(enable_dark_mode));
   }
+  COLORREF border_color = DWMWA_COLOR_NONE;
+  DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &border_color,
+                        sizeof(border_color));
 }

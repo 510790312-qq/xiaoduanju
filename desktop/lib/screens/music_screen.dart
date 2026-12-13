@@ -287,7 +287,7 @@ class _MusicScreenState extends State<MusicScreen> {
 
     return Container(
       color: _CodaPalette.canvas(c),
-      padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 54, IdjLayout.contentRight, 18),
+      padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, IdjLayout.contentTop, IdjLayout.contentRight, 18),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final isWide = constraints.maxWidth >= 780;

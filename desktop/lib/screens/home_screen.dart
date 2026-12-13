@@ -623,7 +623,7 @@ class _HomeScreenState extends State<HomeScreen> {
             Positioned(
               left: IdjLayout.contentLeft,
               right: 36,
-              top: 62,
+              top: IdjLayout.contentTop,
               bottom: 28,
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
@@ -1002,7 +1002,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'i短剧 桌面版',
+                            'X短剧 桌面版',
                             style: TextStyle(
                               color: c.text,
                               fontSize: 28,

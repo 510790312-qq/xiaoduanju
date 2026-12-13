@@ -76,7 +76,7 @@ class _OnboardingOverlayState extends State<OnboardingOverlay> {
                   ),
                   const SizedBox(width: 10),
                   Text(
-                    'i短剧 桌面版 · 快速上手',
+                    'X短剧 桌面版 · 快速上手',
                     style: TextStyle(color: c.text, fontSize: 16, fontWeight: FontWeight.w800),
                   ),
                   const SizedBox(width: 10),
@@ -175,7 +175,7 @@ class _OnboardingOverlayState extends State<OnboardingOverlay> {
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
-                          _step < 2 ? '下一步' : '开始使用 i短剧',
+                          _step < 2 ? '下一步' : '开始使用 X短剧',
                           style: TextStyle(color: c.onAccent, fontSize: 13.5, fontWeight: FontWeight.w800),
                         ),
                       ),
@@ -203,7 +203,7 @@ class _OnboardingOverlayState extends State<OnboardingOverlay> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          '欢迎来到 i短剧 桌面放映厅',
+          '欢迎来到 X短剧 桌面放映厅',
           style: TextStyle(color: c.text, fontSize: 22, fontWeight: FontWeight.w800, letterSpacing: -0.3),
         ),
         const SizedBox(height: 6),

@@ -65,6 +65,58 @@ class _WindowDragSurfaceState extends State<WindowDragSurface> {
   }
 }
 
+
+/// Invisible resize hot-zones along the window edges. The native window is
+/// frameless (client area covers the whole window, no system border strip),
+/// so edge resizing is driven from here via window_manager. Disabled while
+/// maximized/fullscreen.
+class WindowResizeEdges extends StatelessWidget {
+  const WindowResizeEdges({super.key});
+
+  static const double _edge = 6;
+  static const double _corner = 14;
+
+  Future<void> _start(ResizeEdge edge) async {
+    try {
+      if (await windowManager.isMaximized() || await windowManager.isFullScreen()) return;
+      await windowManager.startResizing(edge);
+    } catch (_) {}
+  }
+
+  Widget _strip(ResizeEdge edge, MouseCursor cursor, {double? left, double? right, double? top, double? bottom, double? width, double? height}) {
+    return Positioned(
+      left: left, right: right, top: top, bottom: bottom, width: width, height: height,
+      child: MouseRegion(
+        cursor: cursor,
+        child: Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (e) {
+            if (e.buttons == kPrimaryMouseButton) _start(edge);
+          },
+          child: const SizedBox.expand(),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!Platform.isWindows && !Platform.isLinux) return const SizedBox.shrink();
+    return Stack(
+      children: [
+        _strip(ResizeEdge.top, SystemMouseCursors.resizeUpDown, left: _corner, right: _corner, top: 0, height: _edge),
+        _strip(ResizeEdge.bottom, SystemMouseCursors.resizeUpDown, left: _corner, right: _corner, bottom: 0, height: _edge),
+        _strip(ResizeEdge.left, SystemMouseCursors.resizeLeftRight, left: 0, top: _corner, bottom: _corner, width: _edge),
+        _strip(ResizeEdge.right, SystemMouseCursors.resizeLeftRight, right: 0, top: _corner, bottom: _corner, width: _edge),
+        _strip(ResizeEdge.topLeft, SystemMouseCursors.resizeUpLeftDownRight, left: 0, top: 0, width: _corner, height: _corner),
+        _strip(ResizeEdge.topRight, SystemMouseCursors.resizeUpRightDownLeft, right: 0, top: 0, width: _corner, height: _corner),
+        _strip(ResizeEdge.bottomLeft, SystemMouseCursors.resizeUpRightDownLeft, left: 0, bottom: 0, width: _corner, height: _corner),
+        _strip(ResizeEdge.bottomRight, SystemMouseCursors.resizeUpLeftDownRight, right: 0, bottom: 0, width: _corner, height: _corner),
+      ],
+    );
+  }
+}
+
 /// Custom desktop ScrollBehavior allowing smooth mouse click-drag scrolling in horizontal strips too.
 class DesktopScrollBehavior extends MaterialScrollBehavior {
   const DesktopScrollBehavior();

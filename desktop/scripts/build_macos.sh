@@ -115,8 +115,8 @@ if [[ "$MAKE_DMG" -eq 1 ]]; then
   STAGE_DIR="$(mktemp -d)"
   trap 'rm -rf "$STAGE_DIR"' EXIT
 
-  # Present cleanly as `i短剧.app` inside the DMG with drag-to-Applications shortcut
-  cp -R "$APP_BUNDLE" "$STAGE_DIR/i短剧.app"
+  # Present cleanly as `X短剧.app` inside the DMG with drag-to-Applications shortcut
+  cp -R "$APP_BUNDLE" "$STAGE_DIR/X短剧.app"
   ln -s /Applications "$STAGE_DIR/Applications"
 
   DMG_NAME="iDuanJu-${VERSION_LABEL}-macos-${ARCH}.dmg"
@@ -126,7 +126,7 @@ if [[ "$MAKE_DMG" -eq 1 ]]; then
   echo "==> [4/4] Creating compressed macOS DMG: $DMG_PATH ..."
   for attempt in 1 2 3; do
     if hdiutil create \
-      -volname "i短剧 ${VERSION_LABEL}" \
+      -volname "X短剧 ${VERSION_LABEL}" \
       -srcfolder "$STAGE_DIR" \
       -ov \
       -format UDZO \

@@ -567,7 +567,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
       focusNode: _focusNode,
       onKeyEvent: (n, e) => _handleKey(n, e, filtered),
       child: Padding(
-        padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 62, IdjLayout.contentRight, 24),
+        padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, IdjLayout.contentTop, IdjLayout.contentRight, 24),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

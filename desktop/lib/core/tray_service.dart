@@ -26,7 +26,7 @@ class TrayService with TrayListener, WindowListener {
         Platform.isWindows ? 'assets/app_icon.ico' : 'assets/app_icon.png',
       );
       if (!Platform.isLinux) {
-        await trayManager.setToolTip('i短剧 桌面版');
+        await trayManager.setToolTip('X短剧 桌面版');
       }
       await _rebuildMenu();
     } catch (_) {}
@@ -36,13 +36,13 @@ class TrayService with TrayListener, WindowListener {
     try {
       final menu = Menu(
         items: [
-          MenuItem(key: 'show', label: '显示 i短剧 主窗口'),
+          MenuItem(key: 'show', label: '显示 X短剧 主窗口'),
           MenuItem.separator(),
           MenuItem(key: 'toggle_play', label: '播放 / 暂停'),
           MenuItem(key: 'toggle_mini', label: '9:16 小窗 / 还原主窗'),
           MenuItem(key: 'boss_hide', label: '老板键静音隐藏'),
           MenuItem.separator(),
-          MenuItem(key: 'quit', label: '彻底退出 i短剧'),
+          MenuItem(key: 'quit', label: '彻底退出 X短剧'),
         ],
       );
       await trayManager.setContextMenu(menu);

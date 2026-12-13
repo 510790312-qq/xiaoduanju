@@ -37,7 +37,7 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  'i短剧',
+                  'X短剧',
                   style: TextStyle(color: c.text, fontSize: 14, fontWeight: FontWeight.w800),
                 ),
                 const SizedBox(width: 14),

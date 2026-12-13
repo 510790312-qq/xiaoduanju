@@ -334,6 +334,9 @@ class _DesktopShellState extends State<DesktopShell> {
                           if (!inImmersive)
                             Positioned(left: IdjLayout.railLeft, top: 0, bottom: 0, child: Center(child: _buildFloatingRail(c, ctrl))),
 
+                          // Frameless window edge resize hot-zones (no system border)
+                          if (!inImmersive) const Positioned.fill(child: WindowResizeEdges()),
+
                           // Freely Draggable & Collapsible Yimeng Mini Music Dock (auto-tucks in Comic Reader!)
                           if (showMiniMusic) _buildDraggableMiniMusicDock(c, ctrl, shellBox.biggest),
 
@@ -431,7 +434,7 @@ class _DesktopShellState extends State<DesktopShell> {
                           // Global Interactive Importing Progress Banner (prevents silent freeze on slow networks)
                           if (ctrl.importingSource)
                             Positioned(
-                              top: 56,
+                              top: 72,
                               left: 0,
                               right: 0,
                               child: Center(
@@ -483,7 +486,7 @@ class _DesktopShellState extends State<DesktopShell> {
                           // Quiet Obsidian Toast (width-clamped so long errors never overflow)
                           if (ctrl.toastMessage != null)
                             Positioned(
-                              top: ctrl.importingSource ? 114 : 60,
+                              top: ctrl.importingSource ? 130 : 76,
                               left: 0,
                               right: 0,
                               child: Center(
