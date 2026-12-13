@@ -166,16 +166,34 @@ enum PluginMedia {
             return try PluginCrypto.aes(encrypt: false, mode: t["mode"] as? String ?? "cbc", key: key, iv: iv, data: input,
                                         padding: (t["padding"] as? String ?? "pkcs7") != "none")
         case "xor":
-            let key = Array((t["key"] as? String ?? "").utf8)
+            let enc = t["keyEncoding"] as? String ?? "utf8"
+            let key = Array(try PluginCrypto.decode(t["key"] as? String ?? "", enc))
             guard !key.isEmpty else { return data }
             let cap = (t["maxBytes"] as? NSNumber)?.intValue ?? data.count
             var b = [UInt8](data)
             let n = min(max(0, cap), b.count)
             for i in 0..<n { b[i] ^= key[i % key.count] }
-            return Data(b)
+            let out = Data(b)
+            if (t["dataUrl"] as? Bool) == true || out.starts(with: Data("data:image/".utf8)) {
+                return try decodeDataURLImage(out)
+            }
+            return out
         default:
             return data
         }
+    }
+
+    private static func decodeDataURLImage(_ data: Data) throws -> Data {
+        let head = String(decoding: data.prefix(64), as: UTF8.self)
+        guard let marker = head.range(of: ";base64,", options: .caseInsensitive) else {
+            throw ProviderError.invalid("图片 data URL 格式无效")
+        }
+        let offset = head.utf8.distance(from: head.startIndex, to: marker.upperBound)
+        let b64 = String(decoding: data.dropFirst(offset), as: UTF8.self)
+        guard let img = Data(base64Encoded: b64, options: .ignoreUnknownCharacters), !img.isEmpty else {
+            throw ProviderError.invalid("图片 data URL Base64 无效")
+        }
+        return img
     }
 }
 
@@ -686,19 +704,42 @@ struct JSVideoProvider: SiteProvider {
         return out
     }
 
+    /// Session-authorized playback stream URL policy: HTTPS port 443 only, no credentials,
+    /// allows public unicast IP literals (e.g. direct 4K CDN nodes with valid IP TLS certs)
+    /// while strictly rejecting all loopback / RFC1918 / link-local / CGNAT / ULA / multicast IPs
+    /// and domains resolving to blocked ranges.
+    static func isAllowedPlaybackStreamURL(_ raw: String) -> Bool {
+        guard let url = URL(string: raw), let host = url.host, url.scheme == "https",
+              url.user == nil, url.password == nil, (url.port == nil || url.port == 443) else {
+            return false
+        }
+        if NetGuard.isIPLiteral(host) {
+            let clean = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            return !NetGuard.isBlockedIP(clean)
+        }
+        return !NetGuard.resolvesToBlocked(host)
+    }
+
     func resolve(_ s: HGSeries, _ ep: HGEpisode) async throws -> HGResolvedVideo {
         let o = try await PluginRuntime.call(pluginID, "play", ["line": ep.page ?? "", "episodeId": ep.vid, "id": s.seriesId]) as? [String: Any] ?? [:]
         guard let rec = PluginStore.snapshot(pluginID) else { throw ProviderError.invalid("插件未安装") }
         var streams: [HGStream] = []
         for (i, st) in ((o["streams"] as? [[String: Any]]) ?? []).prefix(12).enumerated() {
             let u = PluginOut.url(st["url"])
-            // Session-authorized playback URLs: allow any public HTTPS-443 CDN host returned by play()
-            // while enforcing strict scheme/port/credential/non-IP/public-DNS SSRF guards.
-            guard let url = URL(string: u), let host = url.host, url.scheme == "https", url.user == nil, url.password == nil, (url.port == nil || url.port == 443), !NetGuard.isIPLiteral(host) else {
+            // Session-authorized playback URLs: allow any public HTTPS-443 CDN host (including public
+            // IP-literal nodes with valid IP TLS certs) while enforcing strict scheme/port/credential/
+            // non-private-IP/public-DNS SSRF guards.
+            guard let url = URL(string: u), let host = url.host, url.scheme == "https", url.user == nil, url.password == nil, (url.port == nil || url.port == 443) else {
                 PluginLog.add(pluginID, "✕ 丢弃非公网 HTTPS 的流地址 \(URL(string: u)?.host ?? u.prefix(40).description)")
                 continue
             }
-            let blocked = await Task.detached { NetGuard.resolvesToBlocked(host) }.value
+            let cleanHost = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            let blocked: Bool
+            if NetGuard.isIPLiteral(host) {
+                blocked = NetGuard.isBlockedIP(cleanHost)
+            } else {
+                blocked = await Task.detached { NetGuard.resolvesToBlocked(host) }.value
+            }
             if blocked { PluginLog.add(pluginID,"✕ 丢弃解析到内网的媒体地址");continue }
             let fmt = (st["format"] as? String) ?? (u.contains(".m3u8") ? "hls" : "mp4")
             var key = PluginOut.s(st["key"], max: 64)

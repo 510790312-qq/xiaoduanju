@@ -26,8 +26,8 @@ android {
         targetSdk = 35
         // X短剧独立版本线从 1.0.0 起；versionCode 保持递增（上一包 126），
         // 否则已装 x.duanj.dj 的设备会因降级拒绝覆盖安装。
-        versionCode = 128
-        versionName = "1.0.1"
+        versionCode = 129
+        versionName = "1.0.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Chaquopy requires an explicit ABI list (each one costs about 17 MB): ARM by default, emulators with
         // -Pidj.abis=arm64-v8a,armeabi-v7a,x86_64. Without Python every ABI of the native dependencies is packaged.

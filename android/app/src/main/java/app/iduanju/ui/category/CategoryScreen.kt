@@ -552,10 +552,48 @@ private fun FilterPanel(p: HGPanel, selected: Map<String, String>, picks: List<P
         } else {
             p.rows.filter { it.type != "genre" }.forEach { row ->
                 val opts = listOf(HGFilterOption("", "全部")) + row.items
+                val cur = opts.firstOrNull { it.id == (selected[row.type] ?: "") } ?: opts[0]
+                val useDropdown = row.type == "year" || row.name.contains("年份") || row.name.contains("年代")
                 Row(Modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(row.name, color = c.tertiary, fontSize = 13.sp, maxLines = 1, modifier = Modifier.widthIn(min = 36.dp).padding(end = 6.dp))
-                    ChipRow(opts, opts.firstOrNull { it.id == (selected[row.type] ?: "") } ?: opts[0], { it.name }, { onSelect(row, it.id) },
-                        neutral = { it.id.isEmpty() }, start = 0.dp)
+                    if (useDropdown) {
+                        var open by remember(row.type) { mutableStateOf(false) }
+                        val isAll = cur.id.isEmpty()
+                        Box {
+                            Row(
+                                Modifier.heightIn(min = 32.dp).clip(CircleShape)
+                                    .background(if (isAll) c.glass else c.accent)
+                                    .pressClick(label = "选择${row.name}") { open = true }
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text(if (isAll) "全部${row.name}" else cur.name, color = if (isAll) c.text else c.onAccent, fontSize = 13.sp, fontWeight = if (isAll) FontWeight.Medium else FontWeight.SemiBold)
+                                Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(16.dp), tint = if (isAll) c.secondary else c.onAccent)
+                            }
+                            androidx.compose.material3.DropdownMenu(
+                                expanded = open,
+                                onDismissRequest = { open = false },
+                                modifier = Modifier.heightIn(max = 360.dp),
+                            ) {
+                                opts.forEach { opt ->
+                                    val label = if (opt.id.isEmpty()) "全部${row.name}" else opt.name
+                                    androidx.compose.material3.DropdownMenuItem(
+                                        text = { Text(label, color = if (opt.id == cur.id) c.accent else c.text, fontWeight = if (opt.id == cur.id) FontWeight.SemiBold else FontWeight.Normal) },
+                                        onClick = { open = false; onSelect(row, opt.id) },
+                                    )
+                                }
+                            }
+                        }
+                        if (!isAll) {
+                            Box(Modifier.padding(start = 4.dp).size(28.dp).clip(CircleShape).pressClick(label = "清除${row.name}") { onSelect(row, "") }, contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Close, null, Modifier.size(14.dp), tint = c.tertiary)
+                            }
+                        }
+                    } else {
+                        ChipRow(opts, cur, { it.name }, { onSelect(row, it.id) },
+                            neutral = { it.id.isEmpty() }, start = 0.dp)
+                    }
                 }
             }
             Hairline(Modifier.padding(top = 6.dp))

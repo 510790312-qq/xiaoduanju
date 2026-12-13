@@ -746,10 +746,18 @@ impl CoreEngine {
             "plugin.add_domain" => {
                 let id = str_p("id");
                 let dom = str_p("domain").trim().to_ascii_lowercase();
-                if dom.is_empty() || dom.contains('/') || dom.contains(' ') || !dom.contains('.') {
+                // Only public domain rules may be authorized: IP literals and
+                // private/loopback/LAN hosts stay blocked even if added here
+                // (DomainPolicy also refuses them at request time).
+                let rule = crate::security::DomainRule::parse(&dom);
+                if rule
+                    .as_ref()
+                    .is_none_or(|r| crate::security::is_blocked_private_host(&r.suffix))
+                {
                     return Err((
                         "E_PARSE".into(),
-                        "域名格式无效（示例：example.com 或 *.example.com）".into(),
+                        "域名格式无效（示例：example.com 或 *.example.com，不支持 IP/内网地址）"
+                            .into(),
                     ));
                 }
                 let mut s = self.store.write();

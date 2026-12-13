@@ -26,9 +26,11 @@ final class CoverMappingTests: XCTestCase {
         XCTAssertEqual(HuangguoClient.aiDetailCover(#"{"posterSrc":"/static/p/1.jpg"}"#, page: page, listCover: ""), "https://00b4b.adihsppe.cc/static/p/1.jpg")
         // Bare drleao URL somewhere in the page.
         XCTAssertEqual(HuangguoClient.aiDetailCover(#"<img data-src="https://pic.drleao.cn/u/b.jpg?auth_key=2">"#, page: page, listCover: ""), "https://pic.drleao.cn/u/b.jpg?auth_key=2")
-        // Bare gwvoos URL (new AI CDN, same AES): must also take the AES path.
+        // Bare gwvoos / hfdqcn URLs (rotated AI CDNs, same AES): must also take the AES path.
         XCTAssertEqual(HuangguoClient.aiDetailCover(#"<img data-src="https://pic.gwvoos.com/u/b.jpg?auth_key=2">"#, page: page, listCover: ""), "https://pic.gwvoos.com/u/b.jpg?auth_key=2")
         XCTAssertEqual(CoverCrypto.kind(for: "https://pic.gwvoos.com/u/b.jpg"), .aiAES, "gwvoos covers must go through the AES path")
+        XCTAssertEqual(HuangguoClient.aiDetailCover(#"<img data-src="https://pic.hfdqcn.cn/upload_01/xiao/20261212/a.png?auth_key=2">"#, page: page, listCover: ""), "https://pic.hfdqcn.cn/upload_01/xiao/20261212/a.png?auth_key=2")
+        XCTAssertEqual(CoverCrypto.kind(for: "https://pic.hfdqcn.cn/upload_01/xiao/20261212/a.png?auth_key=2"), .aiAES, "hfdqcn covers must go through the AES path")
     }
 
     // 黄果 视频站: og:image may be relative (/uploads/…/cover.webp).

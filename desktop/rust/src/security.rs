@@ -259,6 +259,40 @@ pub fn format_unauth_domain_error(
     }
 }
 
+/// Extracts unauthorized *public* hostnames mentioned in free text (e.g. a plugin
+/// script that pre-checks `http.allowed` for newly discovered mirror/line domains
+/// and throws its own E_PERMISSION listing them, without ever issuing a request
+/// the host could intercept). Every candidate goes through
+/// [`unauthorized_public_host`], so IP literals, private/loopback/LAN hosts,
+/// credentialed or non-standard-port URLs and already-authorized hosts are
+/// never returned — SSRF guards stay intact. Capped to keep prompts sane.
+pub fn extract_unauthorized_hosts(policy: &DomainPolicy, text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for token in text.split(|c: char| {
+        !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '/' | '@'))
+    }) {
+        if out.len() >= 8 {
+            break;
+        }
+        let token = token.trim_matches(|c| c == '.' || c == '-');
+        if !token.contains('.') {
+            continue;
+        }
+        // Tokens may be bare hosts (`bet.example.cc`), host:port, or URL tails.
+        let candidate = if token.contains("://") {
+            token.to_string()
+        } else {
+            format!("https://{}/", token.trim_start_matches('/'))
+        };
+        if let Some(host) = unauthorized_public_host(policy, &candidate) {
+            if !out.contains(&host) {
+                out.push(host);
+            }
+        }
+    }
+    out
+}
+
 /// One portable directory/file component, including Windows device-name restrictions.
 pub(crate) fn is_safe_plugin_component(name: &str) -> bool {
     if name.is_empty()

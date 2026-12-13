@@ -8,7 +8,7 @@ import SwiftUI
 /// How a remote cover must be decoded before UIImage can show it.
 enum CoverKind {
     case plain
-    /// Huangguo AI CDN (pic.drleao.cn / pic.gwvoos.com): whole body is AES-128-CBC ciphertext (no padding).
+    /// Huangguo AI CDN (pic.drleao.cn / pic.gwvoos.com / pic.hfdqcn.cn): whole body is AES-128-CBC ciphertext (no padding).
     case aiAES
     /// Huangguo legacy/cloudfront CDN: first 100 bytes XOR with repeating "2019ysapp7527".
     case legacyXOR
@@ -23,7 +23,8 @@ enum CoverCrypto {
 
     static func kind(for url: String) -> CoverKind {
         let l = url.lowercased()
-        if l.contains("pic.drleao.cn") || l.contains("drleao.") || l.contains("qnlycc.") || l.contains("gwvoos.") { return .aiAES }
+        if l.contains("pic.drleao.cn") || l.contains("drleao.") || l.contains("qnlycc.") || l.contains("gwvoos.") || l.contains("hfdqcn.")
+            || (l.contains("//pic.") && l.contains("/upload_01/")) { return .aiAES }
         if l.contains("lkkwip.cn") || l.contains("/cf") && l.contains("/image/") { return .legacyXOR }
         // Relative legacy paths are absolutized before fetch; treat bare cf* as XOR.
         if url.hasPrefix("cf") || url.hasPrefix("hc") { return .legacyXOR }
@@ -208,30 +209,37 @@ actor CoverStore {
             return try await Self.offMain { try Self.decode(file: u, px: px, maxWidth: maxWidth) }
         }
         let disk = Self.diskFile(url)
-        if let img = try? await Self.offMain({ try Self.decode(file: disk, px: px, maxWidth: maxWidth) }) { return img }
+        if FileManager.default.fileExists(atPath: disk.path) {
+            if let img = try? await Self.offMain({ try Self.decode(file: disk, px: px, maxWidth: maxWidth) }) { return img }
+            // Evict undecodable/corrupt cached bytes so future loads don't keep failing ImageIO on stale ciphertext.
+            try? FileManager.default.removeItem(at: disk)
+        }
         try Task.checkCancellation()
-        // One raw file on disk per URL, so another size reuses it without downloading again.
-        let data = try await body(url: url, headers: headers, disk: disk)
-        return try await Self.offMain { try Self.decode(data: data, px: px, maxWidth: maxWidth) }
+        // One raw file on disk per URL, persisted only after ImageIO validates the bytes.
+        let data = try await body(url: url, headers: headers)
+        let img = try await Self.offMain { try Self.decode(data: data, px: px, maxWidth: maxWidth) }
+        Task.detached(priority: .utility) {
+            if !FileManager.default.fileExists(atPath: disk.path) {
+                try? data.write(to: disk, options: .atomic)
+            }
+        }
+        return img
     }
 
-    /// Downloaded (and decrypted) bytes; also written to disk.
-    private func body(url: String, headers: [String: String], disk: URL) async throws -> Data {
+    /// Downloaded (and decrypted) bytes; disk caching happens after decode validation in `load`.
+    private func body(url: String, headers: [String: String]) async throws -> Data {
         let flight: CoverFlight<Data>
         if let running = bodies[url] {
             flight = running
         } else {
             let session = session
             flight = CoverFlight(Task.detached(priority: .userInitiated) {
-                let data: Data
                 if url.hasPrefix(PluginMedia.scheme) {
                     // Plugin images: allow-list + per-plugin cookies + native transforms (PluginMedia).
-                    data = try await PluginMedia.load(url)
+                    return try await PluginMedia.load(url)
                 } else {
-                    data = try await Self.download(url: url, headers: headers, session: session)
+                    return try await Self.download(url: url, headers: headers, session: session)
                 }
-                try? data.write(to: disk, options: .atomic)
-                return data
             })
             bodies[url] = flight
             trimOnce()

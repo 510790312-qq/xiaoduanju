@@ -119,7 +119,7 @@ class HuangguoClient(private val dir: File? = null, private val prefs: MutableMa
             for (k in listOf("coverSrc", "posterSrc", "cover_src", "poster", "cover")) HGHtml.groups("\"$k\"\\s*:\\s*\"([^\"]+)\"", h)?.let { m ->
                 val u = clean(m[1]); if (u.contains("://") || u.startsWith("/")) { val a = HGHtml.resolve(page, u); if (!deadCoverHost(a)) return a }
             }
-            HGHtml.groups("(https://pic\\.(?:drleao\\.cn|gwvoos\\.com)/[^\"'\\s<>]+)", h)?.let { return clean(it[1]) }
+            HGHtml.groups("(https://pic\\.(?:drleao\\.cn|gwvoos\\.com|hfdqcn\\.cn)/[^\"'\\s<>]+|https://pic\\.[a-z0-9.-]+/upload_01/[^\"'\\s<>]+)", h)?.let { return clean(it[1]) }
             if (listCover.isNotEmpty()) return listCover
             val og = HGHtml.resolve(page, HGHtml.ogImage(h)); return if (deadCoverHost(og)) "" else og
         }
@@ -461,7 +461,7 @@ class HuangguoClient(private val dir: File? = null, private val prefs: MutableMa
         val covers = HashMap<String, String>()
         for (m in HGHtml.all("href=[\"']([^\"']*/video/(\\d+)[^\"']*)[\"']", html)) {
             val id = m[2]; if (covers.containsKey(id)) continue
-            val at = html.indexOf(m[0]); if (at >= 0) HGHtml.groups("https://pic\\.(?:drleao\\.cn|gwvoos\\.com)[^\"\\s<>]+", html.substring(at, minOf(html.length, at + 1200)))?.let { covers[id] = it[0] }
+            val at = html.indexOf(m[0]); if (at >= 0) HGHtml.groups("https://pic\\.(?:drleao\\.cn|gwvoos\\.com|hfdqcn\\.cn)[^\"\\s<>]+|https://pic\\.[a-z0-9.-]+/upload_01/[^\"\\s<>]+", html.substring(at, minOf(html.length, at + 1200)))?.let { covers[id] = it[0] }
         }
         for (b in HGHtml.all("<script[^>]*ld\\+json[^>]*>(.*?)</script>", html)) {
             val o = runCatching { JSONObject(HGHtml.unescape(b[1])) }.getOrNull() ?: continue

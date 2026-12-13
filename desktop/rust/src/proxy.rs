@@ -75,7 +75,11 @@ const AI_COVER_IV: &[u8] = b"97b60394abc2fbe1";
 const IMAGE_ACCEPT_NO_HEIC: &str = "image/png,image/jpeg,image/webp,image/gif,*/*;q=0.8";
 
 fn is_ai_aes_cover(lower_url: &str) -> bool {
-    lower_url.contains("drleao.") || lower_url.contains("qnlycc.") || lower_url.contains("gwvoos.")
+    lower_url.contains("drleao.")
+        || lower_url.contains("qnlycc.")
+        || lower_url.contains("gwvoos.")
+        || lower_url.contains("hfdqcn.")
+        || (lower_url.contains("//pic.") && lower_url.contains("/upload_01/"))
 }
 
 fn is_legacy_xor_cover(lower_url: &str) -> bool {
@@ -993,9 +997,18 @@ impl ProxyServer {
                         }
                     }
                 } else if kind == "xor" {
-                    let key = tf.get("key").and_then(|v| v.as_str()).unwrap_or("").as_bytes();
+                    let key_str = tf.get("key").and_then(|v| v.as_str()).unwrap_or("");
+                    let key_enc = tf.get("keyEncoding").and_then(|v| v.as_str()).unwrap_or("utf8");
+                    let key = decode_bytes(key_str, Some(key_enc)).unwrap_or_default();
                     let cap = tf.get("maxBytes").and_then(|v| v.as_u64()).map(|n| n as usize);
-                    apply_xor_transform(&mut data, key, cap);
+                    apply_xor_transform(&mut data, &key, cap);
+                    let want_data_url = tf.get("dataUrl").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if want_data_url || data.starts_with(b"data:image/") {
+                        if let Some((mime, decoded)) = decode_data_url_image(&data) {
+                            data = decoded;
+                            ct = mime;
+                        }
+                    }
                 }
             } else {
                 // Legacy CoverCrypto fallback for older plugins that omit explicit coverTransform.
@@ -2111,12 +2124,11 @@ async fn handle_segment(
     };
 
     let ct_low = ct.to_ascii_lowercase();
-    let might_transform = q.pl == Some(1)
-        || lower_u.contains(".m3u8")
-        || ct_low.contains("mpegurl")
-        || lower_u.contains(".png")
-        || ct_low.contains("png")
-        || ticket.strip_fake_header;
+    let is_playlist_req = q.pl == Some(1) || lower_u.contains(".m3u8") || ct_low.contains("mpegurl");
+    let has_range_req = incoming.get(header::RANGE).is_some();
+    let might_transform = is_playlist_req
+        || (!has_range_req
+            && (lower_u.contains(".png") || ct_low.contains("png") || ticket.strip_fake_header));
 
     if might_transform {
         let final_url = resp.url().clone();
@@ -2562,6 +2574,26 @@ pub fn apply_xor_transform(data: &mut [u8], key: &[u8], max_bytes: Option<usize>
     }
 }
 
+pub fn decode_data_url_image(data: &[u8]) -> Option<(String, Vec<u8>)> {
+    let head_len = data.len().min(64);
+    let head = std::str::from_utf8(&data[..head_len]).ok()?;
+    let lower = head.to_ascii_lowercase();
+    let semi = lower.find(";base64,")?;
+    let mime = head[..semi]
+        .strip_prefix("data:")
+        .or_else(|| head[..semi].strip_prefix("DATA:"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("image/jpeg")
+        .to_string();
+    let payload = std::str::from_utf8(&data[(semi + 8)..]).ok()?;
+    let decoded = decode_bytes(payload, Some("base64")).ok()?;
+    if decoded.is_empty() {
+        return None;
+    }
+    Some((mime, decoded))
+}
+
 const PNG_SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
 pub fn is_png(data: &[u8]) -> bool {
@@ -2953,6 +2985,9 @@ seg001.m4s
         assert!(cover_pipeline_required(
             "https://pic.gwvoos.com/upload_01/upload/20260924/x.jpg?auth_key=1"
         ));
+        assert!(cover_pipeline_required(
+            "https://pic.hfdqcn.cn/upload_01/xiao/20261212/x.png?auth_key=1"
+        ));
         assert!(cover_pipeline_required("https://pic.drleao.cn/u/a.jpg"));
         assert!(cover_pipeline_required("https://p.qnlycc.cn/u/a.jpg"));
         assert!(cover_pipeline_required(
@@ -2960,6 +2995,17 @@ seg001.m4s
         ));
         assert!(!cover_pipeline_required("https://example.com/a.jpg"));
         assert!(!cover_pipeline_required(""));
+    }
+
+    #[test]
+    fn xor_data_url_transform_decodes_base64_jpeg() {
+        let mut raw = b"data:image/jpeg;base64,/9j/4AAQ".to_vec();
+        apply_xor_transform(&mut raw, &[0x12], Some(4096));
+        assert!(!raw.starts_with(b"data:image/"));
+        apply_xor_transform(&mut raw, &[0x12], Some(4096));
+        let (mime, img) = decode_data_url_image(&raw).expect("valid data url");
+        assert_eq!(mime, "image/jpeg");
+        assert_eq!(&img[..4], &[0xFF, 0xD8, 0xFF, 0xE0]);
     }
 
     /// 兜底解密必须和 iOS `CoverCrypto.aiKey/aiIV`、插件 coverTransformFor 用同一套 key 材料（无 padding）。

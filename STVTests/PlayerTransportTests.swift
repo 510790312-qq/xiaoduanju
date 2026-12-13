@@ -877,6 +877,33 @@ import MediaPlayer
         XCTAssertFalse(RootTabNavVisibility.shouldHealStalePath(navStackCount: 1, pathIsEmpty: true, hasActiveTransition: false))
     }
 
+    func testOrientationPolicyAndFoldableLargeCanvas() {
+        // Standard iPhone & folded iPhone Duo outer screen (466×678): compact, respects phoneMask.
+        let stdPhone = CGRect(x: 0, y: 0, width: 393, height: 852)
+        let duoFolded = CGRect(x: 0, y: 0, width: 466, height: 678)
+        XCTAssertFalse(OrientationPolicy.isLargeCanvas(idiom: .phone, bounds: stdPhone))
+        XCTAssertFalse(OrientationPolicy.isLargeCanvas(idiom: .phone, bounds: duoFolded))
+        XCTAssertEqual(OrientationPolicy.supportedMask(idiom: .phone, bounds: duoFolded, phoneMask: .portrait), .portrait)
+        XCTAssertEqual(OrientationPolicy.supportedMask(idiom: .phone, bounds: duoFolded, phoneMask: .allButUpsideDown), .allButUpsideDown)
+
+        // Unfolded iPhone Duo inner screen (951×669 landscape / 669×951 portrait): phone idiom, tablet-class canvas -> never portrait-locked!
+        let duoUnfoldedLand = CGRect(x: 0, y: 0, width: 951, height: 669)
+        let duoUnfoldedPort = CGRect(x: 0, y: 0, width: 669, height: 951)
+        XCTAssertTrue(OrientationPolicy.isLargeCanvas(idiom: .phone, bounds: duoUnfoldedLand))
+        XCTAssertTrue(OrientationPolicy.isLargeCanvas(idiom: .phone, bounds: duoUnfoldedPort))
+        XCTAssertEqual(OrientationPolicy.supportedMask(idiom: .phone, bounds: duoUnfoldedLand, phoneMask: .portrait), .allButUpsideDown)
+        XCTAssertEqual(OrientationPolicy.supportedMask(idiom: .phone, bounds: duoUnfoldedPort, phoneMask: .portrait), .allButUpsideDown)
+
+        // iPad always allows all orientations.
+        XCTAssertTrue(OrientationPolicy.isLargeCanvas(idiom: .pad, bounds: stdPhone))
+        XCTAssertEqual(OrientationPolicy.supportedMask(idiom: .pad, bounds: stdPhone, phoneMask: .portrait), .all)
+
+        // LayoutMetrics.isTabletCanvas mirrors the same 600 pt short-side threshold.
+        XCTAssertFalse(LayoutMetrics(width: 466, height: 678).isTabletCanvas)
+        XCTAssertTrue(LayoutMetrics(width: 951, height: 669).isTabletCanvas)
+        XCTAssertTrue(LayoutMetrics(width: 669, height: 951).isTabletCanvas)
+    }
+
     func testPlayerStatusBarStaysWhiteInLightModeWithoutFlippingUnderlyingTheme() async throws {
         let origAppearance = AppThemeStore.shared.appearance
         AppThemeStore.shared.appearance = .light

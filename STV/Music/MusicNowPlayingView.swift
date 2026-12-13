@@ -396,7 +396,7 @@ struct MusicNowPlayingView: View {
     var body: some View {
         GeometryReader { geo in
             let isSplitPad = (geo.size.width >= 760 && geo.size.width >= geo.size.height)
-                || (layout.isPad && geo.size.width >= 720)
+                || (layout.isTabletCanvas && geo.size.width >= 720)
             let isPhoneLandscape = !isSplitPad && geo.size.width >= 540 && geo.size.width > geo.size.height
             let track = player.currentTrack
             let dragThreshold = max(geo.size.height * 0.55, 220)

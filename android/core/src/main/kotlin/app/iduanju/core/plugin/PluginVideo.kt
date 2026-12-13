@@ -313,9 +313,15 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
         val streams = PluginOut.objs(o.opt("streams"), 12).mapIndexedNotNull { i, st ->
             val u = PluginOut.url(st.opt("url"))
             val url = runCatching { java.net.URI(u) }.getOrNull(); val host = url?.host
-            // Session-authorized playback URLs: allow any public HTTPS-443 CDN host returned by play()
-            // while enforcing strict scheme/port/credential/non-IP/public-DNS SSRF guards.
-            if (url == null || host == null || url.scheme != "https" || url.rawUserInfo != null || (url.port!=-1 && url.port!=443) || NetGuard.isIPLiteral(host) || (inst.host.fixture==null && NetGuard.resolvesToBlocked(host))) {
+            // Session-authorized playback URLs: allow any public HTTPS-443 CDN host (including public
+            // IP-literal nodes with valid IP TLS certs) while enforcing strict scheme/port/credential/
+            // non-private-IP/public-DNS SSRF guards.
+            val blocked = when {
+                url == null || host == null || url.scheme != "https" || url.rawUserInfo != null || (url.port != -1 && url.port != 443) -> true
+                NetGuard.isIPLiteral(host) -> NetGuard.isBlockedIP(host.trim('[', ']'))
+                else -> inst.host.fixture == null && NetGuard.resolvesToBlocked(host)
+            }
+            if (blocked) {
                 inst.host.log("✕ 丢弃非公网 HTTPS 的流地址 ${host ?: u.take(40)}"); return@mapIndexedNotNull null
             }
             val fmt = st.optString("format").ifEmpty { if (u.contains(".m3u8")) "hls" else "mp4" }

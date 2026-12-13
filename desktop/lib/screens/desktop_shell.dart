@@ -745,7 +745,7 @@ class _KeepAliveTabLayerState extends State<_KeepAliveTabLayer> with SingleTicke
 
 class _DomainAuthModal extends StatelessWidget {
   final PendingDomainAuthRequest req;
-  final void Function(String? chosenRule) onSelectRule;
+  final void Function(List<String>? chosenRules) onSelectRule;
 
   const _DomainAuthModal({required this.req, required this.onSelectRule});
 
@@ -790,7 +790,7 @@ class _DomainAuthModal extends StatelessWidget {
                     border: Border.all(color: c.hairline, width: 0.8),
                   ),
                   child: SelectableText(
-                    req.host,
+                    req.allHosts.join('\n'),
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: c.text,
@@ -807,7 +807,7 @@ class _DomainAuthModal extends StatelessWidget {
                   style: TextStyle(color: c.tertiary, fontSize: 12, height: 1.45),
                 ),
                 const SizedBox(height: 18),
-                if (req.wildcard != null) ...[
+                if (req.allHosts.length > 1) ...[
                   SizedBox(
                     width: double.infinity,
                     height: 40,
@@ -817,7 +817,25 @@ class _DomainAuthModal extends StatelessWidget {
                         foregroundColor: c.onAccent,
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
                       ),
-                      onPressed: () => onSelectRule(req.wildcard),
+                      onPressed: () => onSelectRule(req.allHosts),
+                      child: Text(
+                        '全部允许（${req.allHosts.length} 个新线路域名）',
+                        style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ] else if (req.wildcard != null) ...[
+                  SizedBox(
+                    width: double.infinity,
+                    height: 40,
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: c.accent,
+                        foregroundColor: c.onAccent,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+                      ),
+                      onPressed: () => onSelectRule([req.wildcard!]),
                       child: Text(
                         '允许 ${req.wildcard}（含子域名）',
                         style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
@@ -834,7 +852,7 @@ class _DomainAuthModal extends StatelessWidget {
                         side: BorderSide(color: c.hairline),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
                       ),
-                      onPressed: () => onSelectRule(req.host),
+                      onPressed: () => onSelectRule([req.host]),
                       child: Text('仅允许 ${req.host}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
                     ),
                   ),
@@ -848,7 +866,7 @@ class _DomainAuthModal extends StatelessWidget {
                         foregroundColor: c.onAccent,
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
                       ),
-                      onPressed: () => onSelectRule(req.host),
+                      onPressed: () => onSelectRule([req.host]),
                       child: Text(
                         '允许 ${req.host}',
                         style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),

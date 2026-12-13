@@ -1018,7 +1018,7 @@ impl CoreEngine {
                 if url.is_empty() {
                     continue;
                 }
-                if !is_safe_playback_url(&url, true) {
+                if !is_safe_playback_url(&url, false) {
                     self.push_log(pid, "WARN", &format!("丢弃非公网/受限播放流地址：{}", url));
                     continue;
                 }

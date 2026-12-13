@@ -35,13 +35,24 @@ object PluginMedia {
         val input = if (t.optString("encoding") == "base64") PluginHost.dec(String(data), "base64") else data
         return PluginHost.aes(false, t.optString("mode", "cbc"), key, iv, input, t.optString("padding", "pkcs7") != "none")
     }
-    /** XOR transform for obfuscated covers (e.g. first N bytes XOR with repeating key). */
+    /** XOR transform for obfuscated covers (e.g. first N bytes XOR with repeating key, optional data URL unwrap). */
     fun xor(t: JSONObject, data: ByteArray): ByteArray {
-        val key = t.optString("key").toByteArray()
+        val enc = t.optString("keyEncoding", "utf8")
+        val key = PluginHost.dec(t.optString("key"), enc)
         if (key.isEmpty()) return data
         val cap = if (t.has("maxBytes")) t.optInt("maxBytes", data.size) else data.size
         val n = minOf(maxOf(0, cap), data.size)
-        return data.copyOf().also { b -> for (i in 0 until n) b[i] = (b[i].toInt() xor key[i % key.size].toInt()).toByte() }
+        val out = data.copyOf().also { b -> for (i in 0 until n) b[i] = (b[i].toInt() xor key[i % key.size].toInt()).toByte() }
+        val head = String(out, 0, minOf(64, out.size), Charsets.UTF_8)
+        if (t.optBoolean("dataUrl", false) || head.startsWith("data:image/", ignoreCase = true)) {
+            val idx = head.indexOf(";base64,", ignoreCase = true)
+            if (idx >= 0) {
+                val offset = head.substring(0, idx + 8).toByteArray(Charsets.UTF_8).size
+                val b64 = String(out, offset, out.size - offset, Charsets.UTF_8).replace(Regex("\\s+"), "")
+                return PluginHost.dec(b64, "base64")
+            }
+        }
+        return out
     }
     /** JMComic stripe plan (hect0x7/JMComic-Crawler-Python decode_and_save): (srcY, dstY, height) per band. */
     fun stripes(h: Int, num: Int): List<Triple<Int, Int, Int>> {

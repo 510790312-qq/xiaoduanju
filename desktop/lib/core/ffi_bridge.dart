@@ -36,6 +36,11 @@ class IdjCoreBridge {
   String _appVersion = '';
   Future<bool> Function(String pluginId, String host)? onUnauthorizedDomain;
 
+  /// Batch variant: one prompt authorizing several newly discovered line
+  /// domains at once. Falls back to per-host [onUnauthorizedDomain] prompts.
+  Future<bool> Function(String pluginId, List<String> hosts)?
+  onUnauthorizedDomains;
+
   IdjCoreBridge._(this._libPath);
 
   int get proxyPort => _proxyPort;
@@ -95,7 +100,7 @@ class IdjCoreBridge {
   Future<dynamic> invoke(String method, [Map<String, dynamic> params = const {}]) async {
     final libPath = _libPath;
     final paramsJson = jsonEncode(params);
-    for (var attempt = 0; attempt < 4; attempt++) {
+    for (var attempt = 0; attempt < 6; attempt++) {
       final raw = await Isolate.run(() => _ffiInvoke(libPath, method, paramsJson));
       final parsed = jsonDecode(raw) as Map<String, dynamic>;
       if (parsed['ok'] == true) {
@@ -106,21 +111,44 @@ class IdjCoreBridge {
       final rawMsg = (err['message'] ?? '未知错误').toString();
       if (code == 'E_PERMISSION' &&
           method != 'plugin.add_domain' &&
-          onUnauthorizedDomain != null &&
-          attempt < 3) {
-        final match = _unauthDomainRe.firstMatch(rawMsg);
-        if (match != null) {
+          (onUnauthorizedDomains != null || onUnauthorizedDomain != null) &&
+          attempt < 5) {
+        // A plugin may report several new line domains at once; collect all
+        // markers (grouped by plugin) and authorize them in one prompt.
+        final byPlugin = <String, List<String>>{};
+        for (final match in _unauthDomainRe.allMatches(rawMsg)) {
           final pluginId = match.group(1) ?? '';
           final host = match.group(2) ?? '';
-          if (pluginId.isNotEmpty && host.isNotEmpty) {
-            final granted = await onUnauthorizedDomain!(pluginId, host);
-            if (granted) {
-              continue;
+          if (pluginId.isEmpty || host.isEmpty) continue;
+          final hosts = byPlugin.putIfAbsent(pluginId, () => []);
+          if (!hosts.contains(host)) hosts.add(host);
+        }
+        if (byPlugin.isNotEmpty) {
+          var allGranted = true;
+          for (final entry in byPlugin.entries) {
+            bool granted;
+            if (onUnauthorizedDomains != null) {
+              granted = await onUnauthorizedDomains!(entry.key, entry.value);
+            } else {
+              granted = true;
+              for (final host in entry.value) {
+                if (!await onUnauthorizedDomain!(entry.key, host)) {
+                  granted = false;
+                  break;
+                }
+              }
             }
+            if (!granted) {
+              allGranted = false;
+              break;
+            }
+          }
+          if (allGranted) {
+            continue;
           }
         }
       }
-      final cleanMsg = rawMsg.replaceFirst(_unauthDomainRe, '');
+      final cleanMsg = rawMsg.replaceAll(_unauthDomainRe, '');
       throw RpcException(code, cleanMsg);
     }
     throw const RpcException('E_PERMISSION', '域名授权重试次数超限');

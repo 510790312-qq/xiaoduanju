@@ -668,18 +668,36 @@ extension AppControllerPluginsExt on AppController {
     _deniedDomainAuthUntil.removeWhere((k, _) => k.startsWith(prefix));
   }
 
-  Future<bool> requestPluginDomainAuth(String pluginId, String rawHost) async {
+  Future<bool> requestPluginDomainAuth(String pluginId, String rawHost) =>
+      requestPluginDomainsAuth(pluginId, [rawHost]);
+
+  /// One prompt authorizing every newly discovered line domain of a plugin
+  /// (subscription plugins often rotate several mirror domains at once).
+  /// Granted rules persist per-plugin via `plugin.add_domain` (extra_domains,
+  /// removable in plugin management); the caller retries the failed call.
+  Future<bool> requestPluginDomainsAuth(
+    String pluginId,
+    List<String> rawHosts,
+  ) async {
     if (core == null) return false;
-    final host = rawHost.trim().toLowerCase();
-    if (host.isEmpty || !host.contains('.')) return false;
-    if (_pluginAlreadyAllowsHost(pluginId, host)) return true;
-
-    final key = '$pluginId#$host';
-    final deniedUntil = _deniedDomainAuthUntil[key];
-    if (deniedUntil != null && deniedUntil.isAfter(DateTime.now())) {
-      return false;
+    final hosts = <String>[];
+    for (final raw in rawHosts) {
+      final host = raw.trim().toLowerCase();
+      if (host.isEmpty || !host.contains('.') || hosts.contains(host)) {
+        continue;
+      }
+      if (!_pluginAlreadyAllowsHost(pluginId, host)) hosts.add(host);
     }
+    if (hosts.isEmpty) return true;
 
+    final now = DateTime.now();
+    final pendingHosts = hosts.where((h) {
+      final until = _deniedDomainAuthUntil['$pluginId#$h'];
+      return until == null || !until.isAfter(now);
+    }).toList();
+    if (pendingHosts.isEmpty) return false;
+
+    final key = '$pluginId#${pendingHosts.join(',')}';
     final existing = _inflightDomainAuth[key];
     if (existing != null) {
       return await existing;
@@ -696,24 +714,25 @@ extension AppControllerPluginsExt on AppController {
       try {
         await prev;
         await refreshSnapshot();
-        if (_pluginAlreadyAllowsHost(pluginId, host)) {
+        final stillPending = pendingHosts
+            .where((h) => !_pluginAlreadyAllowsHost(pluginId, h))
+            .toList();
+        if (stillPending.isEmpty) {
           completer.complete(true);
           return;
         }
-        final untilNow = _deniedDomainAuthUntil[key];
-        if (untilNow != null && untilNow.isAfter(DateTime.now())) {
-          completer.complete(false);
-          return;
-        }
-        final decisionCompleter = Completer<String?>();
+        final decisionCompleter = Completer<List<String>?>();
         pendingDomainAuth = PendingDomainAuthRequest(
           pluginId: pluginId,
           pluginName: _pluginDisplayName(pluginId),
-          host: host,
-          wildcard: AppController.suggestedWildcardDomain(host),
-          finish: (chosenRule) {
+          host: stillPending.first,
+          hosts: stillPending,
+          wildcard: stillPending.length == 1
+              ? AppController.suggestedWildcardDomain(stillPending.first)
+              : null,
+          finish: (chosenRules) {
             if (!decisionCompleter.isCompleted) {
-              decisionCompleter.complete(chosenRule);
+              decisionCompleter.complete(chosenRules);
             }
           },
         );
@@ -727,19 +746,26 @@ extension AppControllerPluginsExt on AppController {
         notifyListeners();
 
         if (chosen != null && chosen.isNotEmpty) {
-          await core!.invoke('plugin.add_domain', {
-            'id': pluginId,
-            'domain': chosen,
-          });
+          for (final rule in chosen) {
+            await core!.invoke('plugin.add_domain', {
+              'id': pluginId,
+              'domain': rule,
+            });
+          }
           _clearDomainAuthDenials(pluginId);
           invalidateDiscoverCaches();
           await refreshSnapshot();
-          showToast('已授权域名：$chosen');
+          showToast(
+            chosen.length == 1
+                ? '已授权域名：${chosen.first}'
+                : '已授权 ${chosen.length} 个新线路域名',
+          );
           completer.complete(true);
         } else {
-          _deniedDomainAuthUntil[key] = DateTime.now().add(
-            const Duration(seconds: 60),
-          );
+          final until = DateTime.now().add(const Duration(seconds: 60));
+          for (final h in stillPending) {
+            _deniedDomainAuthUntil['$pluginId#$h'] = until;
+          }
           completer.complete(false);
         }
       } catch (_) {
@@ -755,10 +781,10 @@ extension AppControllerPluginsExt on AppController {
     return completer.future;
   }
 
-  void resolvePendingDomainAuth(String? chosenRule) {
+  void resolvePendingDomainAuth(List<String>? chosenRules) {
     final req = pendingDomainAuth;
     if (req == null) return;
-    req.finish(chosenRule);
+    req.finish(chosenRules);
   }
 
   Future<bool> addPluginExtraDomain(String id, String domain) async {

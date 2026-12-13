@@ -544,6 +544,12 @@ struct HostBridgeState {
     kv: HashMap<String, Value>,
     cookies: Vec<StoredCookie>,
     policy: DomainPolicy,
+    /// Public hosts the script probed via `http.allowed` and found unauthorized
+    /// during this call. If the script then throws its own E_PERMISSION (common
+    /// for subscription plugins that discover new mirror/line domains), these
+    /// are surfaced as UNAUTH_DOMAIN markers so the UI can offer one-tap
+    /// authorization + retry instead of a dead-end error.
+    pending_unauth_hosts: Vec<String>,
     html: HtmlSession,
     requests_count: usize,
     http_client: reqwest::Client,
@@ -588,7 +594,22 @@ impl HostBridgeState {
                 );
                 Ok(json!(supported))
             }
-            "http.allowed" => Ok(json!(self.policy.allows_url(&s("url")))),
+            "http.allowed" => {
+                let url = s("url");
+                let allowed = self.policy.allows_url(&url);
+                if !allowed {
+                    if let Some(host) =
+                        crate::security::unauthorized_public_host(&self.policy, &url)
+                    {
+                        if !self.pending_unauth_hosts.contains(&host)
+                            && self.pending_unauth_hosts.len() < 8
+                        {
+                            self.pending_unauth_hosts.push(host);
+                        }
+                    }
+                }
+                Ok(json!(allowed))
+            }
             "http.request" => self.http_request(&a),
             "cookie.get" => self.cookie_get(&a),
             "cookie.set" => {
@@ -1239,6 +1260,7 @@ pub async fn invoke_idj1(
             kv,
             cookies,
             policy,
+            pending_unauth_hosts: Vec::new(),
             html: HtmlSession::default(),
             requests_count: 0,
             http_client,
@@ -1353,6 +1375,36 @@ pub async fn invoke_idj1(
                 .and_then(|s| s.to_string().ok())
                 .unwrap_or_else(|| "null".to_string());
             serde_json::from_str(&out_s).map_err(|e| ("E_PARSE".to_string(), e.to_string()))
+        })
+        .map_err(|(code, message)| {
+            // Subscription plugins often discover new mirror/line domains,
+            // probe them with http.allowed, then throw their own E_PERMISSION
+            // listing the hosts — no host request ever happens, so the usual
+            // UNAUTH_DOMAIN marker is missing and the UI cannot offer
+            // authorization. Re-attach markers for the probed/mentioned
+            // unauthorized public hosts so Dart can prompt (batch) + retry.
+            if code != "E_PERMISSION" || message.contains("[UNAUTH_DOMAIN:") {
+                return (code, message);
+            }
+            let (plugin_id, mut hosts) = {
+                let state = bridge.lock();
+                let mut hosts = state.pending_unauth_hosts.clone();
+                for host in crate::security::extract_unauthorized_hosts(&state.policy, &message) {
+                    if !hosts.contains(&host) && hosts.len() < 8 {
+                        hosts.push(host);
+                    }
+                }
+                (state.plugin.id.clone(), hosts)
+            };
+            if hosts.is_empty() {
+                return (code, message);
+            }
+            hosts.dedup();
+            let markers: String = hosts
+                .iter()
+                .map(|h| format!("[UNAUTH_DOMAIN:{}:{}] ", plugin_id, h))
+                .collect();
+            (code, format!("{}{}", markers, message))
         })
     })
     .await

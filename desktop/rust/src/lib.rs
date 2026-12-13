@@ -151,6 +151,21 @@ mod tests {
             security::DomainRule::suggested_wildcard("api.demo.pages.dev").as_deref(),
             Some("*.demo.pages.dev")
         );
+
+        // Plugin-thrown E_PERMISSION listing new line domains: extract only
+        // unauthorized public hosts, never IP/private/already-allowed ones.
+        let hosts = security::extract_unauthorized_hosts(
+            &policy,
+            "发现站点新线路 bet.one2026.invalid、bet.two2026.invalid 尚未授权，\
+             另有 127.0.0.1、192.168.1.1、example.com 与 evil.org:8443",
+        );
+        assert_eq!(
+            hosts,
+            vec![
+                "bet.one2026.invalid".to_string(),
+                "bet.two2026.invalid".to_string()
+            ]
+        );
     }
 
     #[test]
@@ -221,6 +236,16 @@ mod tests {
             true
         ));
         assert!(!security::is_safe_playback_url("https://1.1.1.1/a.mp4", true));
+        assert!(security::is_safe_playback_url(
+            "https://110.42.52.12/doapi/m3u8/x.m3u8",
+            false
+        ));
+        assert!(!security::is_safe_playback_url("https://127.0.0.1/a.m3u8", false));
+        assert!(!security::is_safe_playback_url(
+            "https://192.168.1.2/a.m3u8",
+            false
+        ));
+        assert!(!security::is_safe_playback_url("https://[::1]/a.m3u8", false));
         assert!(!security::is_safe_playback_url("file:///etc/passwd", false));
 
         // Parent-domain cookieShare matching (.qq.com shared from y.qq.com -> u.y.qq.com)

@@ -29,17 +29,27 @@ enum NavTab { home, discover, player, tvbox, comic, novel, music, telegram, plug
 class PendingDomainAuthRequest {
   final String pluginId;
   final String pluginName;
+
+  /// First host (single-domain prompts / wildcard suggestion).
   final String host;
+
+  /// All newly discovered line domains awaiting authorization (batch prompt).
+  final List<String> hosts;
   final String? wildcard;
-  final void Function(String? chosenRule) finish;
+
+  /// Chosen rules to persist, or null when the user denies.
+  final void Function(List<String>? chosenRules) finish;
 
   const PendingDomainAuthRequest({
     required this.pluginId,
     required this.pluginName,
     required this.host,
+    this.hosts = const [],
     required this.wildcard,
     required this.finish,
   });
+
+  List<String> get allHosts => hosts.isEmpty ? [host] : hosts;
 }
 
 /// Central application controller bridging Flutter UI, `media_kit` (`libmpv`), `window_manager`, and Rust `idj_core`.
@@ -997,6 +1007,7 @@ class AppController extends ChangeNotifier {
       final dataDir = '${supportDir.path}${Platform.pathSeparator}iduanju_core';
       core = await IdjCoreBridge.initialize(dataDir);
       core!.onUnauthorizedDomain = requestPluginDomainAuth;
+      core!.onUnauthorizedDomains = requestPluginDomainsAuth;
       await refreshSnapshot();
       await refreshLogs();
       playbackSpeed = settings.defaultPlaybackSpeed.clamp(0.5, 3.0);

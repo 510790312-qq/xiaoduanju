@@ -561,8 +561,9 @@ final class LocalHLSProxy: @unchecked Sendable {
             }
         }
         let needsImageNormalize = rt.unwrapPNG || Self.imageSegmentExtensions.contains(url.pathExtension.lowercased())
-        if let slice = Self.slice(rangeHeader), segs[1] == "s.ts" || segs[1] == "r", !rt.strip, !needsImageNormalize, rt.guardedNet == nil {
-            // A slice of a bigger file (EXT-X-BYTERANGE) passes through as such: the file itself may be gigabytes.
+        if let slice = Self.slice(rangeHeader), segs[1] == "s.ts" || segs[1] == "r", !rt.strip, !rt.unwrapPNG, rt.guardedNet == nil {
+            // A slice of a bigger file (EXT-X-BYTERANGE, including PNG-prefixed segments whose byte range
+            // already skips the fake header) passes through as 206 Partial Content.
             var req = Self.request(url, headers)
             req.setValue(rangeHeader, forHTTPHeaderField: "Range")
             let sliced = req

@@ -380,32 +380,98 @@ class _MultiFilterTab extends StatelessWidget {
                                         ),
                                       ),
                                       Expanded(
-                                        child: HorizontalWheelScrollView(
-                                          height: 32,
-                                          child: Row(
-                                            children: List.generate(allOpts.length, (idx) {
-                                              final opt = allOpts[idx];
-                                              final on = currentVal == opt.id;
-                                              return Padding(
-                                                padding: EdgeInsets.only(right: idx < allOpts.length - 1 ? 6 : 0),
-                                                child: YMControlSurface(
-                                                  radius: 999,
-                                                  focused: on,
-                                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                                                  onTap: () => ctrl.selectFilterOption(row.type, opt.id),
-                                                  child: Text(
-                                                    opt.name,
-                                                    style: TextStyle(
-                                                      color: on ? c.accent : c.secondary,
-                                                      fontSize: 12.2,
-                                                      fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                                        child: (row.type == 'year' || row.name.contains('年份') || row.name.contains('年代'))
+                                            ? Row(
+                                                children: [
+                                                  PopupMenuButton<String>(
+                                                    tooltip: '选择${row.name}',
+                                                    constraints: const BoxConstraints(maxHeight: 340, minWidth: 136),
+                                                    initialValue: currentVal,
+                                                    onSelected: (v) => ctrl.selectFilterOption(row.type, v),
+                                                    itemBuilder: (_) => allOpts.map((opt) {
+                                                      final on = currentVal == opt.id;
+                                                      return PopupMenuItem<String>(
+                                                        value: opt.id,
+                                                        height: 36,
+                                                        child: Row(
+                                                          children: [
+                                                            Expanded(
+                                                              child: Text(
+                                                                opt.id.isEmpty ? '全部${row.name}' : opt.name,
+                                                                style: TextStyle(
+                                                                  color: on ? c.accent : c.text,
+                                                                  fontSize: 13,
+                                                                  fontWeight: on ? FontWeight.w700 : FontWeight.w400,
+                                                                ),
+                                                              ),
+                                                            ),
+                                                            if (on) Icon(Icons.check_rounded, size: 15, color: c.accent),
+                                                          ],
+                                                        ),
+                                                      );
+                                                    }).toList(),
+                                                    child: YMControlSurface(
+                                                      radius: 999,
+                                                      focused: currentVal.isNotEmpty,
+                                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                                                      child: Row(
+                                                        mainAxisSize: MainAxisSize.min,
+                                                        children: [
+                                                          Text(
+                                                            currentVal.isEmpty
+                                                                ? '全部${row.name}'
+                                                                : allOpts.firstWhere((o) => o.id == currentVal, orElse: () => allOpts.first).name,
+                                                            style: TextStyle(
+                                                              color: currentVal.isNotEmpty ? c.accent : c.secondary,
+                                                              fontSize: 12.2,
+                                                              fontWeight: currentVal.isNotEmpty ? FontWeight.w700 : FontWeight.w500,
+                                                            ),
+                                                          ),
+                                                          const SizedBox(width: 4),
+                                                          Icon(Icons.unfold_more_rounded, size: 15, color: currentVal.isNotEmpty ? c.accent : c.tertiary),
+                                                        ],
+                                                      ),
                                                     ),
                                                   ),
+                                                  if (currentVal.isNotEmpty) ...[
+                                                    const SizedBox(width: 6),
+                                                    InkWell(
+                                                      borderRadius: BorderRadius.circular(999),
+                                                      onTap: () => ctrl.selectFilterOption(row.type, ''),
+                                                      child: Padding(
+                                                        padding: const EdgeInsets.all(4),
+                                                        child: Icon(Icons.close_rounded, size: 14, color: c.tertiary),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ],
+                                              )
+                                            : HorizontalWheelScrollView(
+                                                height: 32,
+                                                child: Row(
+                                                  children: List.generate(allOpts.length, (idx) {
+                                                    final opt = allOpts[idx];
+                                                    final on = currentVal == opt.id;
+                                                    return Padding(
+                                                      padding: EdgeInsets.only(right: idx < allOpts.length - 1 ? 6 : 0),
+                                                      child: YMControlSurface(
+                                                        radius: 999,
+                                                        focused: on,
+                                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                                                        onTap: () => ctrl.selectFilterOption(row.type, opt.id),
+                                                        child: Text(
+                                                          opt.name,
+                                                          style: TextStyle(
+                                                            color: on ? c.accent : c.secondary,
+                                                            fontSize: 12.2,
+                                                            fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    );
+                                                  }),
                                                 ),
-                                              );
-                                            }),
-                                          ),
-                                        ),
+                                              ),
                                       ),
                                     ],
                                   ),
