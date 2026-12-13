@@ -22,11 +22,10 @@ extension _DesktopShellChromeExt on _DesktopShellState {
     // underneath never shows through. Height/widths are window-derived
     // (see IdjLayoutMetrics), never fixed: the bar shrinks on small windows
     // and keeps its breathing space on large ones.
+    // No bottom hairline: the bar blends straight into the frozen folder
+    // strip / content below it.
     return DecoratedBox(
-      decoration: BoxDecoration(
-        color: c.bg,
-        border: Border(bottom: BorderSide(color: c.hairline)),
-      ),
+      decoration: BoxDecoration(color: c.bg),
       child: Stack(
         fit: StackFit.expand,
         children: [

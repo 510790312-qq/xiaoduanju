@@ -374,7 +374,7 @@ jobs:
           with zipfile.ZipFile(win_zip) as wz:
               assert wz.testzip() is None, 'Corrupt Windows ZIP'
               names = wz.namelist()
-              assert any(n.endswith('iduanju_desktop.exe') for n in names), 'Missing iduanju_desktop.exe in Windows ZIP'
+              assert any(n.endswith('Xduanju.exe') for n in names), 'Missing Xduanju.exe in Windows ZIP'
               assert any(n.endswith('idj_core.dll') for n in names), 'Missing idj_core.dll in Windows ZIP'
               for required in ('flutter_windows.dll', 'libmpv-2.dll', 'msvcp140.dll',
                                'vcruntime140.dll', 'vcruntime140_1.dll', 'data/icudtl.dat',
@@ -428,7 +428,7 @@ jobs:
             '- **macOS (Apple Silicon)**：下载文件名含 `arm64` 的 `.dmg`，将「X短剧」拖入「应用程序」；首次启动如提示已损坏，在终端运行一次 `xattr -cr /Applications/X短剧.app`。' \
             '- **macOS (Intel)**：下载文件名含 `x86_64` 的 `.dmg`，安装方式同上。请根据芯片选择对应安装包，两者不可混用。' \
             '- **Windows (x64 安装版，推荐)**：下载 `*-windows-x64-setup.exe` 双击安装，支持应用内自动更新与历史版本一键回退。' \
-            '- **Windows (x64 便携版)**：下载 `.zip` 解压后直接双击 `iduanju_desktop.exe` 运行（绿色便携包，内置 Rust 核心 `idj_core.dll` 与 `libmpv`）。')
+            '- **Windows (x64 便携版)**：下载 `.zip` 解压后直接双击 `Xduanju.exe` 运行（绿色便携包，内置 Rust 核心 `idj_core.dll` 与 `libmpv`）。')
 
           if [ -n "$NOTES_SRC" ]; then
             cp -- "$NOTES_SRC" release-notes.md

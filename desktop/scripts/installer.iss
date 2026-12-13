@@ -9,7 +9,7 @@
   #define OutputDir "..\dist"
 #endif
 #ifndef OutputBaseName
-  #define OutputBaseName "iDuanJu-windows-x64-setup"
+  #define OutputBaseName "Xduanju-windows-x64-setup"
 #endif
 
 [Setup]
@@ -33,9 +33,9 @@ WizardStyle=modern
 DisableProgramGroupPage=yes
 UsePreviousAppDir=yes
 CloseApplications=force
-CloseApplicationsFilter=iduanju_desktop.exe
+CloseApplicationsFilter=Xduanju.exe
 RestartApplications=yes
-UninstallDisplayIcon={app}\iduanju_desktop.exe
+UninstallDisplayIcon={app}\Xduanju.exe
 VersionInfoVersion={#AppVersion}.0
 ; Allow seamless downgrade / rollback over a newer version
 DisableWelcomePage=no
@@ -50,12 +50,12 @@ Name: "desktopicon"; Description: "创建桌面快捷方式 (Create a desktop sh
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\X短剧"; Filename: "{app}\iduanju_desktop.exe"
-Name: "{autodesktop}\X短剧"; Filename: "{app}\iduanju_desktop.exe"; Tasks: desktopicon
+Name: "{autoprograms}\X短剧"; Filename: "{app}\Xduanju.exe"
+Name: "{autodesktop}\X短剧"; Filename: "{app}\Xduanju.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\iduanju_desktop.exe"; Description: "立即启动 X短剧"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\iduanju_desktop.exe"; Flags: nowait skipifnotsilent
+Filename: "{app}\Xduanju.exe"; Description: "立即启动 X短剧"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Xduanju.exe"; Flags: nowait skipifnotsilent
 
 [UninstallDelete]
 Type: files; Name: "{app}\.iduanju-installed"

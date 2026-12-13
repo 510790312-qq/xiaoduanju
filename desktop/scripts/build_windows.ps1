@@ -61,18 +61,18 @@ try {
 }
 
 $ReleaseDir = Join-Path $Root "build\windows\x64\runner\Release"
-$ExePath = Join-Path $ReleaseDir "iduanju_desktop.exe"
+$ExePath = Join-Path $ReleaseDir "Xduanju.exe"
 if (-not (Test-Path $ExePath)) {
   throw "Expected executable not found at $ExePath"
 }
 
-Write-Host "==> [3/4] Staging idj_core.dll alongside iduanju_desktop.exe..."
+Write-Host "==> [3/4] Staging idj_core.dll alongside Xduanju.exe..."
 Copy-Item -Path $DllSrc -Destination (Join-Path $ReleaseDir "idj_core.dll") -Force
 
 # A successful build on a developer/CI machine can hide missing runtime files.
 # Reject incomplete portable bundles before publishing them to clean Windows PCs.
 $RequiredFiles = @(
-  "iduanju_desktop.exe",
+  "Xduanju.exe",
   "idj_core.dll",
   "flutter_windows.dll",
   "libmpv-2.dll",
@@ -90,7 +90,7 @@ foreach ($RequiredFile in $RequiredFiles) {
 }
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-$ZipName = "iDuanJu-$VersionLabel-windows-x64.zip"
+$ZipName = "Xduanju-$VersionLabel-windows-x64.zip"
 $ZipPath = Join-Path $OutDir $ZipName
 if (Test-Path $ZipPath) {
   Remove-Item $ZipPath -Force
@@ -98,7 +98,7 @@ if (Test-Path $ZipPath) {
 
 Write-Host "==> [4/5] Packaging portable ZIP: $ZipPath ..."
 $StageRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("idj_win_stage_" + [System.Guid]::NewGuid().ToString("N"))
-$AppFolder = Join-Path $StageRoot "iDuanJu-$VersionLabel-windows-x64"
+$AppFolder = Join-Path $StageRoot "Xduanju-$VersionLabel-windows-x64"
 New-Item -ItemType Directory -Force -Path $AppFolder | Out-Null
 try {
   Copy-Item -Path (Join-Path $ReleaseDir "*") -Destination $AppFolder -Recurse -Force
@@ -133,7 +133,7 @@ if (-not $SkipInstaller) {
     throw "Inno Setup compiler (ISCC.exe) not found. Install Inno Setup 6 or pass -SkipInstaller."
   }
 
-  $InstallerBase = "iDuanJu-$VersionLabel-windows-x64-setup"
+  $InstallerBase = "Xduanju-$VersionLabel-windows-x64-setup"
   $InstallerName = "$InstallerBase.exe"
   $InstallerPath = Join-Path $OutDir $InstallerName
   if (Test-Path $InstallerPath) {

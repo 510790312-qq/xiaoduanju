@@ -741,8 +741,8 @@ mod tests {
                 "published_at": "2026-12-10T10:00:00Z",
                 "body": "new exe + zip",
                 "assets": [
-                    {"name": "iDuanJu-1.0.21-windows-x64.zip", "size": 52000000, "browser_download_url": "https://github.com/510790312-qq/xiaoduanju/releases/download/v1.0.21-release/z.zip"},
-                    {"name": "iDuanJu-1.0.21-windows-x64-setup.exe", "size": 48000000, "digest": "sha256:1234", "browser_download_url": "https://github.com/510790312-qq/xiaoduanju/releases/download/v1.0.21-release/s.exe"}
+                    {"name": "Xduanju-1.0.21-windows-x64.zip", "size": 52000000, "browser_download_url": "https://github.com/510790312-qq/xiaoduanju/releases/download/v1.0.21-release/z.zip"},
+                    {"name": "Xduanju-1.0.21-windows-x64-setup.exe", "size": 48000000, "digest": "sha256:1234", "browser_download_url": "https://github.com/510790312-qq/xiaoduanju/releases/download/v1.0.21-release/s.exe"}
                 ]
             },
             {
@@ -757,7 +757,7 @@ mod tests {
         let list = list_desktop_releases(json, "windows", "").unwrap();
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].tag, "v1.0.21-release");
-        assert_eq!(list[0].asset_name, "iDuanJu-1.0.21-windows-x64-setup.exe");
+        assert_eq!(list[0].asset_name, "Xduanju-1.0.21-windows-x64-setup.exe");
         assert!(list[0].is_installer);
         assert_eq!(list[1].tag, "v1.0.19-release");
         assert_eq!(list[1].asset_name, "iDuanJu-1.0.19-windows-x64.zip");

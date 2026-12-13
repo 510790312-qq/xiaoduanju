@@ -466,7 +466,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   /// Active-folder member strip, frozen directly under the titlebar.
-  /// Opaque mode-following background + hairline, horizontal scrolling
+  /// Opaque mode-following background, left-aligned with the content
+  /// area's left edge, horizontal scrolling
   /// retained; remembers the last active source, right-click member menu.
   Widget _buildFolderStrip(
     BuildContext context,
@@ -491,6 +492,7 @@ class _HomeScreenState extends State<HomeScreen> {
         child: HorizontalWheelScrollView(
           height: metrics.folderStripInnerHeight,
           child: Row(
+            mainAxisAlignment: MainAxisAlignment.start,
             children: [
               Container(
                 padding: const EdgeInsets.only(right: 10),
