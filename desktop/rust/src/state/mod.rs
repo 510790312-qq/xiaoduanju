@@ -1,3 +1,4 @@
+use crate::jar_runtime::{JarProxyReply, JarRuntime};
 use crate::library::{read_file_bytes, LibraryStore};
 use crate::maccms_tvbox::{
     cms_site_key, extract_tvbox_depot_urls, normalize_maccms_api, parse_live_channels,
@@ -11,7 +12,7 @@ use crate::models::{
 };
 use crate::music_runtime::nas_fetch_tracks;
 use crate::plugin_runtime::{clear_plugin_cookies, LogSink};
-use crate::proxy::ProxyServer;
+use crate::proxy::{JarProxyHandler, ProxyServer};
 use crate::security::is_blocked_private_host;
 use crate::settings_patch::apply_settings_patch;
 use crate::sync::base::delete_base;
@@ -46,6 +47,53 @@ pub struct CoreEngine {
     pub proxy: ProxyServer,
     pub logs: Arc<RwLock<VecDeque<CoreLogEntry>>>,
     pub tg: Arc<TgMtprotoManager>,
+    /// TVBox JAR sites via the bundled Java host (lazy: no process or
+    /// download until a JAR site is actually used).
+    pub jar: Arc<JarRuntime>,
+}
+
+/// Bridges the proxy server's `/proxy?do=csp` route to the JAR runtime,
+/// resolving the site (and the adult gate) from the store per request.
+struct JarProxyBridge {
+    store: Arc<RwLock<LibraryStore>>,
+    jar: Arc<JarRuntime>,
+}
+
+impl JarProxyHandler for JarProxyBridge {
+    fn proxy(
+        &self,
+        site_key: String,
+        params: std::collections::HashMap<String, String>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<JarProxyReply, String>> + Send>,
+    > {
+        let store = self.store.clone();
+        let jar = self.jar.clone();
+        Box::pin(async move {
+            let (site, show_adult) = {
+                let s = store.read();
+                (
+                    s.state
+                        .maccms_sites
+                        .iter()
+                        .find(|x| x.key == site_key)
+                        .cloned(),
+                    s.state.settings.show_adult,
+                )
+            };
+            let site = site.ok_or_else(|| "没有找到该 JAR 站点".to_string())?;
+            if site.kind != "jar" {
+                return Err("该站点不是 JAR 站点".to_string());
+            }
+            if site.adult && !show_adult {
+                return Err("成人站点已隐藏".to_string());
+            }
+            if site.jar.trim().is_empty() {
+                return Err("该站点缺少 JAR 地址，请刷新或重新导入配置".to_string());
+            }
+            jar.proxy(&site, params).await
+        })
+    }
 }
 
 impl CoreEngine {
@@ -79,16 +127,27 @@ impl CoreEngine {
             })
         };
         let proxy = rt.block_on(ProxyServer::start_with_logs(Some(proxy_log_sink.clone())))?;
-        let tg = TgMtprotoManager::new(store.data_dir.clone(), proxy.port, Some(proxy_log_sink));
+        let tg = TgMtprotoManager::new(store.data_dir.clone(), proxy.port, Some(proxy_log_sink.clone()));
         proxy.set_tg_handler(tg.clone());
         tg.maybe_auto_restore(&rt);
+        let jar = Arc::new(JarRuntime::new(
+            store.data_dir.clone(),
+            proxy.port,
+            Some(proxy_log_sink),
+        ));
+        let store = Arc::new(RwLock::new(store));
+        proxy.set_jar_handler(Arc::new(JarProxyBridge {
+            store: store.clone(),
+            jar: jar.clone(),
+        }));
         let engine = Self {
             rt,
-            store: Arc::new(RwLock::new(store)),
+            store,
             plugins_dir,
             proxy,
             logs,
             tg,
+            jar,
         };
         engine.push_log(
             "core",
@@ -1304,7 +1363,7 @@ impl CoreEngine {
                     s.state.maccms_sites.push(site.clone());
                 }
                 s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
-                Ok(json!(site))
+                Ok(vod_site_json(&site))
             }
             "maccms.toggle" => {
                 let key = str_p("key");
@@ -1316,7 +1375,7 @@ impl CoreEngine {
                 site.enabled = enabled;
                 let cloned = site.clone();
                 s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
-                Ok(json!(cloned))
+                Ok(vod_site_json(&cloned))
             }
             "maccms.remove" => {
                 let key = str_p("key");
@@ -1745,6 +1804,7 @@ impl CoreEngine {
                         if x.name != site.name
                             || x.kind != site.kind
                             || x.ext != site.ext
+                            || x.jar != site.jar
                             || x.adult != site.adult
                             || x.searchable != site.searchable
                             || x.hide != site.hide
@@ -1752,6 +1812,7 @@ impl CoreEngine {
                             x.name = site.name;
                             x.kind = site.kind;
                             x.ext = site.ext;
+                            x.jar = site.jar;
                             x.adult = site.adult;
                             x.searchable = site.searchable;
                             x.hide = site.hide;
@@ -1819,15 +1880,15 @@ impl CoreEngine {
 }
 
 
-/// Snapshot-safe view of a 点播 site: `ext` (may hold a subscription URL)
-/// never reaches the UI, and unsupported code sites do not expose their
-/// spider address either. Supported CMS/T4 APIs keep the existing
-///采集站列表 display behaviour.
+/// Snapshot-safe view of a 点播 site: `ext` and `jar` (may hold
+/// subscription URLs) never reach the UI, and code sites do not expose
+/// their spider address (`csp_*` api) either. Supported CMS/T4 APIs keep
+/// the existing 采集站列表 display behaviour.
 fn vod_site_json(site: &MacCmsSite) -> Value {
     json!({
         "key": site.key,
         "name": site.name,
-        "api": if site.supported() { site.api.as_str() } else { "" },
+        "api": if site.supported() && site.kind != "jar" { site.api.as_str() } else { "" },
         "adult": site.adult,
         "enabled": site.enabled,
         "origin": site.origin,

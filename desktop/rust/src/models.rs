@@ -965,15 +965,21 @@ pub struct MacCmsSite {
     #[serde(default)]
     pub origin: Option<String>,
     /// TVBox site kind wire name (Android `SiteKind`): "cms-xml" | "cms-json" |
-    /// "t4" | "jar" | "js" | "py" | "unsupported". Desktop can browse the
-    /// first three; code sites (jar/js/py) are recorded so the 点播 list can
-    /// show them with an explicit unsupported reason instead of dropping them.
+    /// "t4" | "jar" | "js" | "py" | "unsupported". Desktop can browse CMS,
+    /// T4 and JAR (via the bundled Java host) sites; JS/Python code sites are
+    /// recorded so the 点播 list can show them with an explicit unsupported
+    /// reason instead of dropping them.
     #[serde(default = "default_site_kind")]
     pub kind: String,
-    /// TVBox `ext` parameter handed to T4 remote sites. Internal only:
+    /// TVBox `ext` parameter handed to T4 remote / JAR sites. Internal only:
     /// stripped from the UI snapshot (may contain a subscription URL).
     #[serde(default)]
     pub ext: String,
+    /// TVBox spider JAR spec for `kind == "jar"` sites, in canonical form
+    /// (`[img+]url[;md5;hash-or-md5-url]`, site `jar` or config `spider`).
+    /// Internal only: never sent to the UI (it is a subscription-derived URL).
+    #[serde(default)]
+    pub jar: String,
     #[serde(default = "default_true")]
     pub searchable: bool,
     /// TVBox `hide: 1` sites stay out of the 点播 picker (Android parity).
@@ -996,6 +1002,7 @@ impl Default for MacCmsSite {
             origin: None,
             kind: default_site_kind(),
             ext: String::new(),
+            jar: String::new(),
             searchable: true,
             hide: false,
         }
@@ -1003,9 +1010,13 @@ impl Default for MacCmsSite {
 }
 
 impl MacCmsSite {
-    /// Kinds the desktop core can actually browse / search / play.
+    /// Kinds the desktop core can actually browse / search / play. A JAR
+    /// site additionally needs its spider address: records imported before
+    /// the `jar` field existed stay unsupported until the config is
+    /// refreshed / re-imported (see `vod_site`'s explicit error).
     pub fn supported(&self) -> bool {
         matches!(self.kind.as_str(), "cms-xml" | "cms-json" | "t4")
+            || (self.kind == "jar" && !self.jar.trim().is_empty())
     }
 }
 

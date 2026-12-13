@@ -189,7 +189,14 @@ impl LibraryStore {
         let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
         let mut group_order: Vec<String> = Vec::new();
         for (idx, site) in self.state.maccms_sites.iter().enumerate() {
-            let norm_api = normalize_maccms_api(&site.api);
+            // Only CMS sites dedup by API: T4/JAR/JS/PY sites may share an
+            // api (`csp_X`) while differing in ext/jar, so each keeps its
+            // own group keyed by site key.
+            let norm_api = if site.kind.starts_with("cms-") {
+                normalize_maccms_api(&site.api)
+            } else {
+                format!("\0site:{}", site.key)
+            };
             let entry = groups.entry(norm_api.clone()).or_insert_with(|| {
                 group_order.push(norm_api);
                 Vec::new()

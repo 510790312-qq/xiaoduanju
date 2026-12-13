@@ -37,3 +37,7 @@ xcuserdata/
 
 # IDE (IntelliJ/Android Studio) Kotlin output kept alongside sources
 /android/core/bin/
+
+# TVBox JAR host third-party deps (downloaded pinned at packaging time)
+desktop/jarhost/lib/
+desktop/jarhost/classes/

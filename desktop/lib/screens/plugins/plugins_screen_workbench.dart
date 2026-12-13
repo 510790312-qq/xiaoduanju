@@ -195,7 +195,7 @@ extension _PluginsScreenWorkbenchExt on _PluginsScreenState {
                         _buildModePill(
                           c,
                           '采集站',
-                          count: ctrl.maccmsSites.where((s) => s.supported).length,
+                          count: ctrl.maccmsSites.where((s) => s.supported && s.kind != 'jar').length,
                           active: activeMode == 2,
                           onTap: () {
                             _rebuild(() {

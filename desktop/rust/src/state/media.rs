@@ -40,9 +40,16 @@ impl CoreEngine {
             if site.adult && !show_adult {
                 return Err(("E_UNSUPPORTED".into(), "成人站点已隐藏".into()));
             }
+            if site.kind == "jar" && site.jar.trim().is_empty() {
+                // Record imported before the jar field existed (or a config
+                // without spider/jar): explicit, actionable error.
+                return Err((
+                    "E_UNSUPPORTED".into(),
+                    "该站点缺少 JAR 地址，请刷新或重新导入配置".into(),
+                ));
+            }
             if !site.supported() {
                 let reason = match site.kind.as_str() {
-                    "jar" => "JAR 站点需要安卓端 Spider 运行时，桌面端暂不支持",
                     "py" => "Python 站点需要安卓端 Python 运行时，桌面端暂不支持",
                     "js" => "JS 站点需要安卓端 drpy 运行时，桌面端暂不支持",
                     _ => "该站点类型桌面端暂不支持",
@@ -56,7 +63,9 @@ impl CoreEngine {
     pub(super) async fn run_plugin_home(&self, pid: &str) -> Result<Value, (String, String)> {
         if let Some(site) = self.vod_site(pid) {
             let site = site?;
-            let result = if site.kind == "t4" {
+            let result = if site.kind == "jar" {
+                self.jar.home(&site).await
+            } else if site.kind == "t4" {
                 t4_home(&site).await
             } else {
                 maccms_home(&site).await
@@ -126,7 +135,9 @@ impl CoreEngine {
     ) -> Result<Value, (String, String)> {
         if let Some(site) = self.vod_site(pid) {
             let site = site?;
-            let result = if site.kind == "t4" {
+            let result = if site.kind == "jar" {
+                self.jar.category(&site, cat_id, page).await
+            } else if site.kind == "t4" {
                 t4_category(&site, cat_id, page).await
             } else {
                 maccms_category(&site, cat_id, page).await
@@ -508,7 +519,9 @@ impl CoreEngine {
                     .filter(|c| {
                         // Explicit single-site search (点播页当前站) works even
                         // when the site is toggled off for home/search-all.
-                        (c.enabled || !plugin_id.is_empty())
+                        // JAR sites never join search-all (spawning a Java
+                        // host per site), even if somehow toggled enabled.
+                        ((c.enabled && c.kind != "jar") || !plugin_id.is_empty())
                             && c.supported()
                             && c.searchable
                             && (!c.adult || allow_adult)
@@ -521,7 +534,11 @@ impl CoreEngine {
             }
         };
         for site in cms_sites {
-            let searched = if site.kind == "t4" {
+            // JAR sites are enabled=false, so the filter above only lets
+            // them in for an explicit single-site （点播当前站） search.
+            let searched = if site.kind == "jar" {
+                self.jar.search(&site, keyword, page).await
+            } else if site.kind == "t4" {
                 t4_search(&site, keyword, page).await
             } else {
                 maccms_search(&site, keyword, page).await
@@ -549,7 +566,9 @@ impl CoreEngine {
     pub(super) async fn run_detail(&self, pid: &str, id: &str) -> Result<Value, (String, String)> {
         if let Some(site) = self.vod_site(pid) {
             let site = site?;
-            let result = if site.kind == "t4" {
+            let result = if site.kind == "jar" {
+                self.jar.detail(&site, id).await
+            } else if site.kind == "t4" {
                 t4_detail(&site, id).await
             } else {
                 maccms_detail(&site, id).await
@@ -917,12 +936,24 @@ impl CoreEngine {
     ) -> Result<Value, (String, String)> {
         if let Some(site) = self.vod_site(pid) {
             let site = site?;
-            if site.kind == "t4" {
-                let (url, headers) = t4_play(&site, line, ep_id)
-                    .await
-                    .map_err(|e| ("E_NETWORK".into(), e))?;
-                if !is_safe_playback_url(&url, true) {
-                    return Err(("E_UNSUPPORTED".into(), "T4 站点返回的播放地址不安全，已拦截".into()));
+            if site.kind == "t4" || site.kind == "jar" {
+                let (url, headers) = if site.kind == "jar" {
+                    self.jar.play(&site, line, ep_id).await
+                } else {
+                    t4_play(&site, line, ep_id).await
+                }
+                .map_err(|e| ("E_NETWORK".into(), e))?;
+                // A JAR spider may hand back this core's own /proxy route
+                // (proxyLocal); that exact loopback address is allowed,
+                // everything else keeps the SSRF guard.
+                let local_proxy = site.kind == "jar"
+                    && crate::jar_runtime::is_local_proxy_url(&url, self.proxy.port);
+                if !local_proxy && !is_safe_playback_url(&url, true) {
+                    let label = if site.kind == "jar" { "JAR" } else { "T4" };
+                    return Err((
+                        "E_UNSUPPORTED".into(),
+                        format!("{label} 站点返回的播放地址不安全，已拦截"),
+                    ));
                 }
                 let fmt = if url.to_ascii_lowercase().contains(".m3u8") {
                     "hls"

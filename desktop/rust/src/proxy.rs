@@ -33,6 +33,17 @@ pub struct TgVideoStreamMeta {
     pub stream: Option<Pin<Box<dyn futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send>>>,
 }
 
+/// TVBox JAR `proxyLocal` forwarding for `/proxy?do=csp&siteKey=…`.
+/// Implemented by the core engine (site lookup + Java host pool); the
+/// proxy server only owns the route so there is no dependency cycle.
+pub trait JarProxyHandler: Send + Sync {
+    fn proxy(
+        &self,
+        site_key: String,
+        params: HashMap<String, String>,
+    ) -> Pin<Box<dyn Future<Output = Result<crate::jar_runtime::JarProxyReply, String>> + Send>>;
+}
+
 pub trait TgMediaHandler: Send + Sync {
     fn fetch_image(
         &self,
@@ -509,6 +520,7 @@ pub struct ProxyServer {
     client: Arc<RwLock<reqwest::Client>>,
     direct_client: reqwest::Client,
     tg_handler: Arc<RwLock<Option<Arc<dyn TgMediaHandler>>>>,
+    jar_handler: Arc<RwLock<Option<Arc<dyn JarProxyHandler>>>>,
 }
 
 fn build_proxy_upstream_client() -> Result<reqwest::Client, String> {
@@ -567,6 +579,7 @@ impl ProxyServer {
             client: Arc::new(RwLock::new(client)),
             direct_client,
             tg_handler: Arc::new(RwLock::new(None)),
+            jar_handler: Arc::new(RwLock::new(None)),
         };
 
         let app = Router::new()
@@ -576,6 +589,7 @@ impl ProxyServer {
             .route("/image/{token}", get(handle_image))
             .route("/tg/image/{ticket}", get(handle_tg_image))
             .route("/tg/video/{ticket}", get(handle_tg_video).head(handle_tg_video))
+            .route("/proxy", get(handle_jar_proxy).head(handle_jar_proxy))
             .route("/health", get(|| async { "ok" }))
             .with_state(server.clone());
 
@@ -625,6 +639,10 @@ impl ProxyServer {
     }
     pub fn set_tg_handler(&self, handler: Arc<dyn TgMediaHandler>) {
         *self.tg_handler.write() = Some(handler);
+    }
+
+    pub fn set_jar_handler(&self, handler: Arc<dyn JarProxyHandler>) {
+        *self.jar_handler.write() = Some(handler);
     }
 
     pub fn wrap_tg_web_image(&self, raw_url: &str) -> String {
@@ -2176,6 +2194,62 @@ async fn handle_image(State(srv): State<ProxyServer>, Path(token): Path<String>)
             .body(Body::from(bytes))
             .unwrap(),
         Err((status, msg)) => Response::builder().status(status).body(Body::from(msg)).unwrap(),
+    }
+}
+
+/// TVBox `proxyLocal` route: `/proxy?do=csp&siteKey=…&…` forwards the
+/// whole query map (Android parity: spiders read their own keys from it)
+/// to the owning JAR site's Java host and serves the reply bytes.
+/// `do=ck` is the spiders' liveness probe.
+async fn handle_jar_proxy(
+    State(srv): State<ProxyServer>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let plain = |status: StatusCode, msg: &str| {
+        Response::builder()
+            .status(status)
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .body(Body::from(msg.to_string()))
+            .unwrap()
+    };
+    match params.get("do").map(|s| s.as_str()) {
+        Some("ck") => return plain(StatusCode::OK, "ok"),
+        Some("csp") => {}
+        _ => return plain(StatusCode::NOT_FOUND, "no handler"),
+    }
+    let site_key = params.get("siteKey").cloned().unwrap_or_default();
+    if site_key.is_empty() {
+        return plain(StatusCode::BAD_REQUEST, "missing siteKey");
+    }
+    let Some(handler) = srv.jar_handler.read().clone() else {
+        return plain(StatusCode::SERVICE_UNAVAILABLE, "JAR 运行时未初始化");
+    };
+    match handler.proxy(site_key, params).await {
+        Ok(reply) => {
+            let status = StatusCode::from_u16(reply.code).unwrap_or(StatusCode::OK);
+            let mut builder = Response::builder()
+                .status(status)
+                .header(header::CONTENT_TYPE, reply.content_type);
+            for (name, value) in &reply.headers {
+                // Hop-by-hop / framing headers are re-derived by axum;
+                // forwarding a stale Content-Length would truncate.
+                if name.eq_ignore_ascii_case("content-length")
+                    || name.eq_ignore_ascii_case("content-type")
+                    || name.eq_ignore_ascii_case("transfer-encoding")
+                    || name.eq_ignore_ascii_case("connection")
+                {
+                    continue;
+                }
+                if let (Ok(n), Ok(v)) = (
+                    HeaderName::from_bytes(name.as_bytes()),
+                    HeaderValue::from_str(value),
+                ) {
+                    builder = builder.header(n, v);
+                }
+            }
+            builder.body(Body::from(reply.body)).unwrap()
+        }
+        Err(msg) => plain(StatusCode::BAD_GATEWAY, &msg),
     }
 }
 

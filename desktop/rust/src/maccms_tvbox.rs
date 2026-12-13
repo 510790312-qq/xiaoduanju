@@ -80,7 +80,7 @@ fn val_to_string(v: Option<&Value>) -> String {
     }
 }
 
-fn parse_pagecount(resp: &Value) -> i32 {
+pub(crate) fn parse_pagecount(resp: &Value) -> i32 {
     match resp.get("pagecount") {
         Some(Value::Number(n)) => n.as_i64().unwrap_or(1) as i32,
         Some(Value::String(s)) => s.trim().parse::<i32>().unwrap_or(1),
@@ -717,11 +717,14 @@ fn tvbox_site_key(kind: &str, api: &str, ext: &str, name: &str) -> String {
 /// Extracts TVBox 点播 sites and IPTV/Xiuguo live URLs from a TVBox JSON config.
 ///
 /// Desktop can browse CMS XML (`type: 0`), CMS JSON (`type: 1`) and T4 remote
-/// (`type: 4`) sites over plain HTTP. JAR/JS/Python code sites (`type: 3`)
-/// need the Android spider runtimes, so they are recorded as disabled with
-/// their kind intact: the 点播 list shows them with an explicit unsupported
-/// reason instead of silently dropping them (the old behaviour, which made
-/// imported 点播 sources look unusable).
+/// (`type: 4`) sites over plain HTTP, and JAR sites (`type: 3`, `csp_*`) via
+/// the bundled Java host — their spider address (site `jar`, else top-level
+/// `spider`) is stored on the site. JAR sites stay `enabled: false` so they
+/// never enter the home page / search-all; they are usable from the 点播
+/// single-site page. JS/Python code sites need the Android runtimes, so they
+/// are recorded as disabled with their kind intact: the 点播 list shows them
+/// with an explicit unsupported reason instead of silently dropping them
+/// (the old behaviour, which made imported 点播 sources look unusable).
 pub fn parse_tvbox_json(text: &str) -> Result<(Vec<MacCmsSite>, Vec<(String, String)>), String> {
     parse_tvbox_json_with_base(text, None)
 }
@@ -736,6 +739,14 @@ pub fn parse_tvbox_json_with_base(
     let val: Value = serde_json::from_str(cleaned).map_err(|e| format!("TVBox JSON 格式无效：{}", e))?;
     let mut sites: Vec<MacCmsSite> = Vec::new();
     let mut seen_keys = HashSet::new();
+    // Top-level spider JAR, inherited by JAR sites without their own `jar`
+    // (Android `TVBoxConfig.jarOf` parity).
+    let spider = val
+        .get("spider")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
 
     if let Some(arr) = val.get("sites").and_then(|v| v.as_array()) {
         for s in arr {
@@ -755,8 +766,17 @@ pub fn parse_tvbox_json_with_base(
             }
             let kind = tvbox_site_kind(stype, raw_api);
             let ext = tvbox_ext_text(s.get("ext"));
-            let supported = matches!(kind, "cms-xml" | "cms-json" | "t4");
-            let api = if supported {
+            // CMS/T4 are browsed over HTTP and join home/search; JAR sites
+            // are supported too but stay disabled (点播 single-site only).
+            let http_supported = matches!(kind, "cms-xml" | "cms-json" | "t4");
+            let jar = if kind == "jar" {
+                let own = s.get("jar").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let raw_jar = if own.is_empty() { spider.as_str() } else { own };
+                crate::jar_runtime::resolve_jar_spec(raw_jar, base_url)
+            } else {
+                String::new()
+            };
+            let api = if http_supported {
                 let resolved = resolve_http_url(base_url, raw_api)
                     .unwrap_or_else(|| raw_api.to_string());
                 // CMS keys/URLs keep the historical normalization; T4 endpoints
@@ -791,12 +811,15 @@ pub fn parse_tvbox_json_with_base(
                     || tvbox_name_is_adult(&display_name),
                 name: display_name,
                 api,
-                // Code sites stay disabled so they never enter home/search;
-                // they exist only to be listed with their unsupported reason.
-                enabled: supported,
+                // JAR/JS/Python sites stay disabled so they never enter
+                // home/search-all; JAR sites are usable from the 点播
+                // single-site page, JS/Python are listed with their
+                // unsupported reason.
+                enabled: http_supported,
                 origin: Some("TVBox".to_string()),
                 kind: kind.to_string(),
                 ext,
+                jar,
                 searchable: tvbox_flag(s, "searchable"),
                 hide: s.get("hide").and_then(|v| v.as_i64()) == Some(1),
             });
@@ -1095,7 +1118,7 @@ pub async fn maccms_detail(site: &MacCmsSite, vod_id: &str) -> Result<MediaDetai
     Ok(detail_from_vod(site, vod_id, first, false))
 }
 
-fn extract_maccms_items(resp: &Value, plugin_id: &str) -> Vec<MediaItem> {
+pub(crate) fn extract_maccms_items(resp: &Value, plugin_id: &str) -> Vec<MediaItem> {
     let mut out = Vec::new();
     if let Some(list) = resp.get("list").and_then(|v| v.as_array()) {
         for x in list {
@@ -1196,7 +1219,7 @@ async fn t4_call(site: &MacCmsSite, params: &[(&str, &str)]) -> Result<Value, St
         .map_err(|_| "T4 站点没有返回有效的 JSON".to_string())
 }
 
-fn t4_categories(resp: &Value) -> Vec<CategoryDef> {
+pub(crate) fn t4_categories(resp: &Value) -> Vec<CategoryDef> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     if let Some(cls) = resp.get("class").and_then(|v| v.as_array()) {
@@ -1280,7 +1303,7 @@ pub async fn t4_search(site: &MacCmsSite, keyword: &str, page: i32) -> Result<Pa
 /// Shared detail builder for CMS and T4 payloads (same `vod_*` shape).
 /// `keep_opaque_episodes`: T4 episode ids are resolved later via `?play=`,
 /// so non-URL ids must survive; CMS episodes are direct stream URLs.
-fn detail_from_vod(site: &MacCmsSite, vod_id: &str, first: &Value, keep_opaque_episodes: bool) -> MediaDetail {
+pub(crate) fn detail_from_vod(site: &MacCmsSite, vod_id: &str, first: &Value, keep_opaque_episodes: bool) -> MediaDetail {
     let froms: Vec<&str> = first
         .get("vod_play_from")
         .and_then(|v| v.as_str())
@@ -1477,13 +1500,53 @@ mod tests {
         assert!(t4.supported() && t4.enabled && !t4.searchable);
         assert_eq!(t4.ext, "https://t4.example.com/ext.json");
         assert!(t4.key.starts_with("t4_"));
-        for (n, kind) in [("JAR", "jar"), ("PY", "py"), ("JS", "js")] {
+        // JAR sites are supported via the Java host but stay disabled so
+        // they never enter home/search-all (点播 single-site only).
+        let jar_site = by_name("JAR");
+        assert_eq!(jar_site.kind, "jar");
+        assert_eq!(jar_site.jar, "https://x.example.com/spider.jar");
+        assert!(jar_site.supported() && !jar_site.enabled);
+        for (n, kind) in [("PY", "py"), ("JS", "js")] {
             let site = by_name(n);
             assert_eq!(site.kind, kind);
             assert!(!site.supported() && !site.enabled, "{n} must stay disabled");
         }
         assert!(by_name("成人").adult);
         assert!(by_name("隐藏").hide);
+    }
+
+    #[test]
+    fn parse_tvbox_jar_sites_inherit_spider_and_resolve_relative() {
+        let cfg = r#"{"spider":"./spider.jar;md5;0123456789ABCDEF0123456789abcdef","sites":[
+            {"key":"a","name":"继承站","type":3,"api":"csp_A"},
+            {"key":"b","name":"自带站","type":3,"api":"csp_B","jar":"img+../pic.jpg;md5;./b.md5"},
+            {"key":"c","name":"无jar站","type":3,"api":"csp_C","jar":""}
+        ],"lives":[]}"#;
+        // Site c has an empty jar, so it inherits the spider too; use a
+        // spider-less config to check the missing-jar state separately.
+        let (sites, _) = parse_tvbox_json_with_base(
+            cfg,
+            Some("https://cfg.example.com/box/config.json"),
+        )
+        .unwrap();
+        let by_name = |n: &str| sites.iter().find(|s| s.name == n).unwrap();
+        assert_eq!(
+            by_name("继承站").jar,
+            "https://cfg.example.com/box/spider.jar;md5;0123456789abcdef0123456789abcdef"
+        );
+        assert!(by_name("继承站").supported() && !by_name("继承站").enabled);
+        assert_eq!(
+            by_name("自带站").jar,
+            "img+https://cfg.example.com/pic.jpg;md5;https://cfg.example.com/box/b.md5"
+        );
+        assert_eq!(by_name("无jar站").jar, by_name("继承站").jar);
+
+        let (sites, _) = parse_tvbox_json(
+            r#"{"sites":[{"key":"c","name":"无jar站","type":3,"api":"csp_C"}],"lives":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(sites[0].kind, "jar");
+        assert!(sites[0].jar.is_empty() && !sites[0].supported() && !sites[0].enabled);
     }
 
     #[test]

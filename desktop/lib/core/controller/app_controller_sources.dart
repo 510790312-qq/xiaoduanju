@@ -38,7 +38,8 @@ extension AppControllerSourcesExt on AppController {
     }
     if (settings.enableMaccms || settings.enableTvbox) {
       for (final s in maccmsSites) {
-        if (s.enabled && s.supported && (!s.adult || settings.showAdult)) {
+        // JAR sites live on the TVBox 点播 page only, never on home.
+        if (s.enabled && s.supported && s.kind != 'jar' && (!s.adult || settings.showAdult)) {
           out.add((s.key, s.name, 'video'));
         }
       }

@@ -1181,8 +1181,11 @@ class MacCmsSite {
     this.hide = false,
   });
 
-  /// Kinds the desktop core can browse / search / play.
-  bool get supported => kind == 'cms-xml' || kind == 'cms-json' || kind == 't4';
+  /// Kinds the desktop core can browse / search / play. JAR sites run via
+  /// the bundled Java host; a JAR record missing its spider address is
+  /// reported by the core with a refresh/re-import hint when opened.
+  bool get supported =>
+      kind == 'cms-xml' || kind == 'cms-json' || kind == 't4' || kind == 'jar';
 
   String get kindBadge => switch (kind) {
     'cms-xml' || 'cms-json' => 'CMS',
@@ -1194,10 +1197,9 @@ class MacCmsSite {
   };
 
   String? get unsupportedReason => switch (kind) {
-    'jar' => 'JAR 站点需要安卓端 Spider 运行时，桌面端暂不支持',
     'py' => 'Python 站点需要安卓端 Python 运行时，桌面端暂不支持',
     'js' => 'JS 站点需要安卓端 drpy 运行时，桌面端暂不支持',
-    'cms-xml' || 'cms-json' || 't4' => null,
+    'cms-xml' || 'cms-json' || 't4' || 'jar' => null,
     _ => '该站点类型桌面端暂不支持',
   };
 

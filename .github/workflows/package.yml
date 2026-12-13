@@ -203,6 +203,11 @@ jobs:
         with:
           channel: stable
           cache: true
+      # JDK for the TVBox JAR host runtime (javac + jlink trimmed JRE).
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
       - name: Build Windows release installer EXE and portable ZIP
         shell: pwsh
         run: |
