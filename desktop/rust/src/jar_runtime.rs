@@ -118,7 +118,6 @@ fn resolve_maybe_relative(value: &str, base_url: Option<&str>) -> String {
         || lower.starts_with("https://")
         || lower.starts_with("file://")
         || lower.starts_with("clan://")
-        || v.starts_with('/')
         || v.starts_with('\\')
         || is_windows_drive_path(v)
     {
@@ -399,7 +398,7 @@ impl JarRuntime {
 
     // ------------------------------------------------------------ jar file
 
-    async fn ensure_jar_file(&self, site: &MacCmsSite) -> Result<PathBuf, String> {
+    async fn ensure_jar_file(&self, site: &MacCmsSite, force_refresh: bool) -> Result<PathBuf, String> {
         let spec = parse_jar_spec(&site.jar);
         if spec.url.is_empty() {
             return Err(MISSING_JAR.to_string());
@@ -411,17 +410,19 @@ impl JarRuntime {
         // Android SpiderRef.id: identity of the downloaded file.
         let id = md5_hex(format!("{};{};{}", spec.url, spec.md5, spec.image).as_bytes());
         let cached = newest_cached_jar(&dir, &id);
-        if spec.is_md5_hex() {
+        if spec.is_md5_hex() && !force_refresh {
             let pinned = dir.join(format!("{id}-{}.jar", spec.md5));
             if pinned.is_file() {
                 return Ok(pinned);
             }
-        } else if let Some((path, age)) = &cached {
-            if *age < JAR_FRESH {
-                return Ok(path.clone());
+        } else if !force_refresh {
+            if let Some((path, age)) = &cached {
+                if *age < JAR_FRESH {
+                    return Ok(path.clone());
+                }
             }
         }
-        match self.download_and_store(&spec, &dir, &id).await {
+        match self.download_and_store(&spec, &dir, &id, force_refresh).await {
             Ok(path) => Ok(path),
             // A stale cache beats a hard failure when the network is down,
             // unless the config pins an md5 the cache does not match.
@@ -437,12 +438,15 @@ impl JarRuntime {
         spec: &JarSpec,
         dir: &Path,
         id: &str,
+        force_refresh: bool,
     ) -> Result<PathBuf, String> {
         let expected = self.expected_md5(spec).await?;
-        if let Some(md5) = &expected {
-            let pinned = dir.join(format!("{id}-{md5}.jar"));
-            if pinned.is_file() {
-                return Ok(pinned);
+        if !force_refresh {
+            if let Some(md5) = &expected {
+                let pinned = dir.join(format!("{id}-{md5}.jar"));
+                if pinned.is_file() {
+                    return Ok(pinned);
+                }
             }
         }
         let raw = fetch_jar_bytes(&spec.url).await?;
@@ -665,13 +669,7 @@ impl JarRuntime {
                 }
             }
         });
-        let converted = jar_path.with_file_name(format!(
-            "{}.converted.jar",
-            jar_path
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "spider".to_string())
-        ));
+        let converted = converted_path(jar_path);
         let init = json!({
             "op": "init",
             "jar": jar_path.to_string_lossy(),
@@ -767,15 +765,117 @@ impl JarRuntime {
         method: &str,
         args: Value,
     ) -> Result<Value, String> {
-        let jar_path = self.ensure_jar_file(site).await?;
+        let jar_path = self.ensure_jar_file(site, false).await?;
+        let first = self.call_with_jar(site, &jar_path, method, &args).await;
+        let err = match first {
+            Ok(v) => return Ok(v),
+            Err(e) => e,
+        };
+        if !is_missing_spider_class(&err) {
+            return Err(err);
+        }
+        // The downloaded jar does not contain the site's spider class.
+        // Android would fail the same way with this jar, so on desktop the
+        // usual causes are a stale cached jar (the config's spider was
+        // updated in place), a stale/partial dex conversion, or the site
+        // record pointing at another config's jar. Recover in order:
+        // 1) force re-download + reconvert, 2) another already-imported
+        // config's cached jar that does contain the class.
+        if let Some(log) = &self.log {
+            log(
+                "jar",
+                "WARN",
+                &format!("{} 缺失，强制刷新 JAR 后重试", site.api),
+            );
+        }
+        remove_converted(&jar_path);
+        let mut last_err = err;
+        if let Ok(fresh) = self.ensure_jar_file(site, true).await {
+            remove_converted(&fresh);
+            match self.call_with_jar(site, &fresh, method, &args).await {
+                Ok(v) => return Ok(v),
+                Err(e) => last_err = e,
+            }
+        }
+        if is_missing_spider_class(&last_err) {
+            for candidate in self.cached_jars_with_class(site, &jar_path) {
+                if let Some(log) = &self.log {
+                    log(
+                        "jar",
+                        "WARN",
+                        &format!("{} 改用其他已导入配置的 JAR 重试", site.api),
+                    );
+                }
+                match self.call_with_jar(site, &candidate, method, &args).await {
+                    Ok(v) => return Ok(v),
+                    Err(e) => {
+                        if !is_missing_spider_class(&e) {
+                            return Err(e);
+                        }
+                        last_err = e;
+                    }
+                }
+            }
+        }
+        Err(format!(
+            "{last_err}。已强制重新下载 JAR 并尝试其他已导入配置的 JAR，仍缺失该类；请刷新该 TVBox 配置后重试，或确认配置的 spider 地址与安卓端一致"
+        ))
+    }
+
+    async fn call_with_jar(
+        self: &Arc<Self>,
+        site: &MacCmsSite,
+        jar_path: &Path,
+        method: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
         let runtime = self.clone();
         let site = site.clone();
+        let jar_path = jar_path.to_path_buf();
         let method = method.to_string();
+        let args = args.clone();
         tokio::task::spawn_blocking(move || {
             runtime.call_blocking(&site, &jar_path, &method, &args)
         })
         .await
         .map_err(|e| format!("JAR 调用任务失败：{e}"))?
+    }
+
+    /// Other cached jars (from configs the user already imported) whose
+    /// bytes mention the site's spider class, newest first.
+    fn cached_jars_with_class(&self, site: &MacCmsSite, exclude: &Path) -> Vec<PathBuf> {
+        let class = site.api.strip_prefix("csp_").unwrap_or(&site.api);
+        if class.is_empty() {
+            return Vec::new();
+        }
+        let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(self.jar_dir()) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.ends_with(".jar") || name.ends_with(".converted.jar") {
+                    continue;
+                }
+                if path == exclude {
+                    continue;
+                }
+                let Ok(meta) = entry.metadata() else { continue };
+                if meta.len() > JAR_MAX_BYTES as u64 {
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(&path) else {
+                    continue;
+                };
+                if jar_bytes_mention_class(&bytes, class) {
+                    candidates.push((
+                        meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+                        path,
+                    ));
+                }
+            }
+        }
+        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+        candidates.into_iter().take(3).map(|(_, p)| p).collect()
     }
 
     async fn call_string(
@@ -1203,6 +1303,43 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+
+/// Init failed because the spider class is absent from the jar.
+fn is_missing_spider_class(err: &str) -> bool {
+    err.contains("JAR 里没有") || err.contains("ClassNotFoundException")
+}
+
+fn converted_path(jar_path: &Path) -> PathBuf {
+    jar_path.with_file_name(format!(
+        "{}.converted.jar",
+        jar_path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "spider".to_string())
+    ))
+}
+
+fn remove_converted(jar_path: &Path) {
+    let _ = std::fs::remove_file(converted_path(jar_path));
+}
+
+/// True when jar bytes mention `com.github.catvod.spider.<class>`: as a
+/// `.class` zip entry name, or as a dex type descriptor inside classes*.dex
+/// (stored uncompressed in the zip, so the descriptor bytes are visible).
+/// A mention can be a mere reference; the spawn attempt is the real check.
+fn jar_bytes_mention_class(bytes: &[u8], class: &str) -> bool {
+    let entry = format!("com/github/catvod/spider/{class}.class");
+    let descriptor = format!("Lcom/github/catvod/spider/{class};");
+    contains_bytes(bytes, entry.as_bytes()) || contains_bytes(bytes, descriptor.as_bytes())
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+}
+
 // ---------------------------------------------------------------- host lookup
 
 /// Locates the Java host: `IDJ_JARHOST_DIR` (dev) or `jarhost/` beside
@@ -1399,6 +1536,16 @@ mod tests {
         );
         assert_eq!(resolve_jar_spec("C:\\jars\\s.jar", base), "C:\\jars\\s.jar");
         assert_eq!(resolve_jar_spec("./s.jar", None), "./s.jar");
+        // Rooted and protocol-relative addresses resolve against the
+        // config origin, not the local filesystem.
+        assert_eq!(
+            resolve_jar_spec("/jar/spider.jar", base),
+            "https://cfg.example.com/jar/spider.jar"
+        );
+        assert_eq!(
+            resolve_jar_spec("//cdn.example.com/spider.jar", base),
+            "https://cdn.example.com/spider.jar"
+        );
         assert_eq!(resolve_jar_spec("", base), "");
         assert_eq!(resolve_jar_spec("img+", base), "");
     }
@@ -1431,6 +1578,19 @@ mod tests {
         assert!(is_local_proxy_url("http://127.0.0.1:12345/proxy?do=csp", 12345));
         assert!(!is_local_proxy_url("http://127.0.0.1:9978/proxy?do=csp", 12345));
         assert!(!is_local_proxy_url("http://127.0.0.1:12345/other", 12345));
+    }
+
+    #[test]
+    fn jar_bytes_mention_spider_class_in_dex_and_class_forms() {
+        let dex = b"PK\x03\x04classes.dex....Lcom/github/catvod/spider/XBPQ;....";
+        assert!(jar_bytes_mention_class(dex, "XBPQ"));
+        let class_jar = b"PK\x03\x04com/github/catvod/spider/XBPQ.class....";
+        assert!(jar_bytes_mention_class(class_jar, "XBPQ"));
+        assert!(!jar_bytes_mention_class(dex, "Other"));
+        assert!(is_missing_spider_class(
+            "java.lang.ClassNotFoundException: 缺失类 JAR 里没有 csp_XBPQ"
+        ));
+        assert!(!is_missing_spider_class("JAR 下载失败：HTTP 404"));
     }
 
     #[test]

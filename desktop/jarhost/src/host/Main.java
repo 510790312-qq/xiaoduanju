@@ -116,11 +116,20 @@ public final class Main {
             String api = request.optString("api", "");
             String ext = request.isNull("ext") ? "" : request.optString("ext", "");
 
+            String className = "com.github.catvod.spider." + (api.startsWith("csp_") ? api.substring(4) : api);
             File loadFile = jar;
             if (hasDex(jar)) {
                 if (convertedPath.isEmpty()) throw new IOException("dex jar 需要 converted 缓存路径");
                 File converted = new File(convertedPath);
-                if (!converted.isFile() || converted.lastModified() < jar.lastModified()) {
+                boolean stale = !converted.isFile() || converted.lastModified() < jar.lastModified();
+                // A converted cache from an interrupted/partial conversion can
+                // be missing classes the dex actually has; reconvert instead
+                // of reporting the spider class as absent from the jar.
+                if (!stale && !jarMentionsClass(converted, className) && jarMentionsClass(jar, className)) {
+                    System.err.println("[jarhost] converted cache missing " + className + ", reconverting");
+                    stale = true;
+                }
+                if (stale) {
                     convert(jar, converted);
                 }
                 loadFile = converted;
@@ -159,12 +168,12 @@ public final class Main {
                 staticProxy = null;
             }
 
-            String className = "com.github.catvod.spider." + (api.startsWith("csp_") ? api.substring(4) : api);
             Class<?> type;
             try {
                 type = loader.loadClass(className);
             } catch (ClassNotFoundException e) {
-                throw new ClassNotFoundException("JAR 里没有 " + api + " (" + className + ")");
+                throw new ClassNotFoundException("JAR 里没有 " + api + " (" + className + ")"
+                        + spiderClassSummary(loadFile, jar));
             }
             Constructor<?> constructor = type.getDeclaredConstructor();
             constructor.setAccessible(true);
@@ -226,6 +235,77 @@ public final class Main {
             for (File part : parts) part.delete();
             for (File dex : dexFiles) if (!dex.equals(jar)) dex.delete();
         }
+    }
+
+
+    /** True when the jar mentions the class: a `.class` entry, or the dex
+     *  type descriptor inside a classes*.dex entry (stored uncompressed). */
+    private static boolean jarMentionsClass(File file, String className) {
+        String entryName = className.replace('.', '/') + ".class";
+        byte[] descriptor = ("L" + className.replace('.', '/') + ";")
+                .getBytes(StandardCharsets.UTF_8);
+        try (ZipFile zip = new ZipFile(file)) {
+            java.util.Enumeration<? extends ZipEntry> entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry entry = entries.nextElement();
+                if (entry.getName().equals(entryName)) return true;
+                if (entry.getName().matches("classes[0-9]*\\.dex")) {
+                    try (InputStream in = zip.getInputStream(entry)) {
+                        if (containsBytes(readAll(in), descriptor)) return true;
+                    }
+                }
+            }
+            return false;
+        } catch (IOException notZip) {
+            // Raw dex file.
+            try {
+                return containsBytes(Files.readAllBytes(file.toPath()), descriptor);
+            } catch (IOException e) {
+                return false;
+            }
+        }
+    }
+
+    private static boolean containsBytes(byte[] haystack, byte[] needle) {
+        outer:
+        for (int i = 0; i + needle.length <= haystack.length; i++) {
+            for (int j = 0; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) continue outer;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /** "，该 JAR 内 spider 类共 N 个（如 A、B）" for missing-class errors. */
+    private static String spiderClassSummary(File loadFile, File jar) {
+        java.util.TreeSet<String> names = new java.util.TreeSet<>();
+        for (File file : new File[]{loadFile, jar}) {
+            try (ZipFile zip = new ZipFile(file)) {
+                java.util.Enumeration<? extends ZipEntry> entries = zip.entries();
+                while (entries.hasMoreElements()) {
+                    String name = entries.nextElement().getName();
+                    if (name.startsWith("com/github/catvod/spider/") && name.endsWith(".class")
+                            && !name.contains("$")) {
+                        names.add(name.substring("com/github/catvod/spider/".length(),
+                                name.length() - ".class".length()));
+                    }
+                }
+            } catch (IOException ignored) {
+                // raw dex: class list not enumerable here
+            }
+        }
+        if (names.isEmpty()) return "，该 JAR 内没有可识别的 spider 类";
+        StringBuilder sb = new StringBuilder("，该 JAR 内 spider 类共 ")
+                .append(names.size()).append(" 个（如 ");
+        int shown = 0;
+        for (String name : names) {
+            if (shown == 6) break;
+            if (shown > 0) sb.append("、");
+            sb.append(name);
+            shown++;
+        }
+        return sb.append("）").toString();
     }
 
     /** Dex payloads of the jar as temp files, in classes.dex, classes2.dex, ... order. */
