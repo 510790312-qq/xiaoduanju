@@ -567,7 +567,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
       focusNode: _focusNode,
       onKeyEvent: (n, e) => _handleKey(n, e, filtered),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(92, 62, 28, 24),
+        padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 62, IdjLayout.contentRight, 24),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1272,7 +1272,7 @@ class _ComicScreenState extends State<ComicScreen> {
       final comicSources = ctrl.comicPlugins;
       return Center(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(92, 24, 36, 24),
+          padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 24, IdjLayout.contentRightWide, 24),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 680),
             child: Column(

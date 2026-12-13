@@ -45,7 +45,7 @@ class _ActorProfileScreenState extends State<ActorProfileScreen> {
             slivers: [
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(92, 64, 36, 20),
+                  padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 64, IdjLayout.contentRightWide, 20),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -232,13 +232,13 @@ class _ActorProfileScreenState extends State<ActorProfileScreen> {
                     columns: cols,
                     count: cols * 2,
                     aspectRatio: 0.59,
-                    padding: const EdgeInsets.fromLTRB(92, 0, 36, 96),
+                    padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 0, IdjLayout.contentRightWide, 96),
                   ),
                 )
               else if (profile.works.isEmpty)
                 SliverToBoxAdapter(
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(92, 24, 36, 96),
+                    padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 24, IdjLayout.contentRightWide, 96),
                     child: YMDockSurface(
                       radius: 18,
                       padding: const EdgeInsets.all(22),
@@ -278,7 +278,7 @@ class _ActorProfileScreenState extends State<ActorProfileScreen> {
                 )
               else
                 SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(92, 0, 36, 96),
+                  padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 0, IdjLayout.contentRightWide, 96),
                   sliver: SliverGrid(
                     delegate: SliverChildBuilderDelegate(
                       (_, i) => MediaPosterCard(item: profile.works[i], onTap: () => ctrl.openDetail(profile.works[i])),

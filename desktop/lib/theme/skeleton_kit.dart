@@ -138,7 +138,7 @@ class YMBootHomeSkeleton extends StatelessWidget {
         return YMShimmerScope(
           child: SingleChildScrollView(
             physics: const NeverScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(92, 62, 32, 40),
+            padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 62, IdjLayout.contentRight, 40),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [

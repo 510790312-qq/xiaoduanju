@@ -326,13 +326,13 @@ class _DesktopShellState extends State<DesktopShell> {
                               top: 0,
                               left: 0,
                               right: 0,
-                              height: 50,
+                              height: IdjLayout.titlebarHeight,
                               child: _buildTopTitlebar(c, ctrl, inPlayer),
                             ),
 
                           // Left Floating Obsidian Doodle Navigation Rail (auto-hidden in Player & Immersive modes)
                           if (!inImmersive)
-                            Positioned(left: 14, top: 0, bottom: 0, child: Center(child: _buildFloatingRail(c, ctrl))),
+                            Positioned(left: IdjLayout.railLeft, top: 0, bottom: 0, child: Center(child: _buildFloatingRail(c, ctrl))),
 
                           // Freely Draggable & Collapsible Yimeng Mini Music Dock (auto-tucks in Comic Reader!)
                           if (showMiniMusic) _buildDraggableMiniMusicDock(c, ctrl, shellBox.biggest),

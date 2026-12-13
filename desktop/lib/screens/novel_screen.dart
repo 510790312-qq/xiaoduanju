@@ -48,7 +48,7 @@ class _NovelScreenState extends State<NovelScreen> {
       return _readerView(c);
     }
     return Padding(
-      padding: const EdgeInsets.fromLTRB(92, 18, 28, 18),
+      padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 18, IdjLayout.contentRight, 18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -915,7 +915,7 @@ class _NovelScreenState extends State<NovelScreen> {
   Widget _noPlugins(IdjColors c) {
     return Center(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(92, 24, 36, 24),
+        padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 24, IdjLayout.contentRightWide, 24),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 620),
           child: Column(

@@ -87,7 +87,7 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
 
           // Main 42:58 Split Layout
           Padding(
-            padding: const EdgeInsets.fromLTRB(92, 64, 36, 28),
+            padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 64, IdjLayout.contentRightWide, 28),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [

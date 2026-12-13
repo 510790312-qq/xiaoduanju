@@ -169,6 +169,19 @@ class IdjColors {
   );
 }
 
+/// Desktop shell layout rhythm: content hugs the window edge, only the
+/// floating rail and a small gutter are reserved.
+class IdjLayout {
+  IdjLayout._();
+  static const double railLeft = 8;
+  static const double contentLeft = 76;
+  static const double contentRight = 16;
+  static const double contentRightWide = 20;
+  static const double titlebarHeight = 54;
+  static const double folderFontSize = 15;
+  static const FontWeight folderFontWeight = FontWeight.w800;
+}
+
 class IdjThemeScope extends InheritedWidget {
   final IdjColors colors;
 

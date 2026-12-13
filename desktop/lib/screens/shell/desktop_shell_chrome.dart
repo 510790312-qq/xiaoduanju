@@ -12,8 +12,16 @@ extension _DesktopShellChromeExt on _DesktopShellState {
         ctrl.inspectingActor == null &&
         allSources.isNotEmpty;
 
-    return SizedBox(
-      height: 50,
+    // Opaque nav bar: background follows light/dark mode so content scrolling
+    // underneath never shows through; height keeps a small breathing space
+    // like the left rail module.
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: c.bg,
+        border: Border(bottom: BorderSide(color: c.hairline)),
+      ),
+      child: SizedBox(
+      height: IdjLayout.titlebarHeight,
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -85,7 +93,7 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                                               children: [
                                                 Icon(
                                                   _folderIconData(it.icon),
-                                                  size: 14,
+                                                  size: 16,
                                                   color: on ? c.accent : c.secondary,
                                                 ),
                                                 const SizedBox(width: 5),
@@ -93,8 +101,8 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                                                   it.label,
                                                   style: TextStyle(
                                                     color: on ? c.text : c.secondary,
-                                                    fontSize: 13.5,
-                                                    fontWeight: on ? FontWeight.w800 : FontWeight.w600,
+                                                    fontSize: IdjLayout.folderFontSize,
+                                                    fontWeight: IdjLayout.folderFontWeight,
                                                   ),
                                                 ),
                                                 const SizedBox(width: 5),
@@ -266,6 +274,7 @@ extension _DesktopShellChromeExt on _DesktopShellState {
             ),
           ),
         ],
+      ),
       ),
     );
   }

@@ -137,7 +137,7 @@ class _PluginsScreenState extends State<PluginsScreen> {
     final ctrl = widget.ctrl;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(92, 62, 32, 24),
+      padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 62, IdjLayout.contentRight, 24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

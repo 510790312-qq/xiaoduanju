@@ -104,7 +104,7 @@ class _HomeScreenState extends State<HomeScreen> {
             if (folderItem != null && folderItem.members.isNotEmpty)
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(92, 12, 32, 0),
+                  padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 12, IdjLayout.contentRight, 0),
                   child: HorizontalWheelScrollView(
                     height: 36,
                     child: Row(
@@ -114,9 +114,9 @@ class _HomeScreenState extends State<HomeScreen> {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.folder_open_rounded, size: 14, color: c.accent),
+                              Icon(Icons.folder_open_rounded, size: 16, color: c.accent),
                               const SizedBox(width: 5),
-                              Text('${folderItem.label}:', style: TextStyle(color: c.secondary, fontSize: 12.5, fontWeight: FontWeight.w700)),
+                              Text('${folderItem.label}:', style: TextStyle(color: c.text, fontSize: IdjLayout.folderFontSize, fontWeight: IdjLayout.folderFontWeight)),
                             ],
                           ),
                         ),
@@ -187,7 +187,7 @@ class _HomeScreenState extends State<HomeScreen> {
             if (groups.isNotEmpty || ctrl.filterCapablePlugins.isNotEmpty || ctrl.peopleRankPlugins.isNotEmpty)
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(92, 14, 32, 4),
+                  padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 14, IdjLayout.contentRight, 4),
                   child: Row(
                     children: [
                       if (groups.isNotEmpty)
@@ -281,7 +281,7 @@ class _HomeScreenState extends State<HomeScreen> {
             if (subCats.isNotEmpty)
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(92, 10, 32, 4),
+                  padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 10, IdjLayout.contentRight, 4),
                   child: HorizontalWheelScrollView(
                     height: 36,
                     child: Row(
@@ -318,7 +318,7 @@ class _HomeScreenState extends State<HomeScreen> {
             if (ctrl.history.isNotEmpty)
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(92, 22, 32, 8),
+                  padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 22, IdjLayout.contentRight, 8),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -365,7 +365,7 @@ class _HomeScreenState extends State<HomeScreen> {
             // Poster Wall Header
             SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(92, 16, 32, 12),
+                padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 16, IdjLayout.contentRight, 12),
                 child: YMDoodleSectionHeader(
                   title: activeCat?.name ?? '精选片库',
                   note: ctrl.homeItems.isNotEmpty ? '${ctrl.homeItems.length} 部' : null,
@@ -379,13 +379,13 @@ class _HomeScreenState extends State<HomeScreen> {
                   columns: cols,
                   count: cols * 2,
                   aspectRatio: 0.57,
-                  padding: const EdgeInsets.fromLTRB(92, 0, 32, 48),
+                  padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 0, IdjLayout.contentRight, 48),
                 ),
               )
             else if (ctrl.homeError != null)
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(92, 20, 32, 40),
+                  padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 20, IdjLayout.contentRight, 40),
                   child: YMControlSurface(
                     radius: 16,
                     padding: const EdgeInsets.all(20),
@@ -415,7 +415,7 @@ class _HomeScreenState extends State<HomeScreen> {
               )
             else ...[
               SliverPadding(
-                padding: const EdgeInsets.fromLTRB(92, 0, 32, 24),
+                padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 0, IdjLayout.contentRight, 24),
                 sliver: SliverGrid(
                   delegate: SliverChildBuilderDelegate(
                     (_, i) => MediaPosterCard(
@@ -435,7 +435,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(92, 4, 32, 108),
+                  padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 4, IdjLayout.contentRight, 108),
                   child: Center(
                     child: ctrl.loadingMoreHome
                         ? const YMLoadMoreSkeletonPill(label: '正在加载更多剧集…')
@@ -621,7 +621,7 @@ class _HomeScreenState extends State<HomeScreen> {
           // 2) Editorial Left Info + Crisp Native 2:3 Portrait Poster Deck on Right
           if (item != null)
             Positioned(
-              left: 92,
+              left: IdjLayout.contentLeft,
               right: 36,
               top: 62,
               bottom: 28,
@@ -875,7 +875,7 @@ class _HomeScreenState extends State<HomeScreen> {
             )
           else if (ctrl.loadingHome)
             Positioned(
-              left: 92,
+              left: IdjLayout.contentLeft,
               right: 36,
               top: 66,
               bottom: 20,

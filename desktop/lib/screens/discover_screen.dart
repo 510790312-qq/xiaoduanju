@@ -16,7 +16,7 @@ class DiscoverScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(92, 62, 32, 0),
+      padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, 62, IdjLayout.contentRight, 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

@@ -443,7 +443,7 @@ class _SourceManageModalState extends State<SourceManageModal> {
                       focused: sel,
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                       onTap: () => _openFolderEditor(f),
-                      child: Text('${f.name} (${f.sourceKeys.length})', style: TextStyle(color: sel ? c.accent : c.secondary, fontSize: 12.5, fontWeight: FontWeight.w700)),
+                      child: Text('${f.name} (${f.sourceKeys.length})', style: TextStyle(color: sel ? c.accent : c.text, fontSize: IdjLayout.folderFontSize, fontWeight: IdjLayout.folderFontWeight)),
                     ),
                   );
                 }),
