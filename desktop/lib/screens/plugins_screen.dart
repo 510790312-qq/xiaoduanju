@@ -413,9 +413,9 @@ class _PluginsScreenState extends State<PluginsScreen> {
             itemCount: ctrl.history.take(12).length,
             gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: 4,
-              crossAxisSpacing: 14,
-              mainAxisSpacing: 12,
-              childAspectRatio: 2.35,
+              crossAxisSpacing: 12,
+              mainAxisSpacing: 10,
+              childAspectRatio: 3.0,
             ),
             itemBuilder: (_, i) {
               final h = ctrl.history[i];
@@ -440,12 +440,12 @@ class _PluginsScreenState extends State<PluginsScreen> {
                           child: h.cover.isNotEmpty
                               ? Image.network(
                                   h.cover,
-                                  width: 52,
-                                  height: 70,
+                                  width: 38,
+                                  height: 52,
                                   fit: BoxFit.cover,
-                                  errorBuilder: (_, _, _) => Container(width: 52, height: 70, color: c.surface),
+                                  errorBuilder: (_, _, _) => Container(width: 38, height: 52, color: c.surface),
                                 )
-                              : Container(width: 52, height: 70, color: c.surface),
+                              : Container(width: 38, height: 52, color: c.surface),
                         ),
                       ),
                     ),

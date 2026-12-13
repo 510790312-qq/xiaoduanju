@@ -2,9 +2,9 @@ part of '../desktop_shell.dart';
 
 extension _DesktopShellChromeExt on _DesktopShellState {
   Widget _buildTopTitlebar(IdjColors c, AppController ctrl, bool inPlayer, IdjLayoutMetrics metrics) {
-    final sources = ctrl.videoSources;
+    final sources = ctrl.videoSources.where((s) => s.$3 != 'comic').toList();
     final topItems = ctrl.homeTopBarItems;
-    final allSources = ctrl.allVideoSources;
+    final allSources = ctrl.allVideoSources.where((s) => s.$3 != 'comic').toList();
     final hiddenCount = (allSources.length - sources.length).clamp(0, 999);
     final showHomeSourceBar =
         ctrl.activeTab == NavTab.home &&
@@ -40,7 +40,7 @@ extension _DesktopShellChromeExt on _DesktopShellState {
             child: Row(
               children: [
                 ClipRRect(
-                  borderRadius: BorderRadius.circular(3),
+                  borderRadius: BorderRadius.circular(metrics.logoSize * 0.2),
                   child: Image.asset('assets/app_icon.png', width: metrics.logoSize, height: metrics.logoSize),
                 ),
                 if (!veryCompact) ...[
@@ -350,10 +350,17 @@ extension _DesktopShellChromeExt on _DesktopShellState {
     ];
     final expanded = ctrl.railExpanded;
     final selectedIdx = items.indexWhere((it) => it.$1 == ctrl.activeTab);
-    // Width follows the window (clamped); item height additionally fits
-    // the item count into the height below the titlebar, so a short
-    // window shrinks items instead of overflowing or covering the bar.
-    final railWidth = expanded ? metrics.railWidthExpanded : metrics.railWidthCollapsed;
+    // Collapsed width follows the window (clamped); expanded width is
+    // sized to the longest label so it hugs its content. Item height
+    // additionally fits the item count into the height below the
+    // titlebar, so a short window shrinks items instead of overflowing
+    // or covering the bar.
+    final railWidth = expanded
+        ? metrics.railExpandedWidthFor(
+            items.map((it) => it.$3),
+            TextStyle(fontSize: metrics.railLabelFontSize, fontWeight: FontWeight.w700),
+          )
+        : metrics.railWidthCollapsed;
     final itemHeight = metrics.railItemHeightFor(items.length);
     final itemMargin = metrics.railItemMarginFor(items.length);
     return YMDockSurface(
@@ -384,14 +391,14 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                       child: Container(
                         height: itemHeight,
                         padding: EdgeInsets.symmetric(
-                          horizontal: expanded ? (railWidth * 0.07).clamp(9.0, 12.0) : 0,
+                          horizontal: expanded ? IdjLayoutMetrics.railItemHorizontalPadding : 0,
                         ),
                         child: Row(
                           mainAxisAlignment: expanded ? MainAxisAlignment.start : MainAxisAlignment.center,
                           children: [
                             YMTabIcon(glyph: it.$2, size: metrics.railIconSize, active: active),
                             if (expanded) ...[
-                              SizedBox(width: (railWidth * 0.065).clamp(8.0, 11.0)),
+                              const SizedBox(width: IdjLayoutMetrics.railIconLabelGap),
                               Expanded(
                                 child: Text(
                                   it.$3,

@@ -24,7 +24,7 @@ class SourceManageModal extends StatefulWidget {
 }
 
 class _SourceManageModalState extends State<SourceManageModal> {
-  static const List<String> _bucketOrder = ['shortdrama', 'video', 'cms', 'comic', 'other'];
+  static const List<String> _bucketOrder = ['shortdrama', 'video', 'cms', 'other'];
 
   final _searchCtrl = TextEditingController();
   final _folderNameCtrl = TextEditingController();
@@ -117,7 +117,8 @@ class _SourceManageModalState extends State<SourceManageModal> {
   Widget build(BuildContext context) {
     final c = context.idj;
     final ctrl = widget.ctrl;
-    final all = ctrl.allVideoSources;
+    // Comic sources are not home channels: no 漫画组 in channel management.
+    final all = ctrl.allVideoSources.where((s) => s.$3 != 'comic').toList();
     final cmsKeys = ctrl.maccmsSites.map((e) => e.key).toSet();
     final hiddenSet = ctrl.settings.hiddenHomeSources.toSet();
     final visible = all.where((s) => !hiddenSet.contains(s.$1)).toList();

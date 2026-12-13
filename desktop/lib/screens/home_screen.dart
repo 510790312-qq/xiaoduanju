@@ -89,6 +89,9 @@ class _HomeScreenState extends State<HomeScreen> {
     return LayoutBuilder(
       builder: (context, box) {
         final cols = box.maxWidth >= 1360 ? 6 : (box.maxWidth >= 1040 ? 5 : 4);
+        // Continue-watching covers stay compact: more, smaller cards
+        // than the poster wall rows below.
+        final continueCols = box.maxWidth >= 1200 ? 6 : (box.maxWidth >= 900 ? 5 : 4);
         final activeFolder = ctrl.activeHomeFolder;
         final folderItem = activeFolder == null
             ? null
@@ -267,12 +270,12 @@ class _HomeScreenState extends State<HomeScreen> {
                       GridView.builder(
                         shrinkWrap: true,
                         physics: const NeverScrollableScrollPhysics(),
-                        itemCount: ctrl.history.take(4).length,
-                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 4,
-                          crossAxisSpacing: 16,
-                          mainAxisSpacing: 14,
-                          childAspectRatio: 1.56,
+                        itemCount: ctrl.history.take(continueCols).length,
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: continueCols,
+                          crossAxisSpacing: 12,
+                          mainAxisSpacing: 12,
+                          childAspectRatio: 1.65,
                         ),
                         itemBuilder: (_, i) => _ContinueCard(
                           item: ctrl.history[i],
@@ -485,9 +488,9 @@ class _HomeScreenState extends State<HomeScreen> {
       child: Padding(
         padding: EdgeInsets.fromLTRB(
           metrics.logoLeft,
-          metrics.folderStripVerticalPadding,
+          metrics.folderStripTopPadding,
           metrics.contentRight,
-          metrics.folderStripVerticalPadding,
+          metrics.folderStripBottomPadding,
         ),
         child: HorizontalWheelScrollView(
           height: metrics.folderStripInnerHeight,
@@ -1052,7 +1055,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   Row(
                     children: [
                       ClipRRect(
-                        borderRadius: BorderRadius.circular(5),
+                        borderRadius: BorderRadius.circular(9),
                         child: Image.asset('assets/app_icon.png', width: 44, height: 44),
                       ),
                       const SizedBox(width: 14),
@@ -1183,9 +1186,9 @@ class _ContinueCard extends StatelessWidget {
                 ),
               ),
               Positioned(
-                left: 12,
-                right: 12,
-                bottom: 12,
+                left: 10,
+                right: 10,
+                bottom: 9,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,

@@ -92,7 +92,7 @@ class _TelegramScreenState extends State<TelegramScreen> {
   Widget build(BuildContext context) {
     final c = context.idj;
     final ctrl = widget.ctrl;
-    final leftInset = ctrl.railExpanded ? 200.0 : 82.0;
+    final leftInset = ctrl.railExpanded ? 116.0 : 82.0;
 
     return Stack(
       fit: StackFit.expand,

@@ -71,7 +71,7 @@ class _OnboardingOverlayState extends State<OnboardingOverlay> {
               Row(
                 children: [
                   ClipRRect(
-                    borderRadius: BorderRadius.circular(4),
+                    borderRadius: BorderRadius.circular(6),
                     child: Image.asset('assets/app_icon.png', width: 32, height: 32),
                   ),
                   const SizedBox(width: 10),

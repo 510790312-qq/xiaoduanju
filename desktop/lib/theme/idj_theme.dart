@@ -255,9 +255,15 @@ class IdjLayoutMetrics {
   /// Left rail offset from the window edge.
   final double railLeft;
 
-  /// Rail width when collapsed (icon only) / expanded (icon + label).
+  /// Rail width when collapsed (icon only). The expanded width is not
+  /// window-derived: see [railExpandedWidthFor], which sizes it to the
+  /// longest label so it hugs its content at any window size.
   final double railWidthCollapsed;
-  final double railWidthExpanded;
+
+  /// Horizontal padding inside an expanded rail item / icon-label gap.
+  /// Shared by the width derivation and the rail item layout.
+  static const double railItemHorizontalPadding = 8;
+  static const double railIconLabelGap = 7;
 
   /// Preferred rail item height before fitting to the item count
   /// (see [railItemHeightFor]).
@@ -274,10 +280,13 @@ class IdjLayoutMetrics {
   final double contentRight;
 
   /// Frozen folder strip (directly under the titlebar on Home):
-  /// inner chip row height + vertical padding around it.
+  /// inner chip row height + vertical padding around it. The top
+  /// padding is kept minimal so the strip hugs the titlebar.
   final double folderStripInnerHeight;
-  final double folderStripVerticalPadding;
-  double get folderStripHeight => folderStripInnerHeight + folderStripVerticalPadding * 2;
+  final double folderStripTopPadding;
+  final double folderStripBottomPadding;
+  double get folderStripHeight =>
+      folderStripInnerHeight + folderStripTopPadding + folderStripBottomPadding;
 
   /// First content row offset below the titlebar.
   double get contentTop => titlebarHeight + 8;
@@ -306,14 +315,14 @@ class IdjLayoutMetrics {
     required this.navGap,
     required this.railLeft,
     required this.railWidthCollapsed,
-    required this.railWidthExpanded,
     required this.railItemHeight,
     required this.railIconSize,
     required this.railLabelFontSize,
     required this.contentLeft,
     required this.contentRight,
     required this.folderStripInnerHeight,
-    required this.folderStripVerticalPadding,
+    required this.folderStripTopPadding,
+    required this.folderStripBottomPadding,
   });
 
   factory IdjLayoutMetrics.forSize(Size size) {
@@ -338,7 +347,6 @@ class IdjLayoutMetrics {
       navGap: (w * 0.007).clamp(6.0, 10.0),
       railLeft: railLeft,
       railWidthCollapsed: railCollapsed,
-      railWidthExpanded: (w * 0.095).clamp(104.0, 128.0),
       railItemHeight: railItem,
       railIconSize: (railItem * 0.48).clamp(17.0, 20.0),
       railLabelFontSize: (w * 0.0105).clamp(12.5, 13.5),
@@ -346,8 +354,27 @@ class IdjLayoutMetrics {
       contentLeft: railLeft + railCollapsed + 12 + 8,
       contentRight: (w * 0.013).clamp(12.0, IdjLayout.contentRight),
       folderStripInnerHeight: (h * 0.045).clamp(32.0, 36.0),
-      folderStripVerticalPadding: (h * 0.01).clamp(6.0, 8.0),
+      folderStripTopPadding: (h * 0.003).clamp(2.0, 3.0),
+      folderStripBottomPadding: (h * 0.006).clamp(4.0, 5.0),
     );
+  }
+
+  /// Expanded rail width derived from the longest label's measured
+  /// text width (icon + gap + label + item padding), so the rail is
+  /// exactly as wide as its content needs — it does not grow with the
+  /// window. [labelStyle] must match the rendered label style.
+  double railExpandedWidthFor(Iterable<String> labels, TextStyle labelStyle) {
+    var widest = 0.0;
+    for (final label in labels) {
+      final painter = TextPainter(
+        text: TextSpan(text: label, style: labelStyle),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+      )..layout();
+      if (painter.width > widest) widest = painter.width;
+      painter.dispose();
+    }
+    return railItemHorizontalPadding * 2 + railIconSize + railIconLabelGap + widest.ceilToDouble();
   }
 
   /// Rail item height fitted to [itemCount] so the whole rail (items +
