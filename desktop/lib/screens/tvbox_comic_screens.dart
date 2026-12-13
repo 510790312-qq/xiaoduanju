@@ -30,6 +30,23 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
   String _sourceQuery = '';
   String? _loadingLiveId;
   TvChannel? _playingChannel;
+  // 点播 / 直播 mode (null = follow persisted setting + Android-style
+  // auto-switch when one side is empty).
+  int? _mode;
+  String? _vodSiteKey;
+  final _vodSearchCtrl = TextEditingController();
+  final _vodScrollCtrl = ScrollController();
+  List<CategoryDef> _vodCategories = const [];
+  List<MediaItem> _vodItems = const [];
+  String? _vodCatId;
+  String _vodQuery = '';
+  int _vodPage = 1;
+  bool _vodHasMore = false;
+  bool _vodLoading = false;
+  bool _vodLoadingMore = false;
+  String? _vodError;
+  String? _vodLoadedKey;
+  int _vodGen = 0;
   bool _immersiveHudVisible = true;
   bool _immersiveChannelDrawer = false;
   Timer? _hudTimer;
@@ -39,6 +56,14 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     super.initState();
     // A live source imported earlier may have no channels loaded yet
     // (only the first one is fetched eagerly at import time).
+    _vodScrollCtrl.addListener(() {
+      if (!_vodScrollCtrl.hasClients || _vodLoading || _vodLoadingMore || !_vodHasMore) return;
+      final pos = _vodScrollCtrl.position;
+      if (pos.pixels > pos.maxScrollExtent - 600) {
+        final site = _currentVodSite(widget.ctrl);
+        if (site != null) unawaited(_loadMoreVod(site));
+      }
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || widget.ctrl.liveSources.isEmpty) return;
       final src = widget.ctrl.liveSources.first;
@@ -52,6 +77,8 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
   void dispose() {
     _hudTimer?.cancel();
     _sourceSearchCtrl.dispose();
+    _vodSearchCtrl.dispose();
+    _vodScrollCtrl.dispose();
     _focusNode.dispose();
     super.dispose();
   }
@@ -75,6 +102,195 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     });
     if (src.channels.isEmpty && (src.url?.isNotEmpty ?? false)) {
       unawaited(_loadLiveSource(src.id));
+    }
+  }
+
+
+  // ==================== 点播 (VOD) ====================
+
+  /// Visible 点播 sites: config-hidden sites stay out, adult sites only
+  /// behind the adult gate (Android `visibleSites` parity).
+  List<MacCmsSite> _vodSites(AppController ctrl) => ctrl.maccmsSites
+      .where((s) => !s.hide && (!s.adult || ctrl.settings.showAdult))
+      .toList();
+
+  MacCmsSite? _currentVodSite(AppController ctrl) {
+    final sites = _vodSites(ctrl);
+    final key = _vodSiteKey ?? ctrl.settings.tvboxSiteKey;
+    return sites.where((s) => s.key == key && s.supported).firstOrNull ??
+        sites.where((s) => s.supported).firstOrNull;
+  }
+
+  void _setMode(int mode) {
+    if (_mode == mode) return;
+    setState(() => _mode = mode);
+    unawaited(widget.ctrl.updateSettings(widget.ctrl.settings.copyWith(tvboxMode: mode)));
+  }
+
+  void _selectVodSite(MacCmsSite site) {
+    if (!site.supported) {
+      widget.ctrl.showToast(site.unsupportedReason ?? '该站点类型桌面端暂不支持');
+      return;
+    }
+    setState(() {
+      _vodSiteKey = site.key;
+      _vodQuery = '';
+      _vodSearchCtrl.clear();
+    });
+    unawaited(widget.ctrl.updateSettings(widget.ctrl.settings.copyWith(tvboxSiteKey: site.key)));
+    unawaited(_loadVodHome(site));
+  }
+
+  Future<void> _loadVodHome(MacCmsSite site) async {
+    final ctrl = widget.ctrl;
+    if (ctrl.core == null) return;
+    final gen = ++_vodGen;
+    setState(() {
+      _vodLoading = true;
+      _vodError = null;
+      _vodQuery = '';
+      _vodPage = 1;
+      _vodHasMore = false;
+    });
+    try {
+      final res = await ctrl.core!.invoke('plugin.home', {'pluginId': site.key})
+          as Map<String, dynamic>;
+      if (!mounted || gen != _vodGen) return;
+      final cats = ((res['categories'] as List?) ?? const [])
+          .map((e) => CategoryDef.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+      final items = ((res['items'] as List?) ?? const [])
+          .map((e) => MediaItem.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+      setState(() {
+        _vodCategories = cats;
+        _vodItems = items;
+        _vodCatId = cats.firstOrNull?.id;
+        _vodLoadedKey = site.key;
+        _vodHasMore = items.isNotEmpty && cats.isNotEmpty;
+      });
+      if (items.isEmpty && cats.isNotEmpty) {
+        await _loadVodCategory(site, cats.first.id, gen: gen);
+      }
+    } catch (e) {
+      if (!mounted || gen != _vodGen) return;
+      setState(() {
+        _vodError = e.toString();
+        _vodItems = const [];
+        _vodLoadedKey = site.key;
+      });
+    } finally {
+      if (mounted && gen == _vodGen) setState(() => _vodLoading = false);
+    }
+  }
+
+  Future<void> _loadVodCategory(MacCmsSite site, String catId, {int? gen}) async {
+    final ctrl = widget.ctrl;
+    if (ctrl.core == null) return;
+    final g = gen ?? ++_vodGen;
+    setState(() {
+      _vodCatId = catId;
+      _vodQuery = '';
+      _vodPage = 1;
+      _vodLoading = true;
+      _vodError = null;
+    });
+    try {
+      final res = await ctrl.core!.invoke('plugin.category', {
+        'pluginId': site.key,
+        'categoryId': catId,
+        'page': 1,
+      }) as Map<String, dynamic>;
+      if (!mounted || g != _vodGen) return;
+      setState(() {
+        _vodItems = ((res['items'] as List?) ?? const [])
+            .map((e) => MediaItem.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+        _vodHasMore = res['hasMore'] == true;
+      });
+    } catch (e) {
+      if (!mounted || g != _vodGen) return;
+      setState(() {
+        _vodError = e.toString();
+        _vodItems = const [];
+      });
+    } finally {
+      if (mounted && g == _vodGen) setState(() => _vodLoading = false);
+    }
+  }
+
+  Future<void> _searchVod(MacCmsSite site, String query) async {
+    final ctrl = widget.ctrl;
+    final q = query.trim();
+    if (ctrl.core == null || q.isEmpty) return;
+    if (!site.searchable) {
+      ctrl.showToast('「${site.name}」不参与搜索');
+      return;
+    }
+    final gen = ++_vodGen;
+    setState(() {
+      _vodQuery = q;
+      _vodPage = 1;
+      _vodLoading = true;
+      _vodError = null;
+    });
+    try {
+      final res = await ctrl.core!.invoke('plugin.search', {
+        'pluginId': site.key,
+        'keyword': q,
+        'page': 1,
+      }) as Map<String, dynamic>;
+      if (!mounted || gen != _vodGen) return;
+      setState(() {
+        _vodItems = ((res['items'] as List?) ?? const [])
+            .map((e) => MediaItem.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList();
+        _vodHasMore = res['hasMore'] == true;
+      });
+    } catch (e) {
+      if (!mounted || gen != _vodGen) return;
+      setState(() {
+        _vodError = e.toString();
+        _vodItems = const [];
+      });
+    } finally {
+      if (mounted && gen == _vodGen) setState(() => _vodLoading = false);
+    }
+  }
+
+  Future<void> _loadMoreVod(MacCmsSite site) async {
+    final ctrl = widget.ctrl;
+    if (ctrl.core == null || _vodLoadingMore || !_vodHasMore) return;
+    final gen = _vodGen;
+    final nextPage = _vodPage + 1;
+    setState(() => _vodLoadingMore = true);
+    try {
+      final res = _vodQuery.isNotEmpty
+          ? await ctrl.core!.invoke('plugin.search', {
+              'pluginId': site.key,
+              'keyword': _vodQuery,
+              'page': nextPage,
+            }) as Map<String, dynamic>
+          : await ctrl.core!.invoke('plugin.category', {
+              'pluginId': site.key,
+              'categoryId': _vodCatId ?? '__latest__',
+              'page': nextPage,
+            }) as Map<String, dynamic>;
+      if (!mounted || gen != _vodGen) return;
+      final added = ((res['items'] as List?) ?? const [])
+          .map((e) => MediaItem.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+      final seen = _vodItems.map((e) => e.id).toSet();
+      final fresh = added.where((e) => !seen.contains(e.id)).toList();
+      setState(() {
+        _vodItems = [..._vodItems, ...fresh];
+        _vodPage = nextPage;
+        _vodHasMore = res['hasMore'] == true && fresh.isNotEmpty;
+      });
+    } catch (e) {
+      if (mounted) ctrl.showToast('加载更多失败：$e');
+    } finally {
+      if (mounted) setState(() => _vodLoadingMore = false);
     }
   }
 
@@ -186,6 +402,650 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     if (muted || vol <= 0.001) return Icons.volume_off_rounded;
     if (vol < 0.5) return Icons.volume_down_rounded;
     return Icons.volume_up_rounded;
+  }
+
+
+
+  Widget _buildVodPane(IdjColors c, AppController ctrl, List<MacCmsSite> sites) {
+    if (sites.isEmpty) {
+      final hasAdultHidden = ctrl.maccmsSites.any((s) => s.adult && !s.hide) && !ctrl.settings.showAdult;
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              hasAdultHidden
+                  ? '点播站点均为成人站点，已按成人内容开关隐藏'
+                  : ctrl.tvboxConfigs.isEmpty
+                      ? '暂无点播站点，点击下方按钮导入 TVBox 配置，或直接拖入 .json 文件'
+                      : '已导入的配置没有点播站点，可再导入带 sites 的 TVBox 配置',
+              style: TextStyle(color: c.secondary, fontSize: 14),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 14),
+            YMAsyncButton(
+              label: '导入直播源 / TVBox',
+              icon: Icons.add_rounded,
+              filled: true,
+              height: 38,
+              onPressed: _openAddLiveDialog,
+            ),
+          ],
+        ),
+      );
+    }
+
+    final site = _currentVodSite(ctrl);
+    if (site != null && _vodLoadedKey != site.key && !_vodLoading) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _vodLoadedKey != site.key && !_vodLoading) {
+          unawaited(_loadVodHome(site));
+        }
+      });
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        HorizontalWheelScrollView(
+          height: 34,
+          child: Row(
+            children: [
+              for (final s in sites)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: YMControlSurface(
+                    radius: 999,
+                    height: 32,
+                    focused: site?.key == s.key,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    onTap: () => _selectVodSite(s),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          s.name,
+                          style: TextStyle(
+                            color: !s.supported
+                                ? c.tertiary
+                                : site?.key == s.key
+                                    ? c.accent
+                                    : c.text,
+                            fontSize: 12.5,
+                            fontWeight: site?.key == s.key ? FontWeight.w700 : FontWeight.w500,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: (s.supported ? c.accent : c.danger).withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            s.kindBadge,
+                            style: TextStyle(
+                              color: s.supported ? c.accent : c.danger,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        if (site == null)
+          Expanded(
+            child: Center(
+              child: Text(
+                '当前配置的点播站点均为 JAR / JS / Python 代码站点，桌面端暂不支持；\nCMS / T4 站点可在桌面端直接浏览播放，代码站点请在安卓端使用',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: c.secondary, fontSize: 13.5, height: 1.6),
+              ),
+            ),
+          )
+        else ...[
+          Row(
+            children: [
+              SizedBox(
+                width: 320,
+                child: YMTextField(
+                  controller: _vodSearchCtrl,
+                  placeholder: site.searchable ? '搜索 ${site.name}…' : '「${site.name}」不参与搜索',
+                  leadingIcon: Icons.search_rounded,
+                  onSubmitted: (v) => _searchVod(site, v),
+                ),
+              ),
+              const SizedBox(width: 10),
+              if (_vodQuery.isNotEmpty)
+                YMControlSurface(
+                  radius: 999,
+                  height: 32,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  onTap: () {
+                    _vodSearchCtrl.clear();
+                    unawaited(_loadVodHome(site));
+                  },
+                  child: Text('清除搜索', style: TextStyle(color: c.secondary, fontSize: 12.5)),
+                )
+              else
+                YMControlSurface(
+                  radius: 999,
+                  height: 32,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  onTap: () => _loadVodHome(site),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.refresh_rounded, size: 15, color: c.secondary),
+                      const SizedBox(width: 4),
+                      Text('刷新', style: TextStyle(color: c.secondary, fontSize: 12.5)),
+                    ],
+                  ),
+                ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  _vodQuery.isNotEmpty
+                      ? '「$_vodQuery」在 ${site.name} 的搜索结果'
+                      : '${site.name} · ${site.kindBadge}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: c.tertiary, fontSize: 12.5),
+                ),
+              ),
+            ],
+          ),
+          if (_vodQuery.isEmpty && _vodCategories.length > 1) ...[
+            const SizedBox(height: 10),
+            HorizontalWheelScrollView(
+              height: 32,
+              child: Row(
+                children: [
+                  for (final cat in _vodCategories)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: YMControlSurface(
+                        radius: 999,
+                        focused: cat.id == _vodCatId,
+                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                        onTap: () => _loadVodCategory(site, cat.id),
+                        child: Text(
+                          cat.name,
+                          style: TextStyle(
+                            color: cat.id == _vodCatId ? c.accent : c.secondary,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Expanded(child: _buildVodGrid(c, ctrl, site)),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildVodGrid(IdjColors c, AppController ctrl, MacCmsSite site) {
+    if (_vodLoading && _vodItems.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)),
+            const SizedBox(height: 10),
+            Text('正在加载「${site.name}」…', style: TextStyle(color: c.secondary, fontSize: 12.5)),
+          ],
+        ),
+      );
+    }
+    if (_vodError != null && _vodItems.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              _vodError!,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: c.secondary, fontSize: 13, height: 1.5),
+            ),
+            const SizedBox(height: 12),
+            YMAsyncButton(
+              label: '重试',
+              icon: Icons.refresh_rounded,
+              height: 34,
+              onPressed: () => _vodQuery.isNotEmpty ? _searchVod(site, _vodQuery) : _loadVodHome(site),
+            ),
+          ],
+        ),
+      );
+    }
+    if (_vodItems.isEmpty) {
+      return Center(
+        child: Text(
+          _vodQuery.isNotEmpty ? '没有找到「$_vodQuery」' : '这个站点没有返回内容',
+          style: TextStyle(color: c.secondary, fontSize: 13.5),
+        ),
+      );
+    }
+    return LayoutBuilder(
+      builder: (_, box) {
+        final cols = (box.maxWidth / 168).floor().clamp(3, 9);
+        return GridView.builder(
+          controller: _vodScrollCtrl,
+          padding: const EdgeInsets.only(bottom: 24),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: cols,
+            crossAxisSpacing: 14,
+            mainAxisSpacing: 16,
+            childAspectRatio: 0.58,
+          ),
+          itemCount: _vodItems.length + (_vodHasMore || _vodLoadingMore ? 1 : 0),
+          itemBuilder: (_, i) {
+            if (i >= _vodItems.length) {
+              return Center(
+                child: _vodLoadingMore
+                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                    : YMAsyncButton(
+                        label: '加载更多',
+                        height: 34,
+                        onPressed: () => _loadMoreVod(site),
+                      ),
+              );
+            }
+            final item = _vodItems[i];
+            return MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => ctrl.openDetail(item),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Container(color: c.surface),
+                            if (item.cover.isNotEmpty)
+                              Image.network(
+                                item.cover,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, _, _) => Center(
+                                  child: Icon(Icons.movie_outlined, color: c.tertiary, size: 30),
+                                ),
+                              )
+                            else
+                              Center(child: Icon(Icons.movie_outlined, color: c.tertiary, size: 30)),
+                            if (item.remarks.isNotEmpty)
+                              Positioned(
+                                left: 6,
+                                bottom: 6,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.55),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    item.remarks,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(color: Colors.white, fontSize: 10.5),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      item.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: c.text, fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    if ((item.year ?? '').isNotEmpty || (item.score ?? '').isNotEmpty)
+                      Text(
+                        [item.year, item.score].where((e) => (e ?? '').isNotEmpty).join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: c.tertiary, fontSize: 11.5),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildLivePane(
+    IdjColors c,
+    AppController ctrl,
+    LivePlaylistSource? liveSrc,
+    List<String> groups,
+    String? activeGroup,
+    List<TvChannel> filtered,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+            if (ctrl.liveSources.isNotEmpty) ...[
+              if (ctrl.liveSources.length > 8) ...[
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: 300,
+                  child: YMTextField(
+                    controller: _sourceSearchCtrl,
+                    placeholder: '筛选 ${ctrl.liveSources.length} 个直播源…',
+                    leadingIcon: Icons.search_rounded,
+                    onChanged: (v) => setState(() => _sourceQuery = v.trim().toLowerCase()),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              HorizontalWheelScrollView(
+                height: 34,
+                child: Row(
+                  children: [
+                    for (int i = 0; i < ctrl.liveSources.length; i++)
+                      if (_sourceQuery.isEmpty ||
+                          ctrl.liveSources[i].name.toLowerCase().contains(_sourceQuery))
+                        Builder(
+                          builder: (_) {
+                            final src = ctrl.liveSources[i];
+                            final on = i == _selectedSourceIdx.clamp(0, ctrl.liveSources.length - 1);
+                            final label = src.channels.isNotEmpty
+                                ? '${src.name} (${src.channels.length})'
+                                : src.name;
+                            return Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: YMControlSurface(
+                                radius: 999,
+                                height: 32,
+                                focused: on,
+                                padding: const EdgeInsets.only(left: 12, right: 6),
+                                onTap: () => _selectLiveSource(i, src),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      label,
+                                      style: TextStyle(
+                                        color: on ? c.accent : c.text,
+                                        fontSize: 12.5,
+                                        fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    GestureDetector(
+                                      onTap: () async {
+                                        await ctrl.removeLiveSource(src.id);
+                                        if (mounted) {
+                                          setState(() {
+                                            _selectedSourceIdx = 0;
+                                            _selectedGroup = null;
+                                          });
+                                        }
+                                      },
+                                      child: Icon(Icons.close_rounded, size: 14, color: c.tertiary),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 14),
+            Expanded(
+              child: liveSrc == null
+                  ? Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            ctrl.tvboxConfigs.isEmpty
+                                ? '暂无直播列表，点击下方按钮导入 M3U / TVBox 配置，或直接拖入 .m3u / .json 文件'
+                                : '已导入的配置没有直播列表，其中的站点已加入首页片源；可再导入 M3U / TVBox 直播配置',
+                            style: TextStyle(color: c.secondary, fontSize: 14),
+                          ),
+                          const SizedBox(height: 14),
+                          YMAsyncButton(
+                            label: '导入直播源 / TVBox',
+                            icon: Icons.live_tv_rounded,
+                            filled: true,
+                            height: 38,
+                            onPressed: _openAddLiveDialog,
+                          ),
+                        ],
+                      ),
+                    )
+                  : Row(
+                      children: [
+                        // Left 300px Channel Groups + Channel List
+                        SizedBox(
+                          width: 300,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              HorizontalWheelScrollView(
+                                height: 32,
+                                child: Row(
+                                  children: groups.map((g) {
+                                    final on = g == activeGroup;
+                                    return Padding(
+                                      padding: const EdgeInsets.only(right: 6),
+                                      child: YMControlSurface(
+                                        radius: 999,
+                                        focused: on,
+                                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                                        onTap: () => setState(() => _selectedGroup = g),
+                                        child: Text(g, style: TextStyle(color: on ? c.accent : c.secondary, fontSize: 12)),
+                                      ),
+                                    );
+                                  }).toList(),
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              Expanded(
+                                child: _loadingLiveId == liveSrc.id
+                                    ? Center(
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            const SizedBox(
+                                              width: 22,
+                                              height: 22,
+                                              child: CircularProgressIndicator(strokeWidth: 2),
+                                            ),
+                                            const SizedBox(height: 10),
+                                            Text(
+                                              '正在加载「${liveSrc.name}」频道…',
+                                              style: TextStyle(color: c.secondary, fontSize: 12.5),
+                                            ),
+                                          ],
+                                        ),
+                                      )
+                                    : filtered.isEmpty && (liveSrc.url?.isNotEmpty ?? false)
+                                        ? Center(
+                                            child: Column(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Text(
+                                                  '尚未加载该直播源频道',
+                                                  style: TextStyle(color: c.secondary, fontSize: 13),
+                                                ),
+                                                const SizedBox(height: 10),
+                                                YMAsyncButton(
+                                                  label: '加载频道列表',
+                                                  icon: Icons.refresh_rounded,
+                                                  height: 34,
+                                                  onPressed: () => _loadLiveSource(liveSrc.id),
+                                                ),
+                                              ],
+                                            ),
+                                          )
+                                        : ListView.separated(
+                                            itemCount: filtered.length,
+                                            separatorBuilder: (_, _) => Divider(color: c.hairline, height: 1),
+                                            itemBuilder: (_, i) {
+                                              final ch = filtered[i];
+                                              final on = _playingChannel?.url == ch.url;
+                                              return ListTile(
+                                                dense: true,
+                                                contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                                                title: Text(
+                                                  ch.name,
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    color: on ? c.accent : c.text,
+                                                    fontSize: 13.5,
+                                                    fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                                                  ),
+                                                ),
+                                                trailing: on
+                                                    ? Icon(Icons.equalizer_rounded, color: c.accent, size: 17)
+                                                    : null,
+                                                onTap: () {
+                                                  setState(() => _playingChannel = ch);
+                                                  ctrl.playLiveChannel(ch);
+                                                },
+                                              );
+                                            },
+                                          ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 18),
+                        // Right Live Monitor Stage with 1-click Immersive Theater button!
+                        Expanded(
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(18),
+                            child: Container(
+                              color: Colors.black,
+                              child: _playingChannel == null
+                                  ? Center(
+                                      child: Text('点击左侧频道即刻预览直播（支持双击或按 F 进入沉浸剧场模式）',
+                                          style: TextStyle(color: c.secondary, fontSize: 14)),
+                                    )
+                                  : Stack(
+                                      fit: StackFit.expand,
+                                      children: [
+                                        GestureDetector(
+                                          onDoubleTap: _enterImmersive,
+                                          child: Video(controller: ctrl.videoController),
+                                        ),
+                                        Positioned(
+                                          top: 14,
+                                          right: 14,
+                                          child: YMControlSurface(
+                                            radius: 999,
+                                            height: 34,
+                                            onMedia: true,
+                                            focused: true,
+                                            padding: const EdgeInsets.symmetric(horizontal: 13),
+                                            tooltip: '进入沉浸全屏看电视 (F)',
+                                            onTap: _enterImmersive,
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(Icons.fullscreen_rounded, size: 17, color: c.accent),
+                                                const SizedBox(width: 5),
+                                                Text('沉浸模式',
+                                                    style: TextStyle(color: c.accent, fontSize: 12.5, fontWeight: FontWeight.w700)),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                        Positioned(
+                                          bottom: 14,
+                                          right: 14,
+                                          child: Builder(
+                                            builder: (_) {
+                                              final vol = ctrl.effectiveVideoVolume;
+                                              final muted = ctrl.videoMuted || vol <= 0.001;
+                                              final pct = (vol * 100).round();
+                                              return YMDockSurface(
+                                                radius: 999,
+                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                                child: Row(
+                                                  mainAxisSize: MainAxisSize.min,
+                                                  children: [
+                                                    YMControlSurface(
+                                                      circle: true,
+                                                      width: 28,
+                                                      height: 28,
+                                                      tooltip: muted ? '取消静音 (M)' : '静音 (M)',
+                                                      onTap: ctrl.toggleVideoMute,
+                                                      child: Icon(
+                                                        _volumeIcon(vol, muted),
+                                                        size: 15,
+                                                        color: muted ? c.accent : c.text,
+                                                      ),
+                                                    ),
+                                                    const SizedBox(width: 4),
+                                                    SizedBox(
+                                                      width: 80,
+                                                      child: SliderTheme(
+                                                        data: SliderThemeData(
+                                                          trackHeight: 3,
+                                                          activeTrackColor: c.accent,
+                                                          inactiveTrackColor: Colors.white.withValues(alpha: 0.24),
+                                                          thumbColor: Colors.white,
+                                                          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
+                                                          overlayShape: const RoundSliderOverlayShape(overlayRadius: 10),
+                                                        ),
+                                                        child: Slider(
+                                                          value: vol,
+                                                          onChanged: (v) => ctrl.setVideoVolume(v),
+                                                          onChangeEnd: (v) => ctrl.setVideoVolume(v, persist: true),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    SizedBox(
+                                                      width: 32,
+                                                      child: Text(
+                                                        '$pct%',
+                                                        textAlign: TextAlign.right,
+                                                        style: IdjFonts.monoStyle(color: c.secondary, fontSize: 11),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              );
+                                            },
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+            ),
+      ],
+    );
   }
 
   @override
@@ -583,6 +1443,15 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
       );
     }
 
+    // 点播 / 直播 effective mode: persisted choice, auto-switching when
+    // one side is empty until the user picks manually (Android parity).
+    final vodSites = _vodSites(ctrl);
+    var mode = _mode ?? ctrl.settings.tvboxMode;
+    if (_mode == null) {
+      if (mode == 0 && vodSites.isEmpty && ctrl.liveSources.isNotEmpty) mode = 1;
+      if (mode == 1 && ctrl.liveSources.isEmpty && vodSites.isNotEmpty) mode = 0;
+    }
+
     // Standard Split Channel-List + Preview Monitor Mode
     return Focus(
       focusNode: _focusNode,
@@ -592,19 +1461,38 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            YMDoodleSectionHeader(
-              title: 'TVBox 与直播',
-              note: ctrl.tvboxConfigs.isEmpty && ctrl.liveSources.isEmpty
-                  ? null
-                  : '${ctrl.tvboxConfigs.length} 个已导入配置 · ${ctrl.liveSources.length} 个直播列表',
-              trailing: YMAsyncButton(
-                label: '导入直播源 / TVBox',
-                icon: Icons.add_rounded,
-                filled: true,
-                height: 34,
-                loading: ctrl.importingSource,
-                onPressed: _openAddLiveDialog,
-              ),
+            Row(
+              children: [
+                SizedBox(
+                  width: 152,
+                  child: YMSegmentedTabs(
+                    labels: const ['点播', '直播'],
+                    selectedIndex: mode,
+                    onChanged: _setMode,
+                    height: 36,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Text(
+                    ctrl.tvboxConfigs.isEmpty && ctrl.liveSources.isEmpty && vodSites.isEmpty
+                        ? 'TVBox 与直播'
+                        : '${ctrl.tvboxConfigs.length} 个已导入配置 · ${vodSites.length} 个点播站点 · ${ctrl.liveSources.length} 个直播列表',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: c.secondary, fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                YMAsyncButton(
+                  label: '导入直播源 / TVBox',
+                  icon: Icons.add_rounded,
+                  filled: true,
+                  height: 34,
+                  loading: ctrl.importingSource,
+                  onPressed: _openAddLiveDialog,
+                ),
+              ],
             ),
             if (ctrl.tvboxConfigs.isNotEmpty) ...[
               const SizedBox(height: 10),
@@ -677,305 +1565,11 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                 ),
               ),
             ],
-            if (ctrl.liveSources.isNotEmpty) ...[
-              if (ctrl.liveSources.length > 8) ...[
-                const SizedBox(height: 10),
-                SizedBox(
-                  width: 300,
-                  child: YMTextField(
-                    controller: _sourceSearchCtrl,
-                    placeholder: '筛选 ${ctrl.liveSources.length} 个直播源…',
-                    leadingIcon: Icons.search_rounded,
-                    onChanged: (v) => setState(() => _sourceQuery = v.trim().toLowerCase()),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 10),
-              HorizontalWheelScrollView(
-                height: 34,
-                child: Row(
-                  children: [
-                    for (int i = 0; i < ctrl.liveSources.length; i++)
-                      if (_sourceQuery.isEmpty ||
-                          ctrl.liveSources[i].name.toLowerCase().contains(_sourceQuery))
-                        Builder(
-                          builder: (_) {
-                            final src = ctrl.liveSources[i];
-                            final on = i == _selectedSourceIdx.clamp(0, ctrl.liveSources.length - 1);
-                            final label = src.channels.isNotEmpty
-                                ? '${src.name} (${src.channels.length})'
-                                : src.name;
-                            return Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: YMControlSurface(
-                                radius: 999,
-                                height: 32,
-                                focused: on,
-                                padding: const EdgeInsets.only(left: 12, right: 6),
-                                onTap: () => _selectLiveSource(i, src),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      label,
-                                      style: TextStyle(
-                                        color: on ? c.accent : c.text,
-                                        fontSize: 12.5,
-                                        fontWeight: on ? FontWeight.w700 : FontWeight.w500,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    GestureDetector(
-                                      onTap: () async {
-                                        await ctrl.removeLiveSource(src.id);
-                                        if (mounted) {
-                                          setState(() {
-                                            _selectedSourceIdx = 0;
-                                            _selectedGroup = null;
-                                          });
-                                        }
-                                      },
-                                      child: Icon(Icons.close_rounded, size: 14, color: c.tertiary),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                  ],
-                ),
-              ),
-            ],
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
             Expanded(
-              child: liveSrc == null
-                  ? Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            ctrl.tvboxConfigs.isEmpty
-                                ? '暂无直播列表，点击下方按钮导入 M3U / TVBox 配置，或直接拖入 .m3u / .json 文件'
-                                : '已导入的配置没有直播列表，其中的站点已加入首页片源；可再导入 M3U / TVBox 直播配置',
-                            style: TextStyle(color: c.secondary, fontSize: 14),
-                          ),
-                          const SizedBox(height: 14),
-                          YMAsyncButton(
-                            label: '导入直播源 / TVBox',
-                            icon: Icons.live_tv_rounded,
-                            filled: true,
-                            height: 38,
-                            onPressed: _openAddLiveDialog,
-                          ),
-                        ],
-                      ),
-                    )
-                  : Row(
-                      children: [
-                        // Left 300px Channel Groups + Channel List
-                        SizedBox(
-                          width: 300,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              HorizontalWheelScrollView(
-                                height: 32,
-                                child: Row(
-                                  children: groups.map((g) {
-                                    final on = g == activeGroup;
-                                    return Padding(
-                                      padding: const EdgeInsets.only(right: 6),
-                                      child: YMControlSurface(
-                                        radius: 999,
-                                        focused: on,
-                                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-                                        onTap: () => setState(() => _selectedGroup = g),
-                                        child: Text(g, style: TextStyle(color: on ? c.accent : c.secondary, fontSize: 12)),
-                                      ),
-                                    );
-                                  }).toList(),
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              Expanded(
-                                child: _loadingLiveId == liveSrc.id
-                                    ? Center(
-                                        child: Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            const SizedBox(
-                                              width: 22,
-                                              height: 22,
-                                              child: CircularProgressIndicator(strokeWidth: 2),
-                                            ),
-                                            const SizedBox(height: 10),
-                                            Text(
-                                              '正在加载「${liveSrc.name}」频道…',
-                                              style: TextStyle(color: c.secondary, fontSize: 12.5),
-                                            ),
-                                          ],
-                                        ),
-                                      )
-                                    : filtered.isEmpty && (liveSrc.url?.isNotEmpty ?? false)
-                                        ? Center(
-                                            child: Column(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                Text(
-                                                  '尚未加载该直播源频道',
-                                                  style: TextStyle(color: c.secondary, fontSize: 13),
-                                                ),
-                                                const SizedBox(height: 10),
-                                                YMAsyncButton(
-                                                  label: '加载频道列表',
-                                                  icon: Icons.refresh_rounded,
-                                                  height: 34,
-                                                  onPressed: () => _loadLiveSource(liveSrc.id),
-                                                ),
-                                              ],
-                                            ),
-                                          )
-                                        : ListView.separated(
-                                            itemCount: filtered.length,
-                                            separatorBuilder: (_, _) => Divider(color: c.hairline, height: 1),
-                                            itemBuilder: (_, i) {
-                                              final ch = filtered[i];
-                                              final on = _playingChannel?.url == ch.url;
-                                              return ListTile(
-                                                dense: true,
-                                                contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                                                title: Text(
-                                                  ch.name,
-                                                  maxLines: 1,
-                                                  overflow: TextOverflow.ellipsis,
-                                                  style: TextStyle(
-                                                    color: on ? c.accent : c.text,
-                                                    fontSize: 13.5,
-                                                    fontWeight: on ? FontWeight.w700 : FontWeight.w500,
-                                                  ),
-                                                ),
-                                                trailing: on
-                                                    ? Icon(Icons.equalizer_rounded, color: c.accent, size: 17)
-                                                    : null,
-                                                onTap: () {
-                                                  setState(() => _playingChannel = ch);
-                                                  ctrl.playLiveChannel(ch);
-                                                },
-                                              );
-                                            },
-                                          ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 18),
-                        // Right Live Monitor Stage with 1-click Immersive Theater button!
-                        Expanded(
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(18),
-                            child: Container(
-                              color: Colors.black,
-                              child: _playingChannel == null
-                                  ? Center(
-                                      child: Text('点击左侧频道即刻预览直播（支持双击或按 F 进入沉浸剧场模式）',
-                                          style: TextStyle(color: c.secondary, fontSize: 14)),
-                                    )
-                                  : Stack(
-                                      fit: StackFit.expand,
-                                      children: [
-                                        GestureDetector(
-                                          onDoubleTap: _enterImmersive,
-                                          child: Video(controller: ctrl.videoController),
-                                        ),
-                                        Positioned(
-                                          top: 14,
-                                          right: 14,
-                                          child: YMControlSurface(
-                                            radius: 999,
-                                            height: 34,
-                                            onMedia: true,
-                                            focused: true,
-                                            padding: const EdgeInsets.symmetric(horizontal: 13),
-                                            tooltip: '进入沉浸全屏看电视 (F)',
-                                            onTap: _enterImmersive,
-                                            child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                Icon(Icons.fullscreen_rounded, size: 17, color: c.accent),
-                                                const SizedBox(width: 5),
-                                                Text('沉浸模式',
-                                                    style: TextStyle(color: c.accent, fontSize: 12.5, fontWeight: FontWeight.w700)),
-                                              ],
-                                            ),
-                                          ),
-                                        ),
-                                        Positioned(
-                                          bottom: 14,
-                                          right: 14,
-                                          child: Builder(
-                                            builder: (_) {
-                                              final vol = ctrl.effectiveVideoVolume;
-                                              final muted = ctrl.videoMuted || vol <= 0.001;
-                                              final pct = (vol * 100).round();
-                                              return YMDockSurface(
-                                                radius: 999,
-                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                                child: Row(
-                                                  mainAxisSize: MainAxisSize.min,
-                                                  children: [
-                                                    YMControlSurface(
-                                                      circle: true,
-                                                      width: 28,
-                                                      height: 28,
-                                                      tooltip: muted ? '取消静音 (M)' : '静音 (M)',
-                                                      onTap: ctrl.toggleVideoMute,
-                                                      child: Icon(
-                                                        _volumeIcon(vol, muted),
-                                                        size: 15,
-                                                        color: muted ? c.accent : c.text,
-                                                      ),
-                                                    ),
-                                                    const SizedBox(width: 4),
-                                                    SizedBox(
-                                                      width: 80,
-                                                      child: SliderTheme(
-                                                        data: SliderThemeData(
-                                                          trackHeight: 3,
-                                                          activeTrackColor: c.accent,
-                                                          inactiveTrackColor: Colors.white.withValues(alpha: 0.24),
-                                                          thumbColor: Colors.white,
-                                                          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
-                                                          overlayShape: const RoundSliderOverlayShape(overlayRadius: 10),
-                                                        ),
-                                                        child: Slider(
-                                                          value: vol,
-                                                          onChanged: (v) => ctrl.setVideoVolume(v),
-                                                          onChangeEnd: (v) => ctrl.setVideoVolume(v, persist: true),
-                                                        ),
-                                                      ),
-                                                    ),
-                                                    SizedBox(
-                                                      width: 32,
-                                                      child: Text(
-                                                        '$pct%',
-                                                        textAlign: TextAlign.right,
-                                                        style: IdjFonts.monoStyle(color: c.secondary, fontSize: 11),
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
-                                              );
-                                            },
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+              child: mode == 0
+                  ? _buildVodPane(c, ctrl, vodSites)
+                  : _buildLivePane(c, ctrl, liveSrc, groups, activeGroup, filtered),
             ),
           ],
         ),

@@ -3,7 +3,10 @@ use super::helpers::{
 };
 use super::CoreEngine;
 use crate::crypto_host::decode_bytes;
-use crate::maccms_tvbox::{maccms_category, maccms_detail, maccms_home, maccms_search};
+use crate::maccms_tvbox::{
+    maccms_category, maccms_detail, maccms_home, maccms_search, t4_category, t4_detail, t4_home,
+    t4_play, t4_search,
+};
 use crate::models::{
     ActorProfileResult, ActorRankPage, CategoryDef, CelebrityItem, ComicChapter, ComicImageItem,
     ComicPagesResult, DetailBlock, EpisodeItem, FilterOption, FilterPanelResult, FilterRow, HomeResult,
@@ -21,18 +24,44 @@ use url::Url;
 impl CoreEngine {
     // ==================== Video / ShortDrama / Actor / Filter ====================
 
+
+    /// Looks up a 点播 site and enforces the adult gate + desktop support,
+    /// with explicit reasons instead of silent failures (Android parity:
+    /// adult sites stay hidden until unlocked).
+    fn vod_site(&self, pid: &str) -> Option<Result<MacCmsSite, (String, String)>> {
+        let (site, show_adult) = {
+            let s = self.store.read();
+            (
+                s.state.maccms_sites.iter().find(|x| x.key == pid).cloned(),
+                s.state.settings.show_adult,
+            )
+        };
+        site.map(|site| {
+            if site.adult && !show_adult {
+                return Err(("E_UNSUPPORTED".into(), "成人站点已隐藏".into()));
+            }
+            if !site.supported() {
+                let reason = match site.kind.as_str() {
+                    "jar" => "JAR 站点需要安卓端 Spider 运行时，桌面端暂不支持",
+                    "py" => "Python 站点需要安卓端 Python 运行时，桌面端暂不支持",
+                    "js" => "JS 站点需要安卓端 drpy 运行时，桌面端暂不支持",
+                    _ => "该站点类型桌面端暂不支持",
+                };
+                return Err(("E_UNSUPPORTED".into(), reason.into()));
+            }
+            Ok(site)
+        })
+    }
+
     pub(super) async fn run_plugin_home(&self, pid: &str) -> Result<Value, (String, String)> {
-        if let Some(site) = self
-            .store
-            .read()
-            .state
-            .maccms_sites
-            .iter()
-            .find(|s| s.key == pid)
-            .cloned()
-        {
-            return maccms_home(&site)
-                .await
+        if let Some(site) = self.vod_site(pid) {
+            let site = site?;
+            let result = if site.kind == "t4" {
+                t4_home(&site).await
+            } else {
+                maccms_home(&site).await
+            };
+            return result
                 .map(|mut r| {
                     for it in &mut r.items {
                         it.cover = self.proxy_plain_external_image_if_needed(&it.cover);
@@ -95,17 +124,14 @@ impl CoreEngine {
         session_id: Option<String>,
         seen_ids: Vec<String>,
     ) -> Result<Value, (String, String)> {
-        if let Some(site) = self
-            .store
-            .read()
-            .state
-            .maccms_sites
-            .iter()
-            .find(|s| s.key == pid)
-            .cloned()
-        {
-            return maccms_category(&site, cat_id, page)
-                .await
+        if let Some(site) = self.vod_site(pid) {
+            let site = site?;
+            let result = if site.kind == "t4" {
+                t4_category(&site, cat_id, page).await
+            } else {
+                maccms_category(&site, cat_id, page).await
+            };
+            return result
                 .map(|mut r| {
                     for it in &mut r.items {
                         it.cover = self.proxy_plain_external_image_if_needed(&it.cover);
@@ -480,7 +506,13 @@ impl CoreEngine {
                     .maccms_sites
                     .iter()
                     .filter(|c| {
-                        c.enabled && (!c.adult || allow_adult) && (plugin_id.is_empty() || c.key == plugin_id)
+                        // Explicit single-site search (点播页当前站) works even
+                        // when the site is toggled off for home/search-all.
+                        (c.enabled || !plugin_id.is_empty())
+                            && c.supported()
+                            && c.searchable
+                            && (!c.adult || allow_adult)
+                            && (plugin_id.is_empty() || c.key == plugin_id)
                     })
                     .cloned()
                     .collect()
@@ -489,7 +521,12 @@ impl CoreEngine {
             }
         };
         for site in cms_sites {
-            if let Ok(mut r) = maccms_search(&site, keyword, page).await {
+            let searched = if site.kind == "t4" {
+                t4_search(&site, keyword, page).await
+            } else {
+                maccms_search(&site, keyword, page).await
+            };
+            if let Ok(mut r) = searched {
                 if r.has_more {
                     any_has_more = true;
                 }
@@ -510,17 +547,14 @@ impl CoreEngine {
     }
 
     pub(super) async fn run_detail(&self, pid: &str, id: &str) -> Result<Value, (String, String)> {
-        if let Some(site) = self
-            .store
-            .read()
-            .state
-            .maccms_sites
-            .iter()
-            .find(|s| s.key == pid)
-            .cloned()
-        {
-            return maccms_detail(&site, id)
-                .await
+        if let Some(site) = self.vod_site(pid) {
+            let site = site?;
+            let result = if site.kind == "t4" {
+                t4_detail(&site, id).await
+            } else {
+                maccms_detail(&site, id).await
+            };
+            return result
                 .map(|mut r| {
                     r.cover = self.proxy_plain_external_image_if_needed(&r.cover);
                     json!(r)
@@ -881,6 +915,37 @@ impl CoreEngine {
         ep_id: &str,
         line: &str,
     ) -> Result<Value, (String, String)> {
+        if let Some(site) = self.vod_site(pid) {
+            let site = site?;
+            if site.kind == "t4" {
+                let (url, headers) = t4_play(&site, line, ep_id)
+                    .await
+                    .map_err(|e| ("E_NETWORK".into(), e))?;
+                if !is_safe_playback_url(&url, true) {
+                    return Err(("E_UNSUPPORTED".into(), "T4 站点返回的播放地址不安全，已拦截".into()));
+                }
+                let fmt = if url.to_ascii_lowercase().contains(".m3u8") {
+                    "hls"
+                } else {
+                    "mp4"
+                };
+                return Ok(json!(PlayResult {
+                    streams: vec![StreamItem {
+                        name: "默认画质".into(),
+                        url: url.clone(),
+                        proxied_url: Some(url),
+                        format: fmt.into(),
+                        headers,
+                        key: None,
+                        proxy: None,
+                    }],
+                    subtitles: vec![],
+                    danmaku: vec![],
+                    expires_at: None,
+                    skip_intro_end: None,
+                }));
+            }
+        }
         if ep_id.starts_with("http://") || ep_id.starts_with("https://") {
             let fmt = if ep_id.to_ascii_lowercase().contains(".m3u8") {
                 "hls"

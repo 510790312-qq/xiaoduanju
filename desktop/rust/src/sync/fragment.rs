@@ -22,7 +22,9 @@ pub fn desktop_fragment(store: &LibraryStore) -> Value {
     json!({
         "homePrefs": home_prefs(settings),
         "adultUnlocked": settings.show_adult,
-        "cmsSites": store.state.maccms_sites.iter().map(cms_site).collect::<Vec<_>>(),
+        // Only CMS sites sync in the shared cmsSites shape; T4 / code sites
+        // are desktop-local TVBox records.
+        "cmsSites": store.state.maccms_sites.iter().filter(|s| s.kind.starts_with("cms-")).map(cms_site).collect::<Vec<_>>(),
         "pluginSubscriptions": store
             .state
             .subscriptions

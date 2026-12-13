@@ -357,6 +357,7 @@ impl CoreEngine {
                 adult: c.adult.unwrap_or(false),
                 enabled: true,
                 origin: Some(origin_name.to_string()),
+                ..Default::default()
             });
             added += 1;
         }

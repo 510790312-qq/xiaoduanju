@@ -429,16 +429,18 @@ extension AppControllerPluginsExt on AppController {
     final cfg = res['config'];
     final name = cfg is Map ? (cfg['name'] ?? '').toString().trim() : '';
     final label = name.isEmpty ? '配置' : '「$name」';
+    final unsupported = (res['unsupportedSites'] as num?)?.toInt() ?? 0;
+    final unsupportedNote = unsupported > 0 ? '，其中 $unsupported 个代码站点桌面端暂不支持（点播列表已标注）' : '';
     final added = <String>[
       if (sites > 0) '$sites 个站点',
       if (lives > 0) '$lives 个直播源',
     ];
-    if (added.isNotEmpty) return '已导入$label，新增 ${added.join(" · ")}';
+    if (added.isNotEmpty) return '已导入$label，新增 ${added.join(" · ")}$unsupportedNote';
     final totals = <String>[
       if (totalSites > 0) '$totalSites 个站点',
       if (totalLives > 0) '$totalLives 个直播源',
     ];
-    return '该配置已导入$label${totals.isEmpty ? '' : '（共 ${totals.join(" · ")}）'}，已在 TVBox 页列表中显示';
+    return '该配置已导入$label${totals.isEmpty ? '' : '（共 ${totals.join(" · ")}）'}$unsupportedNote，已在 TVBox 页列表中显示';
   }
 
   Future<void> _ensureTvboxEnabled() async {

@@ -1165,13 +1165,41 @@ class MacCmsSite {
   final bool adult;
   final bool enabled;
 
+  /// TVBox kind wire name: cms-xml | cms-json | t4 | jar | js | py | unsupported.
+  final String kind;
+  final bool searchable;
+  final bool hide;
+
   const MacCmsSite({
     required this.key,
     required this.name,
     required this.api,
     this.adult = false,
     required this.enabled,
+    this.kind = 'cms-json',
+    this.searchable = true,
+    this.hide = false,
   });
+
+  /// Kinds the desktop core can browse / search / play.
+  bool get supported => kind == 'cms-xml' || kind == 'cms-json' || kind == 't4';
+
+  String get kindBadge => switch (kind) {
+    'cms-xml' || 'cms-json' => 'CMS',
+    't4' => 'T4',
+    'jar' => 'JAR',
+    'js' => 'JS',
+    'py' => 'PY',
+    _ => '不支持',
+  };
+
+  String? get unsupportedReason => switch (kind) {
+    'jar' => 'JAR 站点需要安卓端 Spider 运行时，桌面端暂不支持',
+    'py' => 'Python 站点需要安卓端 Python 运行时，桌面端暂不支持',
+    'js' => 'JS 站点需要安卓端 drpy 运行时，桌面端暂不支持',
+    'cms-xml' || 'cms-json' || 't4' => null,
+    _ => '该站点类型桌面端暂不支持',
+  };
 
   factory MacCmsSite.fromJson(Map<String, dynamic> j) => MacCmsSite(
     key: (j['key'] ?? '').toString(),
@@ -1179,6 +1207,9 @@ class MacCmsSite {
     api: (j['api'] ?? '').toString(),
     adult: j['adult'] == true,
     enabled: j['enabled'] != false,
+    kind: (j['kind'] ?? 'cms-json').toString(),
+    searchable: j['searchable'] != false,
+    hide: j['hide'] == true,
   );
 }
 
@@ -1470,6 +1501,8 @@ String danmakuSpeedLabel(double speed) {
 class AppSettings {
   final bool darkMode;
   final bool enableTvbox;
+  final int tvboxMode; // 0 点播 | 1 直播
+  final String tvboxSiteKey;
   final bool enableMaccms;
   final bool enableTelegram;
   final bool showAdult;
@@ -1514,6 +1547,8 @@ class AppSettings {
   const AppSettings({
     this.darkMode = true,
     this.enableTvbox = false,
+    this.tvboxMode = 0,
+    this.tvboxSiteKey = '',
     this.enableMaccms = false,
     this.enableTelegram = true,
     this.showAdult = false,
@@ -1559,6 +1594,8 @@ class AppSettings {
   AppSettings copyWith({
     bool? darkMode,
     bool? enableTvbox,
+    int? tvboxMode,
+    String? tvboxSiteKey,
     bool? enableMaccms,
     bool? enableTelegram,
     bool? showAdult,
@@ -1602,6 +1639,8 @@ class AppSettings {
   }) => AppSettings(
     darkMode: darkMode ?? this.darkMode,
     enableTvbox: enableTvbox ?? this.enableTvbox,
+    tvboxMode: tvboxMode ?? this.tvboxMode,
+    tvboxSiteKey: tvboxSiteKey ?? this.tvboxSiteKey,
     enableMaccms: enableMaccms ?? this.enableMaccms,
     enableTelegram: enableTelegram ?? this.enableTelegram,
     showAdult: showAdult ?? this.showAdult,
@@ -1647,6 +1686,8 @@ class AppSettings {
   Map<String, dynamic> toJson() => {
     'darkMode': darkMode,
     'enableTvbox': enableTvbox,
+    'tvboxMode': tvboxMode,
+    'tvboxSiteKey': tvboxSiteKey,
     'enableMaccms': enableMaccms,
     'enableTelegram': enableTelegram,
     'showAdult': showAdult,
@@ -1702,6 +1743,8 @@ class AppSettings {
   factory AppSettings.fromJson(Map<String, dynamic> j) => AppSettings(
     darkMode: j['darkMode'] != false,
     enableTvbox: j['enableTvbox'] == true,
+    tvboxMode: ((j['tvboxMode'] as num?)?.toInt() ?? 0).clamp(0, 1),
+    tvboxSiteKey: (j['tvboxSiteKey'] ?? '').toString(),
     enableMaccms: j['enableMaccms'] == true,
     enableTelegram: j['enableTelegram'] != false,
     showAdult: j['showAdult'] == true,

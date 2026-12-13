@@ -633,7 +633,95 @@ pub fn extract_tvbox_depot_urls(text: &str, base_url: Option<&str>) -> Vec<(Stri
     out
 }
 
-/// Extracts safe public HTTPS MacCMS (`type: 1`) sites and IPTV/Xiuguo live URLs from a TVBox JSON config.
+/// Site kind wire name, mirroring Android `SiteKind.of(type, api)`.
+pub fn tvbox_site_kind(stype: i64, api: &str) -> &'static str {
+    let path = api
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let query = api
+        .split_once('?')
+        .map(|(_, q)| q.to_ascii_lowercase())
+        .unwrap_or_default();
+    match stype {
+        0 => "cms-xml",
+        1 => "cms-json",
+        4 => "t4",
+        3 => {
+            if api.starts_with("csp_") {
+                "jar"
+            } else if path.ends_with(".py") || api.starts_with("py_") || query.ends_with(".py") {
+                "py"
+            } else if path.ends_with(".js") || query.ends_with(".js") {
+                "js"
+            } else {
+                "unsupported"
+            }
+        }
+        _ => "unsupported",
+    }
+}
+
+fn tvbox_flag(obj: &Value, key: &str) -> bool {
+    // Android `flag()`: absent means true; "0"/"false" (or numeric 0) means false.
+    match obj.get(key) {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_i64() != Some(0),
+        Some(Value::String(v)) => {
+            let v = v.trim();
+            v != "0" && !v.eq_ignore_ascii_case("false")
+        }
+        _ => true,
+    }
+}
+
+fn tvbox_ext_text(v: Option<&Value>) -> String {
+    // Android `ext()`: objects/arrays become compact JSON, else plain text.
+    match v {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.trim().to_string(),
+        Some(other) => other.to_string(),
+    }
+}
+
+fn tvbox_name_is_adult(name: &str) -> bool {
+    // Android ADULT regex: 🔞|18\+|18禁|成人|情色|\bporn\b (case-insensitive).
+    let lower = name.to_ascii_lowercase();
+    name.contains('🔞')
+        || name.contains("18+")
+        || name.contains("18禁")
+        || name.contains("成人")
+        || name.contains("情色")
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|w| w == "porn")
+}
+
+fn tvbox_site_key(kind: &str, api: &str, ext: &str, name: &str) -> String {
+    match kind {
+        // Keep the long-standing CMS key so existing home folders / history match.
+        "cms-xml" | "cms-json" => cms_site_key(api),
+        "t4" => {
+            let digest = Md5::digest(format!("{api}|{ext}").as_bytes());
+            format!("t4_{}", &hex::encode(digest)[..10])
+        }
+        _ => {
+            let digest = Md5::digest(format!("{name}|{api}|{ext}").as_bytes());
+            format!("tv_{}", &hex::encode(digest)[..10])
+        }
+    }
+}
+
+/// Extracts TVBox 点播 sites and IPTV/Xiuguo live URLs from a TVBox JSON config.
+///
+/// Desktop can browse CMS XML (`type: 0`), CMS JSON (`type: 1`) and T4 remote
+/// (`type: 4`) sites over plain HTTP. JAR/JS/Python code sites (`type: 3`)
+/// need the Android spider runtimes, so they are recorded as disabled with
+/// their kind intact: the 点播 list shows them with an explicit unsupported
+/// reason instead of silently dropping them (the old behaviour, which made
+/// imported 点播 sources look unusable).
 pub fn parse_tvbox_json(text: &str) -> Result<(Vec<MacCmsSite>, Vec<(String, String)>), String> {
     parse_tvbox_json_with_base(text, None)
 }
@@ -646,42 +734,71 @@ pub fn parse_tvbox_json_with_base(
 ) -> Result<(Vec<MacCmsSite>, Vec<(String, String)>), String> {
     let cleaned = text.trim_start_matches('\u{FEFF}').trim();
     let val: Value = serde_json::from_str(cleaned).map_err(|e| format!("TVBox JSON 格式无效：{}", e))?;
-    let mut sites = Vec::new();
-    let mut seen_apis = HashSet::new();
+    let mut sites: Vec<MacCmsSite> = Vec::new();
+    let mut seen_keys = HashSet::new();
 
     if let Some(arr) = val.get("sites").and_then(|v| v.as_array()) {
         for s in arr {
-            if sites.len() >= 50 {
+            if sites.len() >= 300 {
                 break;
             }
             let stype = s.get("type").and_then(|v| v.as_i64()).unwrap_or(-1);
-            if stype != 1 {
-                continue;
-            }
-            let raw_api = s.get("api").and_then(|v| v.as_str()).unwrap_or("");
-            let resolved_api = resolve_http_url(base_url, raw_api).unwrap_or_else(|| raw_api.to_string());
-            let api = normalize_maccms_api(&resolved_api);
-            let Ok(u) = Url::parse(&api) else { continue };
-            if u.scheme() != "https" || is_blocked_private_host(u.host_str().unwrap_or("")) {
-                continue;
-            }
-            if !seen_apis.insert(api.clone()) {
-                continue;
-            }
+            let raw_api = s.get("api").and_then(|v| v.as_str()).unwrap_or("").trim();
             let name = s
                 .get("name")
                 .and_then(|v| v.as_str())
-                .unwrap_or("TVBox 站点")
+                .unwrap_or("")
                 .trim()
                 .to_string();
-            let key = cms_site_key(&api);
+            if raw_api.is_empty() && name.is_empty() {
+                continue;
+            }
+            let kind = tvbox_site_kind(stype, raw_api);
+            let ext = tvbox_ext_text(s.get("ext"));
+            let supported = matches!(kind, "cms-xml" | "cms-json" | "t4");
+            let api = if supported {
+                let resolved = resolve_http_url(base_url, raw_api)
+                    .unwrap_or_else(|| raw_api.to_string());
+                // CMS keys/URLs keep the historical normalization; T4 endpoints
+                // keep their own query string (it is part of the interface).
+                let api = if kind == "t4" {
+                    resolved
+                } else {
+                    normalize_maccms_api(&resolved)
+                };
+                let Ok(u) = Url::parse(&api) else { continue };
+                if !matches!(u.scheme(), "http" | "https")
+                    || is_blocked_private_host(u.host_str().unwrap_or(""))
+                {
+                    continue;
+                }
+                api
+            } else {
+                raw_api.to_string()
+            };
+            let display_name = if name.is_empty() {
+                "TVBox 站点".to_string()
+            } else {
+                name.chars().take(60).collect()
+            };
+            let key = tvbox_site_key(kind, &api, &ext, &display_name);
+            if !seen_keys.insert(key.clone()) {
+                continue;
+            }
             sites.push(MacCmsSite {
                 key,
-                name,
+                adult: s.get("adult").and_then(|v| v.as_bool()).unwrap_or(false)
+                    || tvbox_name_is_adult(&display_name),
+                name: display_name,
                 api,
-                adult: false,
-                enabled: true,
+                // Code sites stay disabled so they never enter home/search;
+                // they exist only to be listed with their unsupported reason.
+                enabled: supported,
                 origin: Some("TVBox".to_string()),
+                kind: kind.to_string(),
+                ext,
+                searchable: tvbox_flag(s, "searchable"),
+                hide: s.get("hide").and_then(|v| v.as_i64()) == Some(1),
             });
         }
     }
@@ -956,94 +1073,26 @@ pub async fn maccms_search(site: &MacCmsSite, keyword: &str, page: i32) -> Resul
 pub async fn maccms_detail(site: &MacCmsSite, vod_id: &str) -> Result<MediaDetail, String> {
     let client = maccms_client()?;
     let norm_api = normalize_maccms_api(&site.api);
-    let resp = maccms_fetch(&client, &norm_api, &[("ac", "detail"), ("ids", vod_id)]).await?;
+    let mut resp = maccms_fetch(&client, &norm_api, &[("ac", "detail"), ("ids", vod_id)]).await?;
+    if resp
+        .get("list")
+        .and_then(|v| v.as_array())
+        .is_none_or(|a| a.is_empty())
+    {
+        // XML (`type: 0`) deployments answer detail under `ac=videolist`.
+        if let Ok(alt) = maccms_fetch(&client, &norm_api, &[("ac", "videolist"), ("ids", vod_id)]).await {
+            if alt.get("list").and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty()) {
+                resp = alt;
+            }
+        }
+    }
     let first = resp
         .get("list")
         .and_then(|v| v.as_array())
         .and_then(|a| a.first())
         .ok_or("未找到该剧集详情")?;
 
-    let froms: Vec<&str> = first
-        .get("vod_play_from")
-        .and_then(|v| v.as_str())
-        .unwrap_or("默认线路")
-        .split("$$$")
-        .collect();
-    let urls: Vec<&str> = first
-        .get("vod_play_url")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .split("$$$")
-        .collect();
-
-    let mut lines = Vec::new();
-    for (idx, group_str) in urls.iter().enumerate() {
-        let line_name = froms.get(idx).copied().unwrap_or("线路").trim().to_string();
-        let mut episodes = Vec::new();
-        for seg in group_str.split('#') {
-            let trimmed = seg.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let (ep_name, ep_url) = match trimmed.split_once('$') {
-                Some((n, u)) => (n.trim().to_string(), u.trim().to_string()),
-                None => (format!("第{}集", episodes.len() + 1), trimmed.to_string()),
-            };
-            if ep_url.starts_with("http://") || ep_url.starts_with("https://") {
-                episodes.push(EpisodeItem {
-                    id: ep_url,
-                    name: ep_name,
-                    duration: 0,
-                });
-            }
-        }
-        if !episodes.is_empty() {
-            lines.push(PlayLine {
-                name: line_name,
-                episodes,
-            });
-        }
-    }
-
-    Ok(MediaDetail {
-        id: vod_id.to_string(),
-        plugin_id: site.key.clone(),
-        title: first
-            .get("vod_name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-        cover: first
-            .get("vod_pic")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-        desc: first
-            .get("vod_content")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .replace("<p>", "")
-            .replace("</p>", ""),
-        tags: first
-            .get("vod_class")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect(),
-        actors: first
-            .get("vod_actor")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect(),
-        lines,
-        chapters: Vec::new(),
-        ..Default::default()
-    })
+    Ok(detail_from_vod(site, vod_id, first, false))
 }
 
 fn extract_maccms_items(resp: &Value, plugin_id: &str) -> Vec<MediaItem> {
@@ -1087,6 +1136,262 @@ fn extract_maccms_items(resp: &Value, plugin_id: &str) -> Vec<MediaItem> {
         }
     }
     out
+}
+
+
+// ---------------------------------------------------------------- T4 remote
+
+/// Resolved T4 `extend` payloads keyed by `api|ext` (Android `RemoteSpider.init`
+/// fetches a URL ext once and reuses it for every call).
+static T4_EXTEND: Lazy<RwLock<HashMap<String, String>>> =
+    Lazy::new(|| RwLock::new(HashMap::new()));
+
+async fn t4_extend(client: &reqwest::Client, site: &MacCmsSite) -> String {
+    let ext = site.ext.trim();
+    if ext.is_empty() {
+        return String::new();
+    }
+    if !ext.starts_with("http://") && !ext.starts_with("https://") {
+        return ext.to_string();
+    }
+    let cache_key = format!("{}|{}", site.api, ext);
+    if let Some(hit) = T4_EXTEND.read().get(&cache_key) {
+        return hit.clone();
+    }
+    match client.get(ext).send().await {
+        Ok(resp) if resp.status().is_success() => match resp.text().await {
+            Ok(text) => {
+                let text = text.trim().to_string();
+                T4_EXTEND.write().insert(cache_key, text.clone());
+                text
+            }
+            Err(_) => ext.to_string(),
+        },
+        _ => ext.to_string(),
+    }
+}
+
+/// One T4 / hipy remote call (Android `RemoteSpider.call`): content calls as
+/// query parameters, `extend` appended, form POST when extend is long.
+async fn t4_call(site: &MacCmsSite, params: &[(&str, &str)]) -> Result<Value, String> {
+    let client = maccms_client()?;
+    let extend = t4_extend(&client, site).await;
+    let mut q: Vec<(&str, &str)> = params.to_vec();
+    if !extend.is_empty() {
+        q.push(("extend", extend.as_str()));
+    }
+    let resp = if extend.len() <= 1000 {
+        client.get(&site.api).query(&q).send().await
+    } else {
+        client.post(&site.api).form(&q).send().await
+    }
+    .map_err(|e| format!("T4 站点请求失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("T4 站点 HTTP {}", resp.status().as_u16()));
+    }
+    let body = resp.text().await.map_err(|e| e.to_string())?;
+    let cleaned = body.trim_start_matches('\u{FEFF}').trim();
+    let start = cleaned.find('{').unwrap_or(0);
+    serde_json::from_str::<Value>(&cleaned[start..])
+        .map_err(|_| "T4 站点没有返回有效的 JSON".to_string())
+}
+
+fn t4_categories(resp: &Value) -> Vec<CategoryDef> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(cls) = resp.get("class").and_then(|v| v.as_array()) {
+        for c in cls {
+            let id = val_to_string(c.get("type_id"));
+            let name = val_to_string(c.get("type_name"));
+            if !id.is_empty() && !name.is_empty() && seen.insert(id.clone()) {
+                out.push(CategoryDef {
+                    id,
+                    name,
+                    is_rank: false,
+                    group: None,
+                    is_home: false,
+                });
+            }
+        }
+    }
+    out
+}
+
+pub async fn t4_home(site: &MacCmsSite) -> Result<HomeResult, String> {
+    let resp = t4_call(site, &[("filter", "true")]).await?;
+    let mut categories = vec![CategoryDef {
+        id: "__latest__".to_string(),
+        name: "推荐".to_string(),
+        is_rank: false,
+        group: None,
+        is_home: true,
+    }];
+    categories.extend(t4_categories(&resp));
+    Ok(HomeResult {
+        categories,
+        items: extract_maccms_items(&resp, &site.key),
+    })
+}
+
+pub async fn t4_category(site: &MacCmsSite, type_id: &str, page: i32) -> Result<PageResult, String> {
+    let pg = page.to_string();
+    let resp = if type_id.is_empty() || type_id == "__latest__" {
+        t4_call(site, &[("filter", "true")]).await?
+    } else {
+        use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+        let ext = B64.encode("{}");
+        t4_call(
+            site,
+            &[("ac", "detail"), ("t", type_id), ("pg", &pg), ("ext", &ext)],
+        )
+        .await?
+    };
+    let items = extract_maccms_items(&resp, &site.key);
+    let pagecount = parse_pagecount(&resp);
+    Ok(PageResult {
+        has_more: !items.is_empty() && page < pagecount,
+        items,
+        page,
+        next_offset: None,
+        session_id: None,
+        next_cursor: None,
+    })
+}
+
+pub async fn t4_search(site: &MacCmsSite, keyword: &str, page: i32) -> Result<PageResult, String> {
+    let pg = page.to_string();
+    let mut params = vec![("wd", keyword), ("quick", "false")];
+    if page > 1 {
+        params.push(("pg", &pg));
+    }
+    let resp = t4_call(site, &params).await?;
+    let items = extract_maccms_items(&resp, &site.key);
+    let pagecount = parse_pagecount(&resp);
+    Ok(PageResult {
+        has_more: !items.is_empty() && page < pagecount,
+        items,
+        page,
+        next_offset: None,
+        session_id: None,
+        next_cursor: None,
+    })
+}
+
+/// Shared detail builder for CMS and T4 payloads (same `vod_*` shape).
+/// `keep_opaque_episodes`: T4 episode ids are resolved later via `?play=`,
+/// so non-URL ids must survive; CMS episodes are direct stream URLs.
+fn detail_from_vod(site: &MacCmsSite, vod_id: &str, first: &Value, keep_opaque_episodes: bool) -> MediaDetail {
+    let froms: Vec<&str> = first
+        .get("vod_play_from")
+        .and_then(|v| v.as_str())
+        .unwrap_or("默认线路")
+        .split("$$$")
+        .collect();
+    let urls: Vec<&str> = first
+        .get("vod_play_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .split("$$$")
+        .collect();
+    let mut lines = Vec::new();
+    for (idx, group_str) in urls.iter().enumerate() {
+        let line_name = froms.get(idx).copied().unwrap_or("线路").trim().to_string();
+        let mut episodes = Vec::new();
+        for seg in group_str.split('#') {
+            let trimmed = seg.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let (ep_name, ep_url) = match trimmed.split_once('$') {
+                Some((n, u)) => (n.trim().to_string(), u.trim().to_string()),
+                None => (format!("第{}集", episodes.len() + 1), trimmed.to_string()),
+            };
+            if keep_opaque_episodes
+                || ep_url.starts_with("http://")
+                || ep_url.starts_with("https://")
+            {
+                if !ep_url.is_empty() {
+                    episodes.push(EpisodeItem {
+                        id: ep_url,
+                        name: ep_name,
+                        duration: 0,
+                    });
+                }
+            }
+        }
+        if !episodes.is_empty() {
+            lines.push(PlayLine {
+                name: line_name,
+                episodes,
+            });
+        }
+    }
+    MediaDetail {
+        id: vod_id.to_string(),
+        plugin_id: site.key.clone(),
+        title: val_to_string(first.get("vod_name")),
+        cover: val_to_string(first.get("vod_pic")),
+        desc: val_to_string(first.get("vod_content"))
+            .replace("<p>", "")
+            .replace("</p>", ""),
+        tags: val_to_string(first.get("vod_class"))
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        actors: val_to_string(first.get("vod_actor"))
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        lines,
+        chapters: Vec::new(),
+        ..Default::default()
+    }
+}
+
+pub async fn t4_detail(site: &MacCmsSite, vod_id: &str) -> Result<MediaDetail, String> {
+    let resp = t4_call(site, &[("ac", "detail"), ("ids", vod_id)]).await?;
+    let first = resp
+        .get("list")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .ok_or("未找到该剧集详情")?;
+    Ok(detail_from_vod(site, vod_id, first, true))
+}
+
+/// T4 `playerContent`: returns (stream url, headers) or an explicit error
+/// when the site asks for web-page sniffing (`parse: 1` with a page URL),
+/// which the desktop core does not do.
+pub async fn t4_play(
+    site: &MacCmsSite,
+    flag: &str,
+    episode_id: &str,
+) -> Result<(String, HashMap<String, String>), String> {
+    let resp = t4_call(site, &[("play", episode_id), ("flag", flag)]).await?;
+    let url = val_to_string(resp.get("url"));
+    if url.is_empty() {
+        return Err("T4 站点未返回播放地址".to_string());
+    }
+    let mut headers = HashMap::new();
+    if let Some(h) = resp.get("header").and_then(|v| v.as_object()) {
+        for (k, v) in h {
+            if let Some(vs) = v.as_str() {
+                headers.insert(k.clone(), vs.to_string());
+            }
+        }
+    }
+    let needs_parse = matches!(resp.get("parse"), Some(Value::Number(n)) if n.as_i64() == Some(1))
+        || resp.get("parse").and_then(|v| v.as_str()) == Some("1");
+    let lower = url.to_ascii_lowercase();
+    let direct = lower.contains(".m3u8")
+        || lower.contains(".mp4")
+        || lower.contains(".flv")
+        || lower.contains(".mkv");
+    if needs_parse && !direct {
+        return Err("该线路需要网页嗅探解析，桌面端暂不支持；可换一条线路或在安卓端播放".to_string());
+    }
+    Ok((url, headers))
 }
 
 #[cfg(test)]
@@ -1136,6 +1441,42 @@ mod tests {
         assert_eq!(children.get("1"), Some(&vec!["6".to_string(), "7".to_string()]));
         assert_eq!(children.get("2"), Some(&vec!["13".to_string()]));
         assert!(!children.contains_key("0"));
+    }
+
+
+    #[test]
+    fn parse_tvbox_keeps_all_site_kinds_with_adult_and_hide_flags() {
+        let cfg = r#"{"sites":[
+            {"key":"xml","name":"XML站","type":0,"api":"https://xml.example.com/api.php/provide/vod/at/xml/"},
+            {"key":"json","name":"JSON站","type":1,"api":"http://json.example.com/api.php/provide/vod/"},
+            {"key":"t4","name":"T4站","type":4,"api":"https://t4.example.com/api?x=1","ext":"https://t4.example.com/ext.json","searchable":0},
+            {"key":"jar","name":"JAR站","type":3,"api":"csp_Kuaikan","jar":"https://x.example.com/spider.jar"},
+            {"key":"py","name":"PY站","type":3,"api":"https://x.example.com/py.py"},
+            {"key":"js","name":"JS站","type":3,"api":"https://x.example.com/drpy.js"},
+            {"key":"adult","name":"🔞成人站","type":1,"api":"https://adult.example.com/api.php/provide/vod/"},
+            {"key":"hidden","name":"隐藏站","type":1,"api":"https://hidden.example.com/api.php/provide/vod/","hide":1}
+        ],"lives":[]}"#;
+        let (sites, lives) = parse_tvbox_json(cfg).unwrap();
+        assert!(lives.is_empty());
+        assert_eq!(sites.len(), 8);
+        let by_name = |n: &str| sites.iter().find(|s| s.name.contains(n)).unwrap();
+        assert_eq!(by_name("XML").kind, "cms-xml");
+        assert!(by_name("XML").supported() && by_name("XML").enabled);
+        assert_eq!(by_name("JSON").kind, "cms-json");
+        // http CMS APIs keep the historical https upgrade.
+        assert!(by_name("JSON").api.starts_with("https://"));
+        let t4 = by_name("T4");
+        assert_eq!(t4.kind, "t4");
+        assert!(t4.supported() && t4.enabled && !t4.searchable);
+        assert_eq!(t4.ext, "https://t4.example.com/ext.json");
+        assert!(t4.key.starts_with("t4_"));
+        for (n, kind) in [("JAR", "jar"), ("PY", "py"), ("JS", "js")] {
+            let site = by_name(n);
+            assert_eq!(site.kind, kind);
+            assert!(!site.supported() && !site.enabled, "{n} must stay disabled");
+        }
+        assert!(by_name("成人").adult);
+        assert!(by_name("隐藏").hide);
     }
 
     #[test]

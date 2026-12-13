@@ -212,6 +212,8 @@ fn cms_site(key: &str, f: &Fields) -> MacCmsSite {
         enabled: flag(f, "enabled", true),
         origin: text(f, "origin"),
     }
+
+    ..Default::default()
 }
 
 fn upsert_subscription(list: &mut Vec<PluginSubscription>, url: &str, f: &Fields) {

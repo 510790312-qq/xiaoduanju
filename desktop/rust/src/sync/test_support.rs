@@ -62,6 +62,8 @@ pub fn cms(key: &str, name: &str) -> MacCmsSite {
         enabled: true,
         origin: None,
     }
+
+    ..Default::default()
 }
 
 /// 手机端风格的归档。

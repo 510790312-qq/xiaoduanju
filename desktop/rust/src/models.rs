@@ -964,6 +964,49 @@ pub struct MacCmsSite {
     pub enabled: bool,
     #[serde(default)]
     pub origin: Option<String>,
+    /// TVBox site kind wire name (Android `SiteKind`): "cms-xml" | "cms-json" |
+    /// "t4" | "jar" | "js" | "py" | "unsupported". Desktop can browse the
+    /// first three; code sites (jar/js/py) are recorded so the 点播 list can
+    /// show them with an explicit unsupported reason instead of dropping them.
+    #[serde(default = "default_site_kind")]
+    pub kind: String,
+    /// TVBox `ext` parameter handed to T4 remote sites. Internal only:
+    /// stripped from the UI snapshot (may contain a subscription URL).
+    #[serde(default)]
+    pub ext: String,
+    #[serde(default = "default_true")]
+    pub searchable: bool,
+    /// TVBox `hide: 1` sites stay out of the 点播 picker (Android parity).
+    #[serde(default)]
+    pub hide: bool,
+}
+
+fn default_site_kind() -> String {
+    "cms-json".to_string()
+}
+
+impl Default for MacCmsSite {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            name: String::new(),
+            api: String::new(),
+            adult: false,
+            enabled: true,
+            origin: None,
+            kind: default_site_kind(),
+            ext: String::new(),
+            searchable: true,
+            hide: false,
+        }
+    }
+}
+
+impl MacCmsSite {
+    /// Kinds the desktop core can actually browse / search / play.
+    pub fn supported(&self) -> bool {
+        matches!(self.kind.as_str(), "cms-xml" | "cms-json" | "t4")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1088,6 +1131,12 @@ pub struct AppSettings {
     pub dark_mode: bool,
     #[serde(default)]
     pub enable_tvbox: bool,
+    /// TVBox page mode memory: 0 = 点播, 1 = 直播 (Android hub parity).
+    #[serde(default)]
+    pub tvbox_mode: i32,
+    /// Last selected 点播 site key on the TVBox page.
+    #[serde(default)]
+    pub tvbox_site_key: String,
     #[serde(default)]
     pub enable_maccms: bool,
     #[serde(default = "default_true")]
@@ -1225,6 +1274,8 @@ impl Default for AppSettings {
         Self {
             dark_mode: true,
             enable_tvbox: false,
+            tvbox_mode: 0,
+            tvbox_site_key: String::new(),
             enable_maccms: false,
             enable_telegram: true,
             show_adult: false,

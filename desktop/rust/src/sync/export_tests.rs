@@ -309,6 +309,7 @@ fn cms_sites_dedup_legacy_uuid_against_mobile_md5_and_heal_doubled_remote() {
             adult: false,
             enabled: true,
             origin: Some("订阅".into()),
+            ..Default::default()
         });
     }
 
@@ -461,6 +462,7 @@ fn history_and_favorites_preserve_mobile_portable_sids_and_heal_doubled_remote()
         adult: false,
         enabled: true,
         origin: None,
+        ..Default::default()
     });
 
     // 第 1 轮：手机 168 条同步到 PC，PC 写回云端的 sid 必须与手机便携格式完全一致
@@ -697,6 +699,7 @@ fn library_open_auto_cleans_preexisting_duplicates() {
             adult: false,
             enabled: true,
             origin: None,
+            ..Default::default()
         },
         MacCmsSite {
             key: mkey.clone(),
@@ -705,6 +708,7 @@ fn library_open_auto_cleans_preexisting_duplicates() {
             adult: false,
             enabled: true,
             origin: None,
+            ..Default::default()
         },
     ];
     store.state.history = vec![

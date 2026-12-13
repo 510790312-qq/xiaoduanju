@@ -469,7 +469,7 @@ impl CoreEngine {
                     "plugins": s.state.plugins,
                     "subscriptions": s.state.subscriptions,
                     "musicPlugins": s.state.music_plugins,
-                    "maccmsSites": s.state.maccms_sites,
+                    "maccmsSites": s.state.maccms_sites.iter().map(vod_site_json).collect::<Vec<_>>(),
                     "liveSources": s.state.live_sources,
                     "tvboxConfigs": s.state.tvbox_configs.iter().map(tvbox_config_json).collect::<Vec<_>>(),
                     "history": history,
@@ -1288,6 +1288,7 @@ impl CoreEngine {
                     adult: p.get("adult").and_then(|v| v.as_bool()).unwrap_or(false),
                     enabled: true,
                     origin: Some("manual".into()),
+                    ..Default::default()
                 };
                 let mut s = self.store.write();
                 if let Some(ex) = s
@@ -1682,6 +1683,8 @@ impl CoreEngine {
         if sites.is_empty() && live_urls.is_empty() {
             return Err(("E_PARSE".into(), "配置里没有可导入的站点或直播源".into()));
         }
+        let supported_sites = sites.iter().filter(|x| x.supported()).count();
+        let unsupported_sites = sites.len() - supported_sites;
         let live_url_set: std::collections::HashSet<String> =
             live_urls.iter().map(|(_, u)| u.clone()).collect();
         let (added_sites, added_lives, total_sites, total_lives) =
@@ -1706,6 +1709,7 @@ impl CoreEngine {
         Ok(json!({
             "addedSites": added_sites, "addedLives": added_lives,
             "totalSites": total_sites, "totalLives": total_lives,
+            "supportedSites": supported_sites, "unsupportedSites": unsupported_sites,
             "channelCount": channel_count,
             "alreadyExists": existed || (added_sites == 0 && added_lives == 0),
             "config": tvbox_config_json(&record),
@@ -1722,19 +1726,49 @@ impl CoreEngine {
         let mut added_sites = 0usize;
         let existing_live_urls: std::collections::HashSet<String> = {
             let mut s = self.store.write();
+            let mut changed = false;
             for site in sites {
+                // CMS sites dedup by normalized API (historical key); T4 and
+                // code sites dedup by their derived key (same API with a
+                // different ext is a different site).
                 let norm = normalize_maccms_api(&site.api);
-                if !s
-                    .state
-                    .maccms_sites
-                    .iter()
-                    .any(|x| x.key == site.key || normalize_maccms_api(&x.api) == norm)
-                {
-                    s.state.maccms_sites.push(site);
-                    added_sites += 1;
+                let existing = s.state.maccms_sites.iter_mut().find(|x| {
+                    x.key == site.key
+                        || (site.kind.starts_with("cms-")
+                            && x.kind.starts_with("cms-")
+                            && normalize_maccms_api(&x.api) == norm)
+                });
+                match existing {
+                    Some(x) => {
+                        // Refresh mutable fields so re-import / config refresh
+                        // picks up kind/ext/adult changes for old records.
+                        if x.name != site.name
+                            || x.kind != site.kind
+                            || x.ext != site.ext
+                            || x.adult != site.adult
+                            || x.searchable != site.searchable
+                            || x.hide != site.hide
+                        {
+                            x.name = site.name;
+                            x.kind = site.kind;
+                            x.ext = site.ext;
+                            x.adult = site.adult;
+                            x.searchable = site.searchable;
+                            x.hide = site.hide;
+                            if !x.supported() {
+                                x.enabled = false;
+                            }
+                            changed = true;
+                        }
+                    }
+                    None => {
+                        s.state.maccms_sites.push(site);
+                        added_sites += 1;
+                        changed = true;
+                    }
                 }
             }
-            if added_sites > 0 {
+            if changed {
                 s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
             }
             s.state
@@ -1782,6 +1816,25 @@ impl CoreEngine {
         }
         Ok((added_sites, added_lives, total_sites, total_lives))
     }
+}
+
+
+/// Snapshot-safe view of a 点播 site: `ext` (may hold a subscription URL)
+/// never reaches the UI, and unsupported code sites do not expose their
+/// spider address either. Supported CMS/T4 APIs keep the existing
+///采集站列表 display behaviour.
+fn vod_site_json(site: &MacCmsSite) -> Value {
+    json!({
+        "key": site.key,
+        "name": site.name,
+        "api": if site.supported() { site.api.as_str() } else { "" },
+        "adult": site.adult,
+        "enabled": site.enabled,
+        "origin": site.origin,
+        "kind": site.kind,
+        "searchable": site.searchable,
+        "hide": site.hide,
+    })
 }
 
 /// Snapshot-safe view of an imported config: the subscription URL

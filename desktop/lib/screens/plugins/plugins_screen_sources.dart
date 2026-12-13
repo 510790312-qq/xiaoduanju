@@ -659,7 +659,8 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
 
   Widget _buildMacCmsMode(IdjColors c, AppController ctrl) {
     final q = _cmsSearch.trim().toLowerCase();
-    final filtered = ctrl.maccmsSites.where((s) {
+    final cmsSites = ctrl.maccmsSites.where((s) => s.supported).toList();
+    final filtered = cmsSites.where((s) {
       if (_cmsFilter == 'enabled' && !s.enabled) return false;
       if (_cmsFilter == 'disabled' && s.enabled) return false;
       if (_cmsFilter == 'adult' && !s.adult) return false;
@@ -687,7 +688,7 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
             const SizedBox(width: 10),
             _buildFilterChip(
               c,
-              label: '全部 ${ctrl.maccmsSites.length}',
+              label: '全部 ${cmsSites.length}',
               active: _cmsFilter == 'all',
               onTap: () => _rebuild(() => _cmsFilter = 'all'),
             ),
@@ -706,7 +707,7 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
               active: _cmsFilter == 'disabled',
               onTap: () => _rebuild(() => _cmsFilter = 'disabled'),
             ),
-            if (ctrl.maccmsSites.any((s) => s.adult)) ...[
+            if (cmsSites.any((s) => s.adult)) ...[
               const SizedBox(width: 6),
               _buildFilterChip(
                 c,
@@ -747,7 +748,7 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
         ),
         const SizedBox(height: 12),
         Expanded(
-          child: ctrl.maccmsSites.isEmpty
+          child: cmsSites.isEmpty
               ? _buildEmptyCard(
                   c,
                   icon: Icons.dns_rounded,
@@ -803,7 +804,7 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
                                       style: TextStyle(color: c.text, fontSize: 13.5, fontWeight: FontWeight.w700),
                                     ),
                                     const SizedBox(width: 8),
-                                    _buildMiniTag(c, 'MacCMS', color: c.secondary),
+                                    _buildMiniTag(c, site.kindBadge, color: c.secondary),
                                     if (site.adult) ...[
                                       const SizedBox(width: 6),
                                       _buildMiniTag(c, '18+', color: c.danger),

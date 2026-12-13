@@ -38,7 +38,7 @@ extension AppControllerSourcesExt on AppController {
     }
     if (settings.enableMaccms || settings.enableTvbox) {
       for (final s in maccmsSites) {
-        if (s.enabled && (!s.adult || settings.showAdult)) {
+        if (s.enabled && s.supported && (!s.adult || settings.showAdult)) {
           out.add((s.key, s.name, 'video'));
         }
       }
