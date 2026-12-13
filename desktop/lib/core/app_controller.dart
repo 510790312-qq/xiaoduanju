@@ -80,6 +80,7 @@ class AppController extends ChangeNotifier {
   List<MusicPluginConfig> musicPlugins = [];
   List<MacCmsSite> maccmsSites = [];
   List<LivePlaylistSource> liveSources = [];
+  List<TvboxConfigRecord> tvboxConfigs = [];
   List<WatchProgress> history = [];
   List<FavoriteMedia> favorites = [];
   List<MusicTrack> musicFavorites = [];

@@ -1,8 +1,8 @@
 use crate::maccms_tvbox::{cms_site_key, is_legacy_random_cms_key, normalize_maccms_api};
 use crate::models::{
     AppSettings, FavoriteMedia, InstalledPlugin, LivePlaylistSource, MacCmsSite, MusicPluginConfig,
-    MusicTrack, NasMusicConfig, NovelShelfEntry, PluginAccountProfile, PluginSubscription, WatchProgress,
-    APP_VERSION,
+    MusicTrack, NasMusicConfig, NovelShelfEntry, PluginAccountProfile, PluginSubscription,
+    TvboxConfigRecord, WatchProgress, APP_VERSION,
 };
 use crate::security::{is_safe_plugin_component, is_safe_plugin_entry, plugin_directory_name};
 use crate::sync::doc::{SyncDoc, Tombstones};
@@ -56,6 +56,8 @@ pub struct PersistedState {
     #[serde(default)]
     pub live_sources: Vec<LivePlaylistSource>,
     #[serde(default)]
+    pub tvbox_configs: Vec<TvboxConfigRecord>,
+    #[serde(default)]
     pub history: Vec<WatchProgress>,
     #[serde(default)]
     pub favorites: Vec<FavoriteMedia>,
@@ -88,6 +90,7 @@ impl Default for PersistedState {
             music_plugins: Vec::new(),
             maccms_sites: Vec::new(),
             live_sources: Vec::new(),
+            tvbox_configs: Vec::new(),
             history: Vec::new(),
             favorites: Vec::new(),
             music_favorites: Vec::new(),
@@ -679,6 +682,7 @@ impl LibraryStore {
                 pobj.insert("music".into(), music_obj);
                 pobj.insert("desktopMusicPlugins".into(), json!(self.state.music_plugins));
                 pobj.insert("desktopLiveSources".into(), json!(self.state.live_sources));
+                pobj.insert("desktopTvboxConfigs".into(), json!(self.state.tvbox_configs));
             }
             obj.insert("portable".into(), portable);
         }
@@ -1115,6 +1119,17 @@ impl LibraryStore {
                             .any(|l| l.id == src.id || (src.url.is_some() && l.url == src.url))
                         {
                             self.state.live_sources.push(src);
+                        }
+                    }
+                }
+            }
+            if let Some(arr) = portable.get("desktopTvboxConfigs").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Ok(cfg) = serde_json::from_value::<TvboxConfigRecord>(item.clone()) {
+                        if !self.state.tvbox_configs.iter().any(|c| {
+                            c.id == cfg.id || (cfg.url.is_some() && c.url == cfg.url)
+                        }) {
+                            self.state.tvbox_configs.push(cfg);
                         }
                     }
                 }

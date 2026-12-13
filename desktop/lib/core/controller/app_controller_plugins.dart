@@ -132,8 +132,13 @@ extension AppControllerPluginsExt on AppController {
             url.toLowerCase().endsWith('.m3u8')) {
           importingStatusText = '正在拉取 M3U 直播列表…';
           notifyListeners();
-          await core!.invoke('tvbox.import_m3u', {'url': url, 'name': '订阅直播源'});
-          showToast('已导入 M3U 直播列表');
+          final res = await core!.invoke('tvbox.import_m3u', {
+            'url': url,
+            'name': '订阅直播源',
+            'origin': 'url',
+          }) as Map<String, dynamic>;
+          await _ensureTvboxEnabled();
+          showToast(_tvboxImportToast(res));
         } else if (url.toLowerCase().endsWith('.js') ||
             url.contains('plugins.json')) {
           importingStatusText = '正在下载并校验音乐音源脚本…';
@@ -358,21 +363,26 @@ extension AppControllerPluginsExt on AppController {
           showToast('已导入音乐脚本 ($proto)');
         } else if (lower.endsWith('.m3u') || lower.endsWith('.m3u8')) {
           final content = await File(filePath).readAsString();
-          await core!.invoke('tvbox.import_m3u', {
+          final res = await core!.invoke('tvbox.import_m3u', {
             'content': content,
             'name': fileName,
-          });
+            'origin': 'file',
+          }) as Map<String, dynamic>;
+          await _ensureTvboxEnabled();
           await refreshSnapshot();
-          showToast('已导入本地 M3U 直播源');
+          showToast(_tvboxImportToast(res));
         } else if (lower.endsWith('.json') || lower.endsWith('.txt')) {
           final content = await File(filePath).readAsString();
           if (_looksLikeTvboxOrLive(content)) {
-            await core!.invoke('tvbox.import_json', {
+            final res = await core!.invoke('tvbox.import_json', {
               'content': content,
               'name': fileName,
-            });
+              'origin': 'file',
+            }) as Map<String, dynamic>;
+            await _ensureTvboxEnabled();
+            invalidateDiscoverCaches();
             await refreshSnapshot();
-            showToast('已导入 TVBox / 直播配置');
+            showToast(_tvboxImportToast(res));
           } else {
             await core!.invoke('plugin.install_text', {
               'text': content,
@@ -408,6 +418,35 @@ extension AppControllerPluginsExt on AppController {
         (t.contains('"urls"') && !t.contains('"plugins"'));
   }
 
+  /// Toast text for a TVBox/live import result: distinguishes newly
+  /// added entries from a config that was already imported (dedup
+  /// added nothing, but the config is listed on the TVBox page).
+  String _tvboxImportToast(Map<String, dynamic> res) {
+    final sites = (res['addedSites'] as num?)?.toInt() ?? 0;
+    final lives = (res['addedLives'] as num?)?.toInt() ?? 0;
+    final totalSites = (res['totalSites'] as num?)?.toInt() ?? sites;
+    final totalLives = (res['totalLives'] as num?)?.toInt() ?? lives;
+    final cfg = res['config'];
+    final name = cfg is Map ? (cfg['name'] ?? '').toString().trim() : '';
+    final label = name.isEmpty ? '配置' : '「$name」';
+    final added = <String>[
+      if (sites > 0) '$sites 个站点',
+      if (lives > 0) '$lives 个直播源',
+    ];
+    if (added.isNotEmpty) return '已导入$label，新增 ${added.join(" · ")}';
+    final totals = <String>[
+      if (totalSites > 0) '$totalSites 个站点',
+      if (totalLives > 0) '$totalLives 个直播源',
+    ];
+    return '该配置已导入$label${totals.isEmpty ? '' : '（共 ${totals.join(" · ")}）'}，已在 TVBox 页列表中显示';
+  }
+
+  Future<void> _ensureTvboxEnabled() async {
+    if (!settings.enableTvbox) {
+      await updateSettings(settings.copyWith(enableTvbox: true));
+    }
+  }
+
   Future<bool> importLiveUrl(String rawUrl, {String name = ''}) async {
     final url = rawUrl.trim();
     if (url.isEmpty || core == null) return false;
@@ -416,21 +455,14 @@ extension AppControllerPluginsExt on AppController {
       try {
         final res = await core!.invoke('tvbox.import_json', {
           'url': url,
+          'origin': 'url',
           if (name.trim().isNotEmpty) 'name': name.trim(),
         }) as Map<String, dynamic>;
-        final sites = (res['addedSites'] as num?)?.toInt() ?? 0;
-        final lives = (res['addedLives'] as num?)?.toInt() ?? 0;
-        if (!settings.enableTvbox) {
-          await updateSettings(settings.copyWith(enableTvbox: true));
-        }
+        await _ensureTvboxEnabled();
         invalidateDiscoverCaches();
         await refreshSnapshot();
         await refreshLogs();
-        final parts = <String>[
-          if (sites > 0) '$sites 个站点',
-          if (lives > 0) '$lives 个直播源',
-        ];
-        showToast(parts.isEmpty ? '配置已存在或无可新增项' : '已导入 ${parts.join(" · ")}');
+        showToast(_tvboxImportToast(res));
         ok = true;
       } catch (e) {
         showToast('导入直播源失败：$e');
@@ -458,18 +490,20 @@ extension AppControllerPluginsExt on AppController {
       try {
         final trimmed = text.trim();
         if (trimmed.contains('#EXTM3U') || trimmed.contains('#genre#')) {
-          await core!.invoke('tvbox.import_m3u', {
+          final res = await core!.invoke('tvbox.import_m3u', {
             'content': trimmed,
             'name': '粘贴直播列表',
-          });
-          showToast('已导入直播列表');
+            'origin': 'paste',
+          }) as Map<String, dynamic>;
+          await _ensureTvboxEnabled();
+          showToast(_tvboxImportToast(res));
         } else if (_looksLikeTvboxOrLive(trimmed)) {
           final res = await core!.invoke('tvbox.import_json', {
             'content': trimmed,
+            'origin': 'paste',
           }) as Map<String, dynamic>;
-          final sites = (res['addedSites'] as num?)?.toInt() ?? 0;
-          final lives = (res['addedLives'] as num?)?.toInt() ?? 0;
-          showToast('已导入 TVBox（$sites 个站点 · $lives 个直播源）');
+          await _ensureTvboxEnabled();
+          showToast(_tvboxImportToast(res));
         } else {
           await core!.invoke('plugin.install_text', {
             'text': trimmed,
@@ -498,15 +532,11 @@ extension AppControllerPluginsExt on AppController {
       final trimmed = content.trim();
       final res = await core!.invoke('tvbox.import_json', {
         'content': trimmed,
+        'origin': 'paste',
         if (name.trim().isNotEmpty) 'name': name.trim(),
       }) as Map<String, dynamic>;
-      final sites = (res['addedSites'] as num?)?.toInt() ?? 0;
-      final lives = (res['addedLives'] as num?)?.toInt() ?? 0;
-      final parts = <String>[
-        if (sites > 0) '$sites 个站点',
-        if (lives > 0) '$lives 个直播源',
-      ];
-      showToast(parts.isEmpty ? '已导入直播源' : '已导入 ${parts.join(" · ")}');
+      await _ensureTvboxEnabled();
+      showToast(_tvboxImportToast(res));
       await refreshSnapshot();
       return true;
     } catch (e) {
@@ -523,6 +553,30 @@ extension AppControllerPluginsExt on AppController {
       showToast('已移除直播源');
     } catch (e) {
       showToast('移除失败：$e');
+    }
+  }
+
+  Future<void> removeTvboxConfig(String id) async {
+    if (core == null) return;
+    try {
+      await core!.invoke('tvbox.remove_config', {'id': id});
+      await refreshSnapshot();
+      showToast('已移除该配置记录（已导入的站点/直播源保留）');
+    } catch (e) {
+      showToast('移除失败：$e');
+    }
+  }
+
+  Future<void> refreshTvboxConfig(String id) async {
+    if (core == null) return;
+    try {
+      final res = await core!.invoke('tvbox.refresh_config', {'id': id})
+          as Map<String, dynamic>;
+      invalidateDiscoverCaches();
+      await refreshSnapshot();
+      showToast(_tvboxImportToast(res));
+    } catch (e) {
+      showToast('刷新配置失败：$e');
     }
   }
 

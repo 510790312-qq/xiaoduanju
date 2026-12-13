@@ -992,6 +992,32 @@ pub struct LivePlaylistSource {
     pub updated_at_ms: i64,
 }
 
+/// One imported TVBox / live subscription file or link, kept so the
+/// TVBox page can list what was imported even when every site/live
+/// entry was already present (dedup added nothing) or the config only
+/// contained on-demand sites (which live on the home page, not in the
+/// live list). `url` is internal (refresh only) and is stripped from
+/// snapshots sent to the UI.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TvboxConfigRecord {
+    pub id: String,
+    pub name: String,
+    /// "file" | "url" | "paste"
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub site_count: usize,
+    #[serde(default)]
+    pub live_count: usize,
+    #[serde(default)]
+    pub channel_count: usize,
+    #[serde(default)]
+    pub imported_at_ms: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchProgress {

@@ -1227,6 +1227,58 @@ class LivePlaylistSource {
   );
 }
 
+/// One imported TVBox / live config (file, link or paste), listed on
+/// the TVBox page even when dedup added nothing new. The subscription
+/// URL itself is never sent to the UI — only [hasUrl] for refresh.
+class TvboxConfigRecord {
+  final String id;
+  final String name;
+  final String origin; // file | url | paste
+  final bool hasUrl;
+  final int siteCount;
+  final int liveCount;
+  final int channelCount;
+  final int importedAtMs;
+
+  const TvboxConfigRecord({
+    required this.id,
+    required this.name,
+    required this.origin,
+    required this.hasUrl,
+    required this.siteCount,
+    required this.liveCount,
+    required this.channelCount,
+    required this.importedAtMs,
+  });
+
+  String get originLabel => switch (origin) {
+    'file' => '本地文件',
+    'url' => '在线订阅',
+    _ => '粘贴导入',
+  };
+
+  String get summary {
+    final parts = <String>[
+      originLabel,
+      if (siteCount > 0) '$siteCount 个站点',
+      if (liveCount > 0) '$liveCount 个直播源',
+      if (channelCount > 0) '$channelCount 个频道',
+    ];
+    return parts.join(' · ');
+  }
+
+  factory TvboxConfigRecord.fromJson(Map<String, dynamic> j) => TvboxConfigRecord(
+    id: (j['id'] ?? '').toString(),
+    name: (j['name'] ?? '').toString(),
+    origin: (j['origin'] ?? '').toString(),
+    hasUrl: j['hasUrl'] == true,
+    siteCount: (j['siteCount'] as num?)?.toInt() ?? 0,
+    liveCount: (j['liveCount'] as num?)?.toInt() ?? 0,
+    channelCount: (j['channelCount'] as num?)?.toInt() ?? 0,
+    importedAtMs: (j['importedAtMs'] as num?)?.toInt() ?? 0,
+  );
+}
+
 class WatchProgress {
   final String sid;
   final String pluginId;

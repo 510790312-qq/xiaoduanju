@@ -72,14 +72,21 @@ class IDuanJuDesktopApp extends StatelessWidget {
           dark ? const Color(0xFF0A0A0C) : const Color(0xFFF6F5F1),
         );
         final preset = controller.settings.fontPreset;
-        return MaterialApp(
-          title: 'X短剧',
-          debugShowCheckedModeBanner: false,
-          scrollBehavior: const DesktopScrollBehavior(),
-          themeMode: dark ? ThemeMode.dark : ThemeMode.light,
-          theme: _buildTheme(Brightness.light, preset),
-          darkTheme: _buildTheme(Brightness.dark, preset),
-          home: DesktopShell(ctrl: controller),
+        // Scope above MaterialApp so Navigator-overlay surfaces
+        // (dialogs, menus) also resolve context.idj to the active
+        // palette instead of the dark fallback — previously the
+        // subscription detail dialog stayed dark in 暖纸昼光 mode.
+        return IdjThemeScope(
+          colors: dark ? IdjColors.darkPalette : IdjColors.lightPalette,
+          child: MaterialApp(
+            title: 'X短剧',
+            debugShowCheckedModeBanner: false,
+            scrollBehavior: const DesktopScrollBehavior(),
+            themeMode: dark ? ThemeMode.dark : ThemeMode.light,
+            theme: _buildTheme(Brightness.light, preset),
+            darkTheme: _buildTheme(Brightness.dark, preset),
+            home: DesktopShell(ctrl: controller),
+          ),
         );
       },
     );

@@ -5,7 +5,8 @@ use crate::maccms_tvbox::{
 };
 use crate::models::{
     CoreLogEntry, FavoriteMedia, LivePlaylistSource, MacCmsSite, MusicPluginConfig, MusicTrack,
-    NasMusicConfig, NovelShelfEntry, PluginType, RpcResponse, WatchProgress, WebDavConfig, APP_VERSION,
+    NasMusicConfig, NovelShelfEntry, PluginType, RpcResponse, TvboxConfigRecord, WatchProgress,
+    WebDavConfig, APP_VERSION,
     PLUGIN_COMPAT_VERSION,
 };
 use crate::music_runtime::nas_fetch_tracks;
@@ -470,6 +471,7 @@ impl CoreEngine {
                     "musicPlugins": s.state.music_plugins,
                     "maccmsSites": s.state.maccms_sites,
                     "liveSources": s.state.live_sources,
+                    "tvboxConfigs": s.state.tvbox_configs.iter().map(tvbox_config_json).collect::<Vec<_>>(),
                     "history": history,
                     "favorites": favorites,
                     "musicFavorites": s.state.music_favorites,
@@ -1332,125 +1334,96 @@ impl CoreEngine {
             "tvbox.import_m3u" => {
                 let name = str_p("name");
                 let raw_url = str_p("url");
+                let origin = tvbox_origin(&str_p("origin"), &raw_url);
                 let content = if !raw_url.is_empty() {
                     fetch_tvbox_text(&raw_url).await?
                 } else {
                     str_p("content")
                 };
                 let channels = parse_live_channels(&content);
-                if !channels.is_empty() {
-                    let src = LivePlaylistSource {
-                        id: format!("live_{}", uuid::Uuid::new_v4().simple()),
-                        name: if name.is_empty() {
-                            live_title_from_url(&raw_url, "自定义直播列表")
-                        } else {
-                            name
-                        },
-                        url: if raw_url.is_empty() { None } else { Some(raw_url) },
-                        channels,
-                        updated_at_ms: chrono::Utc::now().timestamp_millis(),
-                    };
-                    let mut s = self.store.write();
-                    if let Some(ref u) = src.url {
-                        s.state
-                            .live_sources
-                            .retain(|x| x.url.as_deref() != Some(u.as_str()));
-                    }
-                    s.state.live_sources.push(src.clone());
-                    s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
-                    return Ok(json!(src));
+                if channels.is_empty() {
+                    // Not a playlist after all — treat as a TVBox config.
+                    return self
+                        .import_tvbox_content(&name, &origin, &raw_url, &content)
+                        .await;
                 }
-                let base = if raw_url.is_empty() {
-                    None
+                let channel_count = channels.len();
+                let display_name = if name.is_empty() {
+                    live_title_from_url(&raw_url, "自定义直播列表")
                 } else {
-                    Some(raw_url.as_str())
+                    name.clone()
                 };
-                let (sites, live_urls) = parse_tvbox_json_with_base(&content, base)
-                    .map_err(|_| ("E_PARSE".into(), "未解析到有效直播频道".into()))?;
-                if sites.is_empty() && live_urls.is_empty() {
-                    return Err(("E_PARSE".into(), "未解析到有效直播频道".into()));
+                let src = LivePlaylistSource {
+                    id: format!("live_{}", uuid::Uuid::new_v4().simple()),
+                    name: display_name.clone(),
+                    url: if raw_url.is_empty() { None } else { Some(raw_url.clone()) },
+                    channels,
+                    updated_at_ms: chrono::Utc::now().timestamp_millis(),
+                };
+                {
+                    let mut s = self.store.write();
+                    // Re-importing the same link/file replaces the old
+                    // entry instead of stacking duplicates.
+                    s.state.live_sources.retain(|x| {
+                        !(match (&src.url, &x.url) {
+                            (Some(u), Some(xu)) => xu == u,
+                            (None, None) => x.name == src.name,
+                            _ => false,
+                        })
+                    });
+                    s.state.live_sources.push(src);
+                    s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
                 }
-                let (added_sites, added_lives) = self.register_tvbox_entries(sites, live_urls).await?;
-                Ok(json!({ "addedSites": added_sites, "addedLives": added_lives }))
+                let (record, existed) = self.record_tvbox_config(
+                    &display_name,
+                    &origin,
+                    if raw_url.is_empty() { None } else { Some(raw_url.as_str()) },
+                    0,
+                    1,
+                    channel_count,
+                )?;
+                Ok(json!({
+                    "addedSites": 0, "addedLives": 1,
+                    "totalSites": 0, "totalLives": 1,
+                    "channelCount": channel_count,
+                    "alreadyExists": existed,
+                    "config": tvbox_config_json(&record),
+                }))
             }
             "tvbox.import_json" => {
                 let name = str_p("name");
                 let raw_url = str_p("url");
+                let origin = tvbox_origin(&str_p("origin"), &raw_url);
                 let content = if !raw_url.is_empty() {
                     fetch_tvbox_text(&raw_url).await?
                 } else {
                     str_p("content")
                 };
-                let direct_channels = parse_live_channels(&content);
-                if !direct_channels.is_empty() {
-                    let src = LivePlaylistSource {
-                        id: format!("live_{}", uuid::Uuid::new_v4().simple()),
-                        name: if name.is_empty() {
-                            live_title_from_url(&raw_url, "自定义直播列表")
-                        } else {
-                            name
-                        },
-                        url: if raw_url.is_empty() { None } else { Some(raw_url) },
-                        channels: direct_channels,
-                        updated_at_ms: chrono::Utc::now().timestamp_millis(),
-                    };
-                    let mut s = self.store.write();
-                    if let Some(ref u) = src.url {
-                        s.state
-                            .live_sources
-                            .retain(|x| x.url.as_deref() != Some(u.as_str()));
-                    }
-                    s.state.live_sources.push(src);
-                    s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
-                    return Ok(json!({ "addedSites": 0, "addedLives": 1 }));
-                }
-                let base = if raw_url.is_empty() {
-                    None
-                } else {
-                    Some(raw_url.as_str())
+                self.import_tvbox_content(&name, &origin, &raw_url, &content)
+                    .await
+            }
+            "tvbox.remove_config" => {
+                let id = str_p("id");
+                let mut s = self.store.write();
+                s.state.tvbox_configs.retain(|x| x.id != id);
+                s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+                Ok(json!(true))
+            }
+            "tvbox.refresh_config" => {
+                let id = str_p("id");
+                let target = {
+                    let s = self.store.read();
+                    s.state
+                        .tvbox_configs
+                        .iter()
+                        .find(|x| x.id == id)
+                        .map(|x| (x.name.clone(), x.url.clone()))
                 };
-                let (mut sites, mut live_urls) =
-                    parse_tvbox_json_with_base(&content, base).map_err(|e| ("E_PARSE".into(), e))?;
-                if sites.is_empty() && live_urls.is_empty() {
-                    let depot_urls = extract_tvbox_depot_urls(&content, base);
-                    for (_, sub_url) in depot_urls.into_iter().take(3) {
-                        if let Ok(sub_text) = fetch_tvbox_text(&sub_url).await {
-                            let sub_chs = parse_live_channels(&sub_text);
-                            if !sub_chs.is_empty() {
-                                let src = LivePlaylistSource {
-                                    id: format!("live_{}", uuid::Uuid::new_v4().simple()),
-                                    name: live_title_from_url(&sub_url, "多仓直播源"),
-                                    url: Some(sub_url),
-                                    channels: sub_chs,
-                                    updated_at_ms: chrono::Utc::now().timestamp_millis(),
-                                };
-                                let mut s = self.store.write();
-                                if let Some(ref u) = src.url {
-                                    s.state
-                                        .live_sources
-                                        .retain(|x| x.url.as_deref() != Some(u.as_str()));
-                                }
-                                s.state.live_sources.push(src);
-                                s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
-                                return Ok(json!({ "addedSites": 0, "addedLives": 1 }));
-                            }
-                            if let Ok((sub_sites, sub_lives)) =
-                                parse_tvbox_json_with_base(&sub_text, Some(sub_url.as_str()))
-                            {
-                                if !sub_sites.is_empty() || !sub_lives.is_empty() {
-                                    sites = sub_sites;
-                                    live_urls = sub_lives;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-                if sites.is_empty() && live_urls.is_empty() {
-                    return Err(("E_PARSE".into(), "配置里没有可导入的站点或直播源".into()));
-                }
-                let (added_sites, added_lives) = self.register_tvbox_entries(sites, live_urls).await?;
-                Ok(json!({ "addedSites": added_sites, "addedLives": added_lives }))
+                let Some((name, Some(url))) = target else {
+                    return Err(("E_INVALID".into(), "该配置没有在线订阅地址，无法刷新".into()));
+                };
+                let content = fetch_tvbox_text(&url).await?;
+                self.import_tvbox_content(&name, "url", &url, &content).await
             }
             "tvbox.load_live" => {
                 let id = str_p("id");
@@ -1542,11 +1515,210 @@ impl CoreEngine {
         }
     }
 
+
+    /// Records (or updates) one imported TVBox/live config so it stays
+    /// listed on the TVBox page even if dedup added nothing new.
+    /// Returns the record and whether it already existed.
+    fn record_tvbox_config(
+        &self,
+        name: &str,
+        origin: &str,
+        url: Option<&str>,
+        site_count: usize,
+        live_count: usize,
+        channel_count: usize,
+    ) -> Result<(TvboxConfigRecord, bool), (String, String)> {
+        let display_name = if name.trim().is_empty() {
+            match url {
+                Some(u) => live_title_from_url(u, "TVBox 配置"),
+                None => "TVBox 配置".to_string(),
+            }
+        } else {
+            name.trim().to_string()
+        };
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut s = self.store.write();
+        let existing = s.state.tvbox_configs.iter_mut().find(|x| match (url, &x.url) {
+            (Some(u), Some(xu)) => xu == u,
+            (None, None) => x.name == display_name,
+            _ => false,
+        });
+        let (record, existed) = match existing {
+            Some(rec) => {
+                rec.name = display_name;
+                rec.origin = origin.to_string();
+                rec.site_count = site_count;
+                rec.live_count = live_count;
+                rec.channel_count = channel_count;
+                rec.imported_at_ms = now;
+                (rec.clone(), true)
+            }
+            None => {
+                let rec = TvboxConfigRecord {
+                    id: format!("cfg_{}", uuid::Uuid::new_v4().simple()),
+                    name: display_name,
+                    origin: origin.to_string(),
+                    url: url.map(|u| u.to_string()),
+                    site_count,
+                    live_count,
+                    channel_count,
+                    imported_at_ms: now,
+                };
+                s.state.tvbox_configs.push(rec.clone());
+                (rec, false)
+            }
+        };
+        s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+        Ok((record, existed))
+    }
+
+    /// Shared TVBox config import (file / URL / paste / refresh):
+    /// extracts on-demand sites + live lists, registers them with
+    /// dedup, and always records the config itself for display.
+    async fn import_tvbox_content(
+        &self,
+        name: &str,
+        origin: &str,
+        raw_url: &str,
+        content: &str,
+    ) -> Result<Value, (String, String)> {
+        let record_url = if raw_url.is_empty() { None } else { Some(raw_url) };
+        let direct_channels = parse_live_channels(content);
+        if !direct_channels.is_empty() {
+            let channel_count = direct_channels.len();
+            let display_name = if name.is_empty() {
+                live_title_from_url(raw_url, "自定义直播列表")
+            } else {
+                name.to_string()
+            };
+            let src = LivePlaylistSource {
+                id: format!("live_{}", uuid::Uuid::new_v4().simple()),
+                name: display_name.clone(),
+                url: record_url.map(|u| u.to_string()),
+                channels: direct_channels,
+                updated_at_ms: chrono::Utc::now().timestamp_millis(),
+            };
+            {
+                let mut s = self.store.write();
+                s.state.live_sources.retain(|x| {
+                    !(match (&src.url, &x.url) {
+                        (Some(u), Some(xu)) => xu == u,
+                        (None, None) => x.name == src.name,
+                        _ => false,
+                    })
+                });
+                s.state.live_sources.push(src);
+                s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+            }
+            let (record, existed) =
+                self.record_tvbox_config(&display_name, origin, record_url, 0, 1, channel_count)?;
+            return Ok(json!({
+                "addedSites": 0, "addedLives": 1,
+                "totalSites": 0, "totalLives": 1,
+                "channelCount": channel_count,
+                "alreadyExists": existed,
+                "config": tvbox_config_json(&record),
+            }));
+        }
+        let base = record_url;
+        let (mut sites, mut live_urls) =
+            parse_tvbox_json_with_base(content, base).map_err(|e| ("E_PARSE".into(), e))?;
+        if sites.is_empty() && live_urls.is_empty() {
+            // Multi-repo (depot) config: follow the first sub-configs.
+            for (_, sub_url) in extract_tvbox_depot_urls(content, base).into_iter().take(3) {
+                let Ok(sub_text) = fetch_tvbox_text(&sub_url).await else {
+                    continue;
+                };
+                let sub_chs = parse_live_channels(&sub_text);
+                if !sub_chs.is_empty() {
+                    let channel_count = sub_chs.len();
+                    let display_name = if name.is_empty() {
+                        live_title_from_url(&sub_url, "多仓直播源")
+                    } else {
+                        name.to_string()
+                    };
+                    let src = LivePlaylistSource {
+                        id: format!("live_{}", uuid::Uuid::new_v4().simple()),
+                        name: display_name.clone(),
+                        url: Some(sub_url.clone()),
+                        channels: sub_chs,
+                        updated_at_ms: chrono::Utc::now().timestamp_millis(),
+                    };
+                    {
+                        let mut s = self.store.write();
+                        s.state
+                            .live_sources
+                            .retain(|x| x.url.as_deref() != Some(sub_url.as_str()));
+                        s.state.live_sources.push(src);
+                        s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+                    }
+                    let (record, existed) = self.record_tvbox_config(
+                        &display_name,
+                        origin,
+                        record_url,
+                        0,
+                        1,
+                        channel_count,
+                    )?;
+                    return Ok(json!({
+                        "addedSites": 0, "addedLives": 1,
+                        "totalSites": 0, "totalLives": 1,
+                        "channelCount": channel_count,
+                        "alreadyExists": existed,
+                        "config": tvbox_config_json(&record),
+                    }));
+                }
+                if let Ok((sub_sites, sub_lives)) =
+                    parse_tvbox_json_with_base(&sub_text, Some(sub_url.as_str()))
+                {
+                    if !sub_sites.is_empty() || !sub_lives.is_empty() {
+                        sites = sub_sites;
+                        live_urls = sub_lives;
+                        break;
+                    }
+                }
+            }
+        }
+        if sites.is_empty() && live_urls.is_empty() {
+            return Err(("E_PARSE".into(), "配置里没有可导入的站点或直播源".into()));
+        }
+        let live_url_set: std::collections::HashSet<String> =
+            live_urls.iter().map(|(_, u)| u.clone()).collect();
+        let (added_sites, added_lives, total_sites, total_lives) =
+            self.register_tvbox_entries(sites, live_urls).await?;
+        let channel_count = {
+            let s = self.store.read();
+            s.state
+                .live_sources
+                .iter()
+                .filter(|x| x.url.as_ref().is_some_and(|u| live_url_set.contains(u)))
+                .map(|x| x.channels.len())
+                .sum::<usize>()
+        };
+        let (record, existed) = self.record_tvbox_config(
+            name,
+            origin,
+            record_url,
+            total_sites,
+            total_lives,
+            channel_count,
+        )?;
+        Ok(json!({
+            "addedSites": added_sites, "addedLives": added_lives,
+            "totalSites": total_sites, "totalLives": total_lives,
+            "channelCount": channel_count,
+            "alreadyExists": existed || (added_sites == 0 && added_lives == 0),
+            "config": tvbox_config_json(&record),
+        }))
+    }
+
     async fn register_tvbox_entries(
         &self,
         sites: Vec<MacCmsSite>,
         live_urls: Vec<(String, String)>,
-    ) -> Result<(usize, usize), (String, String)> {
+    ) -> Result<(usize, usize, usize, usize), (String, String)> {
+        let total_sites = sites.len();
+        let total_lives = live_urls.len();
         let mut added_sites = 0usize;
         let existing_live_urls: std::collections::HashSet<String> = {
             let mut s = self.store.write();
@@ -1608,7 +1780,30 @@ impl CoreEngine {
             }
             s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
         }
-        Ok((added_sites, added_lives))
+        Ok((added_sites, added_lives, total_sites, total_lives))
+    }
+}
+
+/// Snapshot-safe view of an imported config: the subscription URL
+/// itself is never sent to the UI (only whether refresh is possible).
+fn tvbox_config_json(rec: &TvboxConfigRecord) -> Value {
+    json!({
+        "id": rec.id,
+        "name": rec.name,
+        "origin": rec.origin,
+        "hasUrl": rec.url.as_ref().is_some_and(|u| !u.trim().is_empty()),
+        "siteCount": rec.site_count,
+        "liveCount": rec.live_count,
+        "channelCount": rec.channel_count,
+        "importedAtMs": rec.imported_at_ms,
+    })
+}
+
+fn tvbox_origin(raw: &str, raw_url: &str) -> String {
+    match raw.trim() {
+        "file" | "url" | "paste" => raw.trim().to_string(),
+        _ if !raw_url.trim().is_empty() => "url".to_string(),
+        _ => "paste".to_string(),
     }
 }
 

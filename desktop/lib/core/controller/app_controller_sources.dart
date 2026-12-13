@@ -961,6 +961,9 @@ extension AppControllerSourcesExt on AppController {
     liveSources = ((data['liveSources'] as List?) ?? const [])
         .map((e) => LivePlaylistSource.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
+    tvboxConfigs = ((data['tvboxConfigs'] as List?) ?? const [])
+        .map((e) => TvboxConfigRecord.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
     history = ((data['history'] as List?) ?? const [])
         .map((e) => WatchProgress.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();

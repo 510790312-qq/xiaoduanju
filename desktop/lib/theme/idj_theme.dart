@@ -363,18 +363,31 @@ class IdjLayoutMetrics {
   /// text width (icon + gap + label + item padding), so the rail is
   /// exactly as wide as its content needs — it does not grow with the
   /// window. [labelStyle] must match the rendered label style.
-  double railExpandedWidthFor(Iterable<String> labels, TextStyle labelStyle) {
+  double railExpandedWidthFor(
+    Iterable<String> labels,
+    TextStyle labelStyle, {
+    TextScaler textScaler = TextScaler.noScaling,
+  }) {
     var widest = 0.0;
     for (final label in labels) {
       final painter = TextPainter(
         text: TextSpan(text: label, style: labelStyle),
         textDirection: TextDirection.ltr,
+        textScaler: textScaler,
         maxLines: 1,
       )..layout();
       if (painter.width > widest) widest = painter.width;
       painter.dispose();
     }
-    return railItemHorizontalPadding * 2 + railIconSize + railIconLabelGap + widest.ceilToDouble();
+    // Safety margin: the measured style must carry the app font (the
+    // caller merges DefaultTextStyle), and bold Latin labels such as
+    // "TVBox" render wider than a default-font measurement — without
+    // headroom they were ellipsized to "TVB…".
+    return railItemHorizontalPadding * 2 +
+        railIconSize +
+        railIconLabelGap +
+        widest.ceilToDouble() +
+        12;
   }
 
   /// Rail item height fitted to [itemCount] so the whole rail (items +

@@ -358,7 +358,12 @@ extension _DesktopShellChromeExt on _DesktopShellState {
     final railWidth = expanded
         ? metrics.railExpandedWidthFor(
             items.map((it) => it.$3),
-            TextStyle(fontSize: metrics.railLabelFontSize, fontWeight: FontWeight.w700),
+            // Merge the ambient style so measurement uses the app font
+            // family/fallbacks and the selected (bold) weight.
+            DefaultTextStyle.of(context).style.merge(
+              TextStyle(fontSize: metrics.railLabelFontSize, fontWeight: FontWeight.w700),
+            ),
+            textScaler: MediaQuery.textScalerOf(context),
           )
         : metrics.railWidthCollapsed;
     final itemHeight = metrics.railItemHeightFor(items.length);
@@ -403,6 +408,7 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                                 child: Text(
                                   it.$3,
                                   maxLines: 1,
+                                  softWrap: false,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     color: active ? c.accent : c.text,

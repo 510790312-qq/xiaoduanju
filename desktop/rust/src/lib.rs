@@ -712,6 +712,25 @@ mod tests {
         assert_eq!(snap_live.len(), 1);
         assert_eq!(snap_live[0]["name"], "秀果测试");
         assert_eq!(snap_live[0]["channels"].as_array().unwrap().len(), 1);
+        // Imported config is recorded for display (URL never exposed),
+        // and re-importing the same file updates it instead of
+        // stacking a duplicate live source / config row.
+        let snap_cfg = eng.invoke("library.snapshot", json!({})).data.unwrap()["tvboxConfigs"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(snap_cfg.len(), 1);
+        assert_eq!(snap_cfg[0]["name"], "秀果测试");
+        assert_eq!(snap_cfg[0]["channelCount"], json!(1));
+        assert!(snap_cfg[0].get("url").is_none());
+        let imp_again = eng.invoke(
+            "tvbox.import_json",
+            json!({ "content": zhubo, "name": "秀果测试", "origin": "file" }),
+        );
+        assert!(imp_again.ok, "re-import failed: {:?}", imp_again.error);
+        let snap2 = eng.invoke("library.snapshot", json!({})).data.unwrap();
+        assert_eq!(snap2["liveSources"].as_array().unwrap().len(), 1);
+        assert_eq!(snap2["tvboxConfigs"].as_array().unwrap().len(), 1);
         let mf_js = r#"
             module.exports = {
               platform: "测试音乐源",

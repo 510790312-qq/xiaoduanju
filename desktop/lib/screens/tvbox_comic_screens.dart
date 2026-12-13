@@ -35,6 +35,20 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
   Timer? _hudTimer;
 
   @override
+  void initState() {
+    super.initState();
+    // A live source imported earlier may have no channels loaded yet
+    // (only the first one is fetched eagerly at import time).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.ctrl.liveSources.isEmpty) return;
+      final src = widget.ctrl.liveSources.first;
+      if (src.channels.isEmpty && (src.url?.isNotEmpty ?? false)) {
+        unawaited(_loadLiveSource(src.id));
+      }
+    });
+  }
+
+  @override
   void dispose() {
     _hudTimer?.cancel();
     _sourceSearchCtrl.dispose();
@@ -65,10 +79,17 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
   }
 
   Future<void> _openAddLiveDialog() async {
-    await showDialog<bool>(
+    final imported = await showDialog<bool>(
       context: context,
       builder: (_) => AddLiveSourceDialog(ctrl: widget.ctrl),
     );
+    if (imported != true || !mounted) return;
+    // Jump to the newest live source and load its channels right away
+    // so a successful import is immediately visible.
+    final sources = widget.ctrl.liveSources;
+    if (sources.isNotEmpty) {
+      _selectLiveSource(sources.length - 1, sources.last);
+    }
   }
 
   void _flashHud() {
@@ -573,7 +594,9 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
           children: [
             YMDoodleSectionHeader(
               title: 'TVBox 与直播',
-              note: ctrl.liveSources.isEmpty ? null : '${ctrl.liveSources.length} 个直播列表',
+              note: ctrl.tvboxConfigs.isEmpty && ctrl.liveSources.isEmpty
+                  ? null
+                  : '${ctrl.tvboxConfigs.length} 个已导入配置 · ${ctrl.liveSources.length} 个直播列表',
               trailing: YMAsyncButton(
                 label: '导入直播源 / TVBox',
                 icon: Icons.add_rounded,
@@ -583,6 +606,77 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                 onPressed: _openAddLiveDialog,
               ),
             ),
+            if (ctrl.tvboxConfigs.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(
+                '已导入配置',
+                style: TextStyle(color: c.secondary, fontSize: 12, fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 6),
+              HorizontalWheelScrollView(
+                height: 52,
+                child: Row(
+                  children: [
+                    for (final cfg in ctrl.tvboxConfigs)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: YMControlSurface(
+                          radius: 14,
+                          height: 50,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.description_outlined, size: 18, color: c.accent),
+                              const SizedBox(width: 8),
+                              Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    cfg.name.isEmpty ? '未命名配置' : cfg.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: c.text,
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  Text(
+                                    cfg.summary,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(color: c.tertiary, fontSize: 11),
+                                  ),
+                                ],
+                              ),
+                              if (cfg.hasUrl) ...[
+                                const SizedBox(width: 8),
+                                GestureDetector(
+                                  onTap: () => ctrl.refreshTvboxConfig(cfg.id),
+                                  child: Tooltip(
+                                    message: '刷新该订阅配置',
+                                    child: Icon(Icons.refresh_rounded, size: 15, color: c.secondary),
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(width: 6),
+                              GestureDetector(
+                                onTap: () => ctrl.removeTvboxConfig(cfg.id),
+                                child: Tooltip(
+                                  message: '移除配置记录（站点/直播源保留）',
+                                  child: Icon(Icons.close_rounded, size: 15, color: c.tertiary),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
             if (ctrl.liveSources.isNotEmpty) ...[
               if (ctrl.liveSources.length > 8) ...[
                 const SizedBox(height: 10),
@@ -661,7 +755,9 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
-                            '暂无直播列表，点击下方按钮导入 M3U / TVBox 配置，或直接拖入 .m3u / .json 文件',
+                            ctrl.tvboxConfigs.isEmpty
+                                ? '暂无直播列表，点击下方按钮导入 M3U / TVBox 配置，或直接拖入 .m3u / .json 文件'
+                                : '已导入的配置没有直播列表，其中的站点已加入首页片源；可再导入 M3U / TVBox 直播配置',
                             style: TextStyle(color: c.secondary, fontSize: 14),
                           ),
                           const SizedBox(height: 14),
