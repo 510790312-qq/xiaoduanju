@@ -2301,12 +2301,16 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
       if (mode == 1 && liveSources.isEmpty && vodSites.isNotEmpty) mode = 0;
     }
 
-    // Standard Split Channel-List + Preview Monitor Mode
+    // Standard Split Channel-List + Preview Monitor Mode.
+    // TVBox 页顶栏已去掉全局搜索栏，内容整体上挪：顶部只留与首页文件夹条
+    // 相同的 2px 间距（按自适应顶栏高度算，小窗口也同步上挪），不再预留
+    // 通用 contentTop 的 8px 空白；顶栏本身高度不变，内容不会被其遮挡。
+    final metrics = IdjLayout.of(context);
     return Focus(
       focusNode: _focusNode,
       onKeyEvent: (n, e) => _handleKey(n, e, filtered),
       child: Padding(
-        padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, IdjLayout.contentTop, IdjLayout.contentRight, 24),
+        padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, metrics.titlebarHeight + 2, IdjLayout.contentRight, 24),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -2355,7 +2359,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
               ],
             ),
             if (ctrl.tvboxConfigs.isNotEmpty || _hasLegacy(ctrl)) ...[
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
               Text(
                 '已导入配置（点击切换，只显示该配置的内容）',
                 style: TextStyle(color: c.secondary, fontSize: 12, fontWeight: FontWeight.w800),
@@ -2396,7 +2400,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                 ),
               ),
             ],
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             Expanded(
               child: mode == 0
                   ? _buildVodPane(c, ctrl, vodSites)

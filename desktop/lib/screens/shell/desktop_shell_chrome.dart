@@ -11,6 +11,8 @@ extension _DesktopShellChromeExt on _DesktopShellState {
         ctrl.inspectingDetail == null &&
         ctrl.inspectingActor == null &&
         allSources.isNotEmpty;
+    // TVBox 页顶栏不显示全局搜索栏，其余页面保留（Ctrl+K 不受影响）。
+    final showGlobalSearch = ctrl.activeTab != NavTab.tvbox;
     final w = metrics.size.width;
     // Small-window degradation: secondary text drops out first, then the
     // search pill collapses to an icon; the source/folder strip always
@@ -263,53 +265,57 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                     ),
                     SizedBox(width: metrics.navGap + 2),
                   ],
-                  if (veryCompact)
-                    YMControlSurface(
-                      circle: true,
-                      width: metrics.controlHeight,
-                      height: metrics.controlHeight,
-                      tooltip: '搜索剧集、歌曲',
-                      onTap: () {
-                        _cmdOpenedByKeyboard = false;
-                        ctrl.ensureHotSearchLoaded();
-                        ctrl.setCommandPalette(true);
-                      },
-                      child: Center(
-                        child: YMTabIcon(glyph: YMTabGlyph.search, size: 14, colorOverride: c.secondary),
-                      ),
-                    )
-                  else
-                    YMControlSurface(
-                      radius: 999,
-                      height: metrics.controlHeight,
-                      width: metrics.searchWidth,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      onTap: () {
-                        _cmdOpenedByKeyboard = false;
-                        ctrl.ensureHotSearchLoaded();
-                        ctrl.setCommandPalette(true);
-                      },
-                      child: Row(
-                        children: [
-                          YMTabIcon(glyph: YMTabGlyph.search, size: 14, colorOverride: c.secondary),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              '搜索剧集、歌曲',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(color: c.tertiary, fontSize: 12.5),
+                  // TVBox 页不显示全局搜索栏（Ctrl+K 命令面板仍可用）；
+                  // 隐藏时连同其右侧间距一起去掉，主题/窗口按钮自然右对齐，不留空洞。
+                  if (showGlobalSearch) ...[
+                    if (veryCompact)
+                      YMControlSurface(
+                        circle: true,
+                        width: metrics.controlHeight,
+                        height: metrics.controlHeight,
+                        tooltip: '搜索剧集、歌曲',
+                        onTap: () {
+                          _cmdOpenedByKeyboard = false;
+                          ctrl.ensureHotSearchLoaded();
+                          ctrl.setCommandPalette(true);
+                        },
+                        child: Center(
+                          child: YMTabIcon(glyph: YMTabGlyph.search, size: 14, colorOverride: c.secondary),
+                        ),
+                      )
+                    else
+                      YMControlSurface(
+                        radius: 999,
+                        height: metrics.controlHeight,
+                        width: metrics.searchWidth,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        onTap: () {
+                          _cmdOpenedByKeyboard = false;
+                          ctrl.ensureHotSearchLoaded();
+                          ctrl.setCommandPalette(true);
+                        },
+                        child: Row(
+                          children: [
+                            YMTabIcon(glyph: YMTabGlyph.search, size: 14, colorOverride: c.secondary),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '搜索剧集、歌曲',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(color: c.tertiary, fontSize: 12.5),
+                              ),
                             ),
-                          ),
-                          if (!compact)
-                            Text(
-                              Platform.isMacOS ? '⌘K' : 'Ctrl+K',
-                              style: IdjFonts.monoStyle(color: c.secondary, fontSize: 10.5),
-                            ),
-                        ],
+                            if (!compact)
+                              Text(
+                                Platform.isMacOS ? '⌘K' : 'Ctrl+K',
+                                style: IdjFonts.monoStyle(color: c.secondary, fontSize: 10.5),
+                              ),
+                          ],
+                        ),
                       ),
-                    ),
-                  SizedBox(width: metrics.navGap + 2),
+                    SizedBox(width: metrics.navGap + 2),
+                  ],
                   YMControlSurface(
                     circle: true,
                     width: metrics.controlHeight,
