@@ -26,13 +26,15 @@ import okhttp3.Response;
 import okhttp3.ResponseBody;
 
 /**
- * Host callback handed to spiders through {@link Spider#initApi(SpiderApi)}.
+ * Host callback type some jars reference. The host never injects an
+ * instance (Android has no such class and injects nothing; see
+ * {@link Spider#initApi(SpiderApi)}): this class exists so jars
+ * referencing the type do not die with NoClassDefFoundError, and a
+ * spider that news it itself gets working methods.
  *
- * <p>Newer jars (the XBPQ/HBPQ family among them) reference this class from
- * their home/category code paths, so its absence surfaces as a
- * NoClassDefFoundError while loading categories even though init succeeded.
- * Method signatures follow the published CatVod host ABI; every method is
- * failure-tolerant because spiders call them without try/catch.
+ * <p>Method signatures follow the published CatVod host ABI; every
+ * method is failure-tolerant because spiders call them without
+ * try/catch.
  */
 public class SpiderApi {
 

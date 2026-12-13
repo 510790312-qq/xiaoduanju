@@ -4,13 +4,24 @@ import android.text.TextUtils;
 import android.util.ArrayMap;
 
 import java.io.IOException;
+import java.net.Inet4Address;
+import java.net.Inet6Address;
+import java.net.InetAddress;
+import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.SocketAddress;
+import java.net.URI;
 import java.net.URLEncoder;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.Call;
+import okhttp3.ConnectionPool;
+import okhttp3.Dispatcher;
 import okhttp3.Dns;
 import okhttp3.FormBody;
 import okhttp3.Headers;
@@ -22,7 +33,16 @@ import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 
-/** HTTP helper jars call on the host; one shared client, the method set is the union of the published CatVod variants. */
+/**
+ * HTTP helper jars call on the host; one shared client, the method set is
+ * the union of the published CatVod variants. The shared client mirrors
+ * the Android jar client ({@code TVBoxNet.base} plus follow-redirects):
+ * connect 8s / read 20s / write 20s, pool 24 idle for 4 minutes,
+ * dispatcher 48 requests / 8 per host, retry on connection failure,
+ * LAN-direct proxy selection, system DNS/TLS, no cookie jar and no
+ * User-Agent interceptor (the bare {@code okhttp/4.12.0} agent, exactly
+ * as on Android).
+ */
 public class OkHttp {
 
     public static final String GET = "GET";
@@ -57,27 +77,15 @@ public class OkHttp {
         return Dns.SYSTEM;
     }
 
-    /** Sent when the spider set no User-Agent of its own: the bare
-     *  {@code okhttp/x.y} agent is refused (403 / empty body) by some rule
-     *  and page hosts, which surfaces as a spider returning no categories. */
-    private static final String DEFAULT_UA =
-            "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
-
-    private static okhttp3.Interceptor defaultUserAgent() {
-        return chain -> {
-            Request request = chain.request();
-            if (request.header("User-Agent") == null) {
-                request = request.newBuilder().header("User-Agent", DEFAULT_UA).build();
-            }
-            return chain.proceed(request);
-        };
-    }
-
     public static OkHttpClient client() {
         OkHttp self = get();
         if (self.client == null) {
             synchronized (OkHttp.class) {
-                if (self.client == null) self.client = (self.source == null ? getBuilder() : self.source.get().newBuilder().followRedirects(true).followSslRedirects(true).addInterceptor(defaultUserAgent())).build();
+                // Android: jar client = base.newBuilder().followRedirects(true)
+                // .followSslRedirects(true). getBuilder() below is that base
+                // (with redirects already on, so jars building from it get
+                // the same client); a setClient source replaces the base.
+                if (self.client == null) self.client = (self.source == null ? getBuilder() : self.source.get().newBuilder().followRedirects(true).followSslRedirects(true)).build();
             }
         }
         return self.client;
@@ -104,7 +112,98 @@ public class OkHttp {
     }
 
     public static OkHttpClient.Builder getBuilder() {
-        return new OkHttpClient.Builder().connectTimeout(TIMEOUT, TimeUnit.MILLISECONDS).readTimeout(TIMEOUT, TimeUnit.MILLISECONDS).writeTimeout(TIMEOUT, TimeUnit.MILLISECONDS).addInterceptor(defaultUserAgent());
+        Dispatcher dispatcher = new Dispatcher();
+        dispatcher.setMaxRequests(48);
+        dispatcher.setMaxRequestsPerHost(8);
+        return new OkHttpClient.Builder()
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .writeTimeout(20, TimeUnit.SECONDS)
+                .connectionPool(new ConnectionPool(24, 4, TimeUnit.MINUTES))
+                .dispatcher(dispatcher)
+                .retryOnConnectionFailure(true)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .proxySelector(LAN_DIRECT_PROXY_SELECTOR);
+    }
+
+    /**
+     * Android {@code TVBoxNet.LAN_DIRECT_PROXY_SELECTOR}: loopback and
+     * private/LAN hosts go direct, everything else uses the system
+     * default selector (on desktop that is where the Rust side's
+     * {@code -Dhttp.proxyHost} etc. take effect).
+     */
+    private static final ProxySelector LAN_DIRECT_PROXY_SELECTOR = new ProxySelector() {
+        @Override
+        public List<Proxy> select(URI uri) {
+            String host = uri == null || uri.getHost() == null ? "" : uri.getHost();
+            if (isLoopbackHost(host) || isPrivateHost(host)) return Collections.singletonList(Proxy.NO_PROXY);
+            try {
+                ProxySelector system = ProxySelector.getDefault();
+                if (system != null && system != this) {
+                    List<Proxy> proxies = system.select(uri);
+                    if (proxies != null && !proxies.isEmpty()) return proxies;
+                }
+            } catch (RuntimeException ignored) {
+                // fall through to direct, as Android does
+            }
+            return Collections.singletonList(Proxy.NO_PROXY);
+        }
+
+        @Override
+        public void connectFailed(URI uri, SocketAddress sa, IOException ioe) {
+            try {
+                ProxySelector system = ProxySelector.getDefault();
+                if (system != null && system != this) system.connectFailed(uri, sa, ioe);
+            } catch (RuntimeException ignored) {
+            }
+        }
+    };
+
+    private static String normalizeHost(String host) {
+        String h = host == null ? "" : host.trim().toLowerCase(Locale.ROOT);
+        if (h.startsWith("[")) h = h.substring(1);
+        if (h.endsWith("]")) h = h.substring(0, h.length() - 1);
+        return h;
+    }
+
+    private static boolean isLoopbackHost(String host) {
+        String h = normalizeHost(host);
+        return h.equals("localhost") || h.endsWith(".localhost") || h.equals("::1") || h.startsWith("127.");
+    }
+
+    private static boolean isPrivateHost(String host) {
+        String h = normalizeHost(host);
+        if (h.isEmpty()) return false;
+        if (isLoopbackHost(h) || h.endsWith(".local") || h.endsWith(".lan")) return true;
+        return isIpLiteral(h) && isBlockedIp(h);
+    }
+
+    private static boolean isIpLiteral(String host) {
+        String h = host.replaceAll("^\\[|\\]$", "");
+        if (h.matches("\\d{1,3}(\\.\\d{1,3}){3}")) return true;
+        return h.contains(":") && h.matches("[0-9a-fA-F:.]+");
+    }
+
+    /** Android {@code NetGuard.isBlockedIP}: loopback/site/link-local, any-local, multicast, CGNAT, 0/8, IPv6 ULA. */
+    private static boolean isBlockedIp(String ip) {
+        InetAddress address;
+        try {
+            address = InetAddress.getByName(ip);
+        } catch (Exception e) {
+            return true;
+        }
+        if (address.isLoopbackAddress() || address.isSiteLocalAddress() || address.isLinkLocalAddress()
+                || address.isAnyLocalAddress() || address.isMulticastAddress()) return true;
+        byte[] bytes = address.getAddress();
+        if (address instanceof Inet4Address) {
+            int b0 = bytes[0] & 0xff;
+            int b1 = bytes[1] & 0xff;
+            if (b0 == 100 && b1 >= 64 && b1 <= 127) return true; // CGNAT
+            if (b0 == 0) return true;
+        }
+        if (address instanceof Inet6Address && (bytes[0] & 0xfe) == 0xfc) return true; // ULA
+        return false;
     }
 
     // ---------------------------------------------------------------------------------------------- text helpers
@@ -142,7 +241,10 @@ public class OkHttp {
         try (Response res = newCall(url).execute()) {
             ResponseBody body = res.body();
             return body == null ? new byte[0] : body.bytes();
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (IOException e) {
+            logFailure("bytes", hostOf(url), e);
+            return new byte[0];
+        } catch (IllegalArgumentException e) {
             return new byte[0];
         }
     }
@@ -297,19 +399,39 @@ public class OkHttp {
     private static OkResult execute(OkHttpClient client, Request request) {
         try (Response res = client.newCall(request).execute()) {
             ResponseBody body = res.body();
-            return new OkResult(res.code(), body == null ? "" : decode(body), res.headers().toMultimap());
-        } catch (IOException | IllegalArgumentException e) {
+            // Android parity: body.string() — content-type charset when
+            // declared, UTF-8 otherwise. decode() below stays only for
+            // SpiderApi.multiReq.
+            return new OkResult(res.code(), body == null ? "" : body.string(), res.headers().toMultimap());
+        } catch (IOException e) {
+            logFailure("execute", request.url().host(), e);
+            return new OkResult(500, "", new HashMap<>());
+        } catch (IllegalArgumentException e) {
             return new OkResult(500, "", new HashMap<>());
         }
     }
 
+    /** Failure diagnostics for stderr: host and exception only, never the full URL/query. Return semantics unchanged. */
+    private static void logFailure(String op, String host, IOException e) {
+        System.err.println("[jarhost] OkHttp." + op + " failed host=" + host
+                + " " + e.getClass().getSimpleName()
+                + (e.getMessage() == null ? "" : ": " + e.getMessage()));
+    }
+
+    private static String hostOf(String url) {
+        try {
+            HttpUrl parsed = url == null ? null : HttpUrl.parse(url);
+            return parsed == null ? "?" : parsed.host();
+        } catch (RuntimeException e) {
+            return "?";
+        }
+    }
+
     /**
-     * Body text with the declared charset when there is one. Rule and
-     * page hosts in this ecosystem often serve GBK bytes as bare
-     * text/plain (or with a wrong UTF-8 label): decoding those as
-     * UTF-8 mojibakes the Chinese XBPQ field names, which the spider
-     * then reads as "no 分类 field" and answers with an empty class
-     * list. Bytes that are not valid UTF-8 fall back to GB18030.
+     * Body text with the declared charset when there is one, falling
+     * back to GB18030 for bytes that are not valid UTF-8. Retained for
+     * {@code SpiderApi.multiReq} only; {@link #execute} uses plain
+     * {@code body.string()} like Android.
      */
     public static String decode(ResponseBody body) throws IOException {
         byte[] bytes = body.bytes();

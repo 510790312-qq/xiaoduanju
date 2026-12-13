@@ -20,6 +20,11 @@ public abstract class Spider {
 
     public String siteKey;
 
+    /**
+     * Linkage superset only: the Android Spider base has no mContext
+     * (and no {@link #initApi(SpiderApi)}); both stay so jars compiled
+     * against hosts that have them still link and run here.
+     */
     protected static Context mContext;
 
     public void init(Context context) throws Exception {
@@ -30,7 +35,13 @@ public abstract class Spider {
         init(context);
     }
 
-    /** Host callback injection; newer jars override this to receive a {@link SpiderApi}. */
+    /**
+     * Never called by this host: Android injects no callback (it has no
+     * SpiderApi class at all), so spiders must not wait for one — a
+     * spider that wants the callback news {@link SpiderApi} itself.
+     * Kept, with {@link SpiderApi}, purely so jars referencing the
+     * method/type do not fail linkage.
+     */
     public void initApi(SpiderApi api) {
     }
 

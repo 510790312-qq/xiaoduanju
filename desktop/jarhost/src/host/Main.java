@@ -7,7 +7,6 @@ import android.os.Environment;
 import com.github.catvod.Init;
 import com.github.catvod.Proxy;
 import com.github.catvod.crawler.Spider;
-import com.github.catvod.crawler.SpiderApi;
 import com.googlecode.d2j.dex.Dex2jar;
 
 import org.json.JSONArray;
@@ -185,24 +184,16 @@ public final class Main {
             spider = (Spider) instance;
             spider.siteKey = siteKey;
             System.err.println("[jarhost] init " + api + " ext=" + extShape(ext));
-            // Newer jars (XBPQ/HBPQ family) dereference the host callback
-            // without a null check, and some already use it inside
-            // init(context, ext) to fetch the ext rule (api.multiReq).
-            // Inject before init so that path works, and again after init
-            // for jars whose initApi reads state init stored. Same instance
-            // both times; a failing injection must not sink init itself.
-            SpiderApi spiderApi = new SpiderApi();
-            try {
-                spider.initApi(spiderApi);
-            } catch (Throwable e) {
-                System.err.println("[jarhost] initApi before init failed: " + describe(e));
-            }
+            // Android parity: the Android host injects no callback at all —
+            // it has no SpiderApi class and its Spider base has no
+            // initApi/mContext, so jars that work there fetch their ext
+            // rule themselves inside init(context, ext). The desktop
+            // SpiderApi class and Spider.initApi stay only as a linkage
+            // superset (a jar referencing the type must not die with
+            // NoClassDefFoundError, and a spider that news SpiderApi
+            // itself still gets a working instance); the host never
+            // calls initApi.
             spider.init(context, ext);
-            try {
-                spider.initApi(spiderApi);
-            } catch (Throwable e) {
-                System.err.println("[jarhost] initApi after init failed: " + describe(e));
-            }
             return new JSONObject().put("ok", true);
         } catch (Throwable e) {
             spider = null;

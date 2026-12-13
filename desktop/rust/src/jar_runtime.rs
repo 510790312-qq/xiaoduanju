@@ -376,13 +376,6 @@ pub struct JarRuntime {
     proxy_port: u16,
     log: Option<LogSink>,
     pool: Mutex<ProcPool>,
-    /// Site key → rule text fetched by the host for a remote-`ext` site
-    /// whose spider returned no categories. Once installed, every call
-    /// for the site re-inits the spider with the rule inline (the other
-    /// standard XBPQ `ext` form), bypassing whatever made the spider's
-    /// own rule fetch fail (UA / proxy / TLS / encoding / relative
-    /// address). In-memory only: `home` re-installs it after a restart.
-    ext_overrides: Mutex<HashMap<String, String>>,
 }
 
 impl JarRuntime {
@@ -392,26 +385,7 @@ impl JarRuntime {
             proxy_port,
             log,
             pool: Mutex::new(ProcPool::default()),
-            ext_overrides: Mutex::new(HashMap::new()),
         }
-    }
-
-    /// The site as calls should see it: with the host-fetched rule
-    /// inline when an override was installed for it.
-    fn effective_site(&self, site: &MacCmsSite) -> MacCmsSite {
-        let mut effective = site.clone();
-        if let Some(rule) = self.ext_overrides.lock().get(&site.key) {
-            effective.ext = rule.clone();
-        }
-        effective
-    }
-
-    fn has_ext_override(&self, site: &MacCmsSite) -> bool {
-        self.ext_overrides.lock().contains_key(&site.key)
-    }
-
-    fn ext_override(&self, site: &MacCmsSite) -> Option<String> {
-        self.ext_overrides.lock().get(&site.key).cloned()
     }
 
     pub fn proxy_port(&self) -> u16 {
@@ -946,9 +920,8 @@ impl JarRuntime {
         site: &MacCmsSite,
         params: HashMap<String, String>,
     ) -> Result<JarProxyReply, String> {
-        let effective = self.effective_site(site);
         let v = self
-            .call_value(&effective, "proxy", json!({ "params": params }))
+            .call_value(site, "proxy", json!({ "params": params }))
             .await?;
         let code = match v.get("code") {
             Some(Value::Number(n)) => n.as_u64().unwrap_or(200) as u16,
@@ -1045,8 +1018,10 @@ impl JarRuntime {
     }
 
     pub async fn home(self: &Arc<Self>, site: &MacCmsSite) -> Result<HomeResult, String> {
-        let effective = self.effective_site(site);
-        let attempt = self.home_once(&effective).await;
+        // Android parity: the spider is always inited with the site's
+        // original `ext` as parsed from the config — the host never
+        // pre-fetches a remote rule or rewrites `ext` for it.
+        let attempt = self.home_once(site).await;
         if attempt.categories.len() > 1 {
             return Ok(attempt.into_result());
         }
@@ -1060,49 +1035,13 @@ impl JarRuntime {
         // family does this when its rule never loaded (remote rule
         // fetch failed inside the spider, relative/clan ext, GBK rule
         // decoded as UTF-8) or when the rule has no 分类 field and the
-        // homepage category scrape failed. The host can read the same
-        // rule itself: synthesize the categories from 分类/分类值 so
-        // the site stays browsable via categoryContent, and for a
-        // remote ext first retry with the fetched rule inline, which
-        // also repairs category/detail/search when the spider's own
-        // fetch was the problem.
-        let (rule_text, diag) = match self.ext_override(site) {
-            // Already running on the host-fetched rule: reuse it
-            // instead of fetching the remote rule on every home.
-            Some(rule) => {
-                let diag = format!(
-                    "{}；已内嵌宿主抓取的规则；{}",
-                    ext_shape(&site.ext),
-                    rule_fields_diag(&rule)
-                );
-                (Some(rule), diag)
-            }
-            None => self.rule_text(site).await,
-        };
+        // homepage category scrape failed. Last resort only: the host
+        // reads the same rule itself and synthesizes the categories
+        // from 分类/分类值 so the site stays browsable via
+        // categoryContent. The host-fetched rule is never fed back to
+        // the spider, and a spider result is never overridden.
+        let (rule_text, diag) = self.rule_text(site).await;
         let fallback = rule_text.as_deref().map(parse_rule_categories).unwrap_or_default();
-        if is_remote_ext(&site.ext) && !self.has_ext_override(site) {
-            if let Some(rule) = &rule_text {
-                self.ext_overrides.lock().insert(site.key.clone(), rule.clone());
-                if let Some(log) = &self.log {
-                    log("jar", "WARN", "站点未返回分类，已改用宿主抓取的规则内嵌重试");
-                }
-                let retry = self.home_once(&self.effective_site(site)).await;
-                if retry.categories.len() > 1 {
-                    return Ok(retry.into_result());
-                }
-                if !fallback.is_empty() {
-                    let mut categories = retry.categories;
-                    categories.extend(fallback);
-                    return Ok(HomeResult { categories, items: retry.items });
-                }
-                if !retry.items.is_empty() {
-                    return Ok(retry.into_result());
-                }
-                // Inline retry was empty too; report against the retry
-                // (the rule the spider now definitely holds).
-                return Err(empty_home_error(&retry, &diag));
-            }
-        }
         if !fallback.is_empty() {
             let mut categories = attempt.categories;
             categories.extend(fallback);
@@ -1118,6 +1057,9 @@ impl JarRuntime {
     /// fetch status/length, rule fields present — never the ext
     /// address or rule values). Inline ext is the rule itself; a
     /// remote ext is fetched by the host with the app proxy policy.
+    /// Host-side fallback/diagnostics only, after the spider came
+    /// back empty: the fetched rule is never handed to the spider,
+    /// which always runs on the original `ext` (Android parity).
     async fn rule_text(&self, site: &MacCmsSite) -> (Option<String>, String) {
         let shape = ext_shape(&site.ext);
         if is_inline_ext(&site.ext) {
@@ -1161,7 +1103,7 @@ impl JarRuntime {
             // keeps the plain empty result — the synthesized
             // categories beside it still work via the path below.
             if is_inline_ext(&site.ext) || is_remote_ext(&site.ext) {
-                let (rule_text, _) = self.rule_for_fallback(site).await;
+                let (rule_text, _) = self.rule_text(site).await;
                 if let Some(obj) = rule_text.as_deref().and_then(rule_object) {
                     if let Some(home_url) = rule_home_url(&obj) {
                         let mut obj = obj;
@@ -1194,48 +1136,38 @@ impl JarRuntime {
                 next_cursor: None,
             });
         }
-        let mut attempt = self.category_once(&self.effective_site(site), type_id, page).await?;
+        let mut attempt = self.category_once(site, type_id, page).await?;
         if !attempt.items.is_empty() {
             return Ok(attempt.into_result(page));
         }
         // The spider answered with an empty list. For XBPQ/HBPQ rule
         // sites (inline or remote rule ext) the host can still get
-        // the user a poster wall, in widening order:
-        // 1) remote rule: install the host-fetched rule inline and
-        //    retry (entered without a prior home round, or the
-        //    spider's own rule fetch failed — mirrors `home`);
-        // 2) tid variants: some spiders key categories by the full
+        // the user a poster wall, in widening order — the spider,
+        // always on the original `ext` (Android parity), goes first:
+        // 1) tid variants: some spiders key categories by the full
         //    分类url address / its path / the 分类 name instead of
         //    the bare 分类值 the host synthesized as type_id;
-        // 3) host scrape: fetch the 分类url page and parse it with
-        //    the rule's 数组/标题/图片/链接/副标题 fields, entirely
-        //    bypassing whatever inside the spider (its OkHttp
-        //    UA/Referer/TLS/proxy path, GBK handling, …) made its
-        //    own category fetch come back empty.
+        // 2) category parameter variants (extend/filter/page shape);
+        // 3) host scrape, as a last resort: fetch the 分类url page
+        //    and parse it with the rule's 数组/标题/图片/链接/副标题
+        //    fields, entirely bypassing whatever inside the spider
+        //    (its OkHttp UA/Referer/TLS/proxy path, GBK handling, …)
+        //    made its own category fetch come back empty. The rule
+        //    the host reads for this is never fed back to the spider.
         // Non-rule sites keep the plain empty result on later pages
         // and get a diagnostic error on page 1 instead of a silent
         // "该分类下没有内容".
         let mut diag = String::new();
         if is_inline_ext(&site.ext) || is_remote_ext(&site.ext) {
-            let had_override = self.has_ext_override(site);
-            let (rule_text, rule_diag) = self.rule_for_fallback(site).await;
+            let (rule_text, rule_diag) = self.rule_text(site).await;
             diag = rule_diag;
-            if is_remote_ext(&site.ext) && !had_override && self.has_ext_override(site) {
-                // rule_for_fallback installed the override; the
-                // spider now holds the rule inline for sure.
-                let retry = self.category_once(&self.effective_site(site), type_id, page).await?;
-                if !retry.items.is_empty() {
-                    return Ok(retry.into_result(page));
-                }
-                attempt = retry;
-            }
             if let Some(rule) = &rule_text {
                 if let Some(obj) = rule_object(rule) {
                     for variant in tid_variants(&obj, type_id, page) {
                         if let Some(log) = &self.log {
                             log("jar", "WARN", "分类为空，换 tid 形态重试");
                         }
-                        match self.category_once(&self.effective_site(site), &variant, page).await {
+                        match self.category_once(site, &variant, page).await {
                             Ok(retry) if !retry.items.is_empty() => {
                                 return Ok(retry.into_result(page));
                             }
@@ -1258,7 +1190,7 @@ impl JarRuntime {
                         }
                         match self
                             .category_once_params(
-                                &self.effective_site(site),
+                                site,
                                 type_id,
                                 &pg,
                                 filter,
@@ -1303,29 +1235,6 @@ impl JarRuntime {
             return Ok(attempt.into_result(page));
         }
         Err(empty_category_error(&attempt.raw, &diag, &site.ext))
-    }
-
-    /// Rule text for the category fallback plus its diagnostic.
-    /// A remote rule is fetched by the host and installed as the
-    /// ext override (so the spider retry and later detail/search
-    /// also run on it); an already-installed override is reused
-    /// instead of refetching on every empty category.
-    async fn rule_for_fallback(&self, site: &MacCmsSite) -> (Option<String>, String) {
-        if let Some(rule) = self.ext_override(site) {
-            let diag = format!(
-                "{}；已内嵌宿主抓取的规则；{}",
-                ext_shape(&site.ext),
-                rule_fields_diag(&rule)
-            );
-            return (Some(rule), diag);
-        }
-        let (rule_text, diag) = self.rule_text(site).await;
-        if is_remote_ext(&site.ext) {
-            if let Some(rule) = &rule_text {
-                self.ext_overrides.lock().insert(site.key.clone(), rule.clone());
-            }
-        }
-        (rule_text, diag)
     }
 
     async fn category_once(
@@ -1384,10 +1293,9 @@ impl JarRuntime {
         keyword: &str,
         page: i32,
     ) -> Result<PageResult, String> {
-        let effective = self.effective_site(site);
         let text = self
             .call_string(
-                &effective,
+                site,
                 "search",
                 json!({ "key": keyword, "quick": false, "pg": page }),
             )
@@ -1413,7 +1321,6 @@ impl JarRuntime {
         site: &MacCmsSite,
         vod_id: &str,
     ) -> Result<MediaDetail, String> {
-        let effective = self.effective_site(site);
         // Host-scraped category items carry the full detail link as
         // id; XBPQ spiders variously expect that, the path+query, or
         // a 主页url-relative link (they concatenate 主页url + id).
@@ -1434,7 +1341,7 @@ impl JarRuntime {
         let mut found: Option<Value> = None;
         for candidate in &candidates {
             let text = self
-                .call_string(&effective, "detail", json!({ "ids": [candidate] }))
+                .call_string(site, "detail", json!({ "ids": [candidate] }))
                 .await?;
             let resp = parse_spider_json(&text);
             last_raw = text;
@@ -1466,10 +1373,9 @@ impl JarRuntime {
         flag: &str,
         episode_id: &str,
     ) -> Result<(String, HashMap<String, String>), String> {
-        let effective = self.effective_site(site);
         let text = self
             .call_string(
-                &effective,
+                site,
                 "player",
                 json!({ "flag": flag, "id": episode_id, "vipFlags": [] }),
             )

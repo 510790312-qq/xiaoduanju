@@ -1065,48 +1065,49 @@ fn tvbox_flag(obj: &Value, key: &str) -> bool {
     }
 }
 
-fn tvbox_ext_text(v: Option<&Value>) -> String {
-    // Android `ext()`: objects/arrays become compact JSON, else plain text.
+/// Android `resolveTree` + `ext()` parity for a site `ext`: only
+/// `./` / `../` strings (including the `img+./` / `img+../` forms)
+/// are resolved against the config address; every other string —
+/// `/path`, `lib/x.json`, absolute URLs, `clan://…`, plain tokens —
+/// passes through unchanged. Object/array exts have their string
+/// values resolved recursively, then become compact JSON; a plain
+/// string ext is trimmed. The result is what `spider.init` receives,
+/// exactly as on Android (no host-side rewriting beyond this).
+fn resolve_ext_value(v: Option<&Value>, base_url: Option<&str>) -> String {
     match v {
         None | Some(Value::Null) => String::new(),
-        Some(Value::String(s)) => s.trim().to_string(),
-        Some(other) => other.to_string(),
+        Some(Value::String(s)) => resolve_ext_string(s, base_url).trim().to_string(),
+        Some(other) => resolve_ext_tree(other, base_url).to_string(),
     }
 }
 
-/// Resolves a relative-path `ext` (XBPQ-style rule files are commonly
-/// `./lib/xxx.json` next to the config) against the config URL, the way
-/// TVBox hosts do; the spider only fetches absolute http(s) ext itself, so
-/// a relative one otherwise reaches `init` unfetchable and home comes back
-/// empty. Inline JSON, absolute URLs, `clan://`/`file://` and plain token
-/// exts (no path shape) pass through unchanged.
-fn resolve_ext_text(ext: String, base_url: Option<&str>) -> String {
-    let t = ext.trim();
-    if t.is_empty() || base_url.is_none() {
-        return ext;
+fn resolve_ext_tree(v: &Value, base_url: Option<&str>) -> Value {
+    match v {
+        Value::String(s) => Value::String(resolve_ext_string(s, base_url)),
+        Value::Array(arr) => {
+            Value::Array(arr.iter().map(|item| resolve_ext_tree(item, base_url)).collect())
+        }
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, val)| (k.clone(), resolve_ext_tree(val, base_url)))
+                .collect(),
+        ),
+        other => other.clone(),
     }
-    let lower = t.to_ascii_lowercase();
-    if lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("clan://")
-        || lower.starts_with("file://")
-        || lower.starts_with("proxy://")
-        || t.starts_with('{')
-        || t.starts_with('[')
-    {
-        return ext;
+}
+
+fn resolve_ext_string(s: &str, base_url: Option<&str>) -> String {
+    let (prefix, path) = match s.strip_prefix("img+") {
+        Some(rest) => ("img+", rest),
+        None => ("", s),
+    };
+    if !(path.starts_with("./") || path.starts_with("../")) {
+        return s.to_string();
     }
-    let path_like = t.starts_with("./")
-        || t.starts_with("../")
-        || t.starts_with('/')
-        || (t.contains('/')
-            && [".json", ".txt", ".js"]
-                .iter()
-                .any(|suf| lower.split(['?', '#']).next().unwrap_or("").ends_with(suf)));
-    if !path_like {
-        return ext;
+    match resolve_http_url(base_url, path) {
+        Some(resolved) => format!("{prefix}{resolved}"),
+        None => s.to_string(),
     }
-    resolve_http_url(base_url, t).unwrap_or(ext)
 }
 
 fn tvbox_name_is_adult(name: &str) -> bool {
@@ -1188,7 +1189,7 @@ pub fn parse_tvbox_json_with_base(
                 continue;
             }
             let kind = tvbox_site_kind(stype, raw_api);
-            let ext = resolve_ext_text(tvbox_ext_text(s.get("ext")), base_url);
+            let ext = resolve_ext_value(s.get("ext"), base_url);
             // CMS/T4 are browsed over HTTP and join home/search; JAR sites
             // are supported too but stay disabled (点播 single-site only).
             let http_supported = matches!(kind, "cms-xml" | "cms-json" | "t4");
@@ -1978,14 +1979,20 @@ mod tests {
 
     #[test]
     fn parse_tvbox_resolves_relative_ext_rule_paths() {
-        // XBPQ-style sites point ext at a rule file next to the config;
-        // the spider only fetches absolute http(s) ext, so a relative one
-        // must be resolved at import or home returns nothing.
+        // Android `resolveTree` parity: only `./` / `../` strings
+        // (incl. `img+./` / `img+../`) resolve against the config
+        // address, recursively inside object/array exts; everything
+        // else (`/path`, `lib/x.json`, tokens, absolute URLs) reaches
+        // the spider unchanged.
         let cfg = r#"{"spider":"https://cfg.example.com/spider.jar","sites":[
             {"key":"a","name":"相对规则站","type":3,"api":"csp_XBPQ","ext":"./lib/chat.json"},
-            {"key":"b","name":"内联规则站","type":3,"api":"csp_XBPQ","ext":{"主页url":"https://x.example.com/"}},
-            {"key":"c","name":"令牌站","type":3,"api":"csp_C","ext":"token123"},
-            {"key":"d","name":"绝对规则站","type":3,"api":"csp_XBPQ","ext":"https://cdn.example.com/r.json"}
+            {"key":"b","name":"上级规则站","type":3,"api":"csp_XBPQ","ext":"../shared/r.json"},
+            {"key":"c","name":"图片规则站","type":3,"api":"csp_XBPQ","ext":"img+./pic.jpg"},
+            {"key":"d","name":"根路径站","type":3,"api":"csp_XBPQ","ext":"/lib/chat.json"},
+            {"key":"e","name":"裸路径站","type":3,"api":"csp_XBPQ","ext":"lib/chat.json"},
+            {"key":"f","name":"内联规则站","type":3,"api":"csp_XBPQ","ext":{"主页url":"https://x.example.com/","规则":"./rule.json","图片":"img+../pic.jpg","裸路径":"lib/x.json","嵌套":{"地址":"../up.json"},"列表":["./a.json","token"]}},
+            {"key":"g","name":"令牌站","type":3,"api":"csp_C","ext":" token123 "},
+            {"key":"h","name":"绝对规则站","type":3,"api":"csp_XBPQ","ext":"https://cdn.example.com/r.json"}
         ],"lives":[]}"#;
         let (sites, _) = parse_tvbox_json_with_base(
             cfg,
@@ -1997,12 +2004,33 @@ mod tests {
             by_name("相对规则站").ext,
             "https://cfg.example.com/box/lib/chat.json"
         );
-        assert!(by_name("内联规则站").ext.contains("主页url"));
+        assert_eq!(
+            by_name("上级规则站").ext,
+            "https://cfg.example.com/shared/r.json"
+        );
+        assert_eq!(
+            by_name("图片规则站").ext,
+            "img+https://cfg.example.com/box/pic.jpg"
+        );
+        // Not `./`/`../`: unchanged, exactly as Android passes them.
+        assert_eq!(by_name("根路径站").ext, "/lib/chat.json");
+        assert_eq!(by_name("裸路径站").ext, "lib/chat.json");
         assert_eq!(by_name("令牌站").ext, "token123");
         assert_eq!(
             by_name("绝对规则站").ext,
             "https://cdn.example.com/r.json"
         );
+        // Object ext: nested strings resolved recursively, then
+        // compact JSON.
+        let inline: Value = serde_json::from_str(&by_name("内联规则站").ext).unwrap();
+        assert_eq!(inline["主页url"], "https://x.example.com/");
+        assert_eq!(inline["规则"], "https://cfg.example.com/box/rule.json");
+        assert_eq!(inline["图片"], "img+https://cfg.example.com/pic.jpg");
+        assert_eq!(inline["裸路径"], "lib/x.json");
+        assert_eq!(inline["嵌套"]["地址"], "https://cfg.example.com/up.json");
+        assert_eq!(inline["列表"][0], "https://cfg.example.com/box/a.json");
+        assert_eq!(inline["列表"][1], "token");
+        assert!(!by_name("内联规则站").ext.contains(": "));
     }
 
     #[test]
