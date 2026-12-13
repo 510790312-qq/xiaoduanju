@@ -32,4 +32,8 @@ public class SpiderDebug {
     public static void e(String tag, String msg) {
         log(tag, msg);
     }
+
+    public static String ec(int i) {
+        return "";
+    }
 }

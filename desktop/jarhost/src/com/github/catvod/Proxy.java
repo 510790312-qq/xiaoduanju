@@ -24,6 +24,11 @@ public final class Proxy {
         return source.get();
     }
 
+    /** Root address of the loopback proxy service, trailing slash included. */
+    public static String getAddress(boolean local) {
+        return "http://127.0.0.1:" + getPort() + "/";
+    }
+
     /** The proxy only listens on the device itself, whatever {@code local} asks for. */
     public static String getUrl(boolean local) {
         return "http://127.0.0.1:" + getPort() + "/proxy";

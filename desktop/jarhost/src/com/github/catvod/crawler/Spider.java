@@ -20,11 +20,18 @@ public abstract class Spider {
 
     public String siteKey;
 
+    protected static Context mContext;
+
     public void init(Context context) throws Exception {
+        mContext = context;
     }
 
     public void init(Context context, String extend) throws Exception {
         init(context);
+    }
+
+    /** Host callback injection; newer jars override this to receive a {@link SpiderApi}. */
+    public void initApi(SpiderApi api) {
     }
 
     public String homeContent(boolean filter) throws Exception {

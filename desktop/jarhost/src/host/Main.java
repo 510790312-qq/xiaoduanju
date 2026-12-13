@@ -7,6 +7,7 @@ import android.os.Environment;
 import com.github.catvod.Init;
 import com.github.catvod.Proxy;
 import com.github.catvod.crawler.Spider;
+import com.github.catvod.crawler.SpiderApi;
 import com.googlecode.d2j.dex.Dex2jar;
 
 import org.json.JSONArray;
@@ -184,6 +185,9 @@ public final class Main {
             spider = (Spider) instance;
             spider.siteKey = siteKey;
             spider.init(context, ext);
+            // Newer jars expect the host callback right after init; their
+            // home/category paths dereference it without a null check.
+            spider.initApi(new SpiderApi());
             return new JSONObject().put("ok", true);
         } catch (Throwable e) {
             spider = null;

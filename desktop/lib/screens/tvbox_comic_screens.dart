@@ -561,7 +561,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
               ),
             ],
           ),
-          if (_vodQuery.isEmpty && _vodCategories.length > 1) ...[
+          if (_vodQuery.isEmpty && _vodCategories.isNotEmpty) ...[
             const SizedBox(height: 10),
             HorizontalWheelScrollView(
               height: 32,
@@ -604,36 +604,83 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
             const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)),
             const SizedBox(height: 10),
             Text('正在加载「${site.name}」…', style: TextStyle(color: c.secondary, fontSize: 12.5)),
+            if (site.kind == 'jar') ...[
+              const SizedBox(height: 6),
+              Text(
+                '首次打开 JAR 站点需下载并转换，稍等片刻',
+                style: TextStyle(color: c.tertiary, fontSize: 12),
+              ),
+            ],
           ],
         ),
       );
     }
     if (_vodError != null && _vodItems.isEmpty) {
       return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              _vodError!,
-              textAlign: TextAlign.center,
-              style: TextStyle(color: c.secondary, fontSize: 13, height: 1.5),
-            ),
-            const SizedBox(height: 12),
-            YMAsyncButton(
-              label: '重试',
-              icon: Icons.refresh_rounded,
-              height: 34,
-              onPressed: () => _vodQuery.isNotEmpty ? _searchVod(site, _vodQuery) : _loadVodHome(site),
-            ),
-          ],
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.error_outline_rounded, size: 30, color: c.danger),
+              const SizedBox(height: 10),
+              Text(
+                '「${site.name}」加载失败',
+                style: TextStyle(color: c.text, fontSize: 14, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _vodError!,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: c.secondary, fontSize: 13, height: 1.5),
+              ),
+              const SizedBox(height: 12),
+              YMAsyncButton(
+                label: '重试',
+                icon: Icons.refresh_rounded,
+                height: 34,
+                onPressed: () => _vodQuery.isNotEmpty ? _searchVod(site, _vodQuery) : _loadVodHome(site),
+              ),
+            ],
+          ),
         ),
       );
     }
     if (_vodItems.isEmpty) {
+      final onlyLatest = _vodCategories.length <= 1;
       return Center(
-        child: Text(
-          _vodQuery.isNotEmpty ? '没有找到「$_vodQuery」' : '这个站点没有返回内容',
-          style: TextStyle(color: c.secondary, fontSize: 13.5),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.inbox_outlined, size: 30, color: c.tertiary),
+              const SizedBox(height: 10),
+              Text(
+                _vodQuery.isNotEmpty
+                    ? '没有找到「$_vodQuery」'
+                    : onlyLatest
+                        ? '「${site.name}」没有返回分类和内容'
+                        : '该分类下没有内容',
+                style: TextStyle(color: c.text, fontSize: 14, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _vodQuery.isNotEmpty
+                    ? '换个关键词，或清除搜索回到首页'
+                    : '站点可能已换线路或规则失效，可刷新配置后重试，或换一个站点',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: c.secondary, fontSize: 12.5, height: 1.5),
+              ),
+              const SizedBox(height: 12),
+              YMAsyncButton(
+                label: '重新加载',
+                icon: Icons.refresh_rounded,
+                height: 34,
+                onPressed: () => _vodQuery.isNotEmpty ? _searchVod(site, _vodQuery) : _loadVodHome(site),
+              ),
+            ],
+          ),
         ),
       );
     }
