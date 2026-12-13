@@ -121,11 +121,11 @@ jobs:
           for platform in android ios; do
             if [ "$platform" = android ]; then
               tag="$ANDROID_TAG"
-              title="i短剧 Android $ANDROID_VERSION · $RELEASE_LABEL"
+              title="X短剧 Android $ANDROID_VERSION · $RELEASE_LABEL"
               install="包内版本为 $ANDROID_VERSION-android（$ANDROID_CODE），直接发布已验证产物。与 1.5.8 起的发布包使用同一分发签名，可覆盖安装。"
             else
               tag="$IOS_TAG"
-              title="i短剧 iOS ${IOS_VERSION}b${IOS_BUILD} · $RELEASE_LABEL"
+              title="X短剧 iOS ${IOS_VERSION}b${IOS_BUILD} · $RELEASE_LABEL"
               install="包内版本为 $IOS_VERSION build $IOS_BUILD，直接发布已验证产物。IPA 未签名，最低 iOS 18，请自行重签侧载。"
             fi
             cat > "$platform-notes.md" <<EOF

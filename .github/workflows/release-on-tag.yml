@@ -421,11 +421,11 @@ jobs:
             NOTES_SRC="docs/releases/${PUSHED_TAG}.md"
           fi
 
-          TITLE="i短剧 ${IOS_VERSION} (iOS / Android / macOS / Windows · ${RELEASE_TAG})"
+          TITLE="X短剧 ${IOS_VERSION} (iOS / Android / macOS / Windows · ${RELEASE_TAG})"
           INSTALL=$(printf '%s\n%s\n%s\n%s\n%s' \
             "- **iOS**：包内版本 ${IOS_VERSION} build ${IOS_BUILD}（IPA 未签名，最低 iOS 16，请自签或巨魔安装）。" \
             "- **Android**：包内版本 ${ANDROID_VERSION}-android（versionCode ${ANDROID_CODE}）。使用统一分发证书签名，可直接覆盖同签名旧版。" \
-            '- **macOS (Apple Silicon)**：下载文件名含 `arm64` 的 `.dmg`，将「i短剧」拖入「应用程序」；首次启动如提示已损坏，在终端运行一次 `xattr -cr /Applications/i短剧.app`。' \
+            '- **macOS (Apple Silicon)**：下载文件名含 `arm64` 的 `.dmg`，将「X短剧」拖入「应用程序」；首次启动如提示已损坏，在终端运行一次 `xattr -cr /Applications/X短剧.app`。' \
             '- **macOS (Intel)**：下载文件名含 `x86_64` 的 `.dmg`，安装方式同上。请根据芯片选择对应安装包，两者不可混用。' \
             '- **Windows (x64 安装版，推荐)**：下载 `*-windows-x64-setup.exe` 双击安装，支持应用内自动更新与历史版本一键回退。' \
             '- **Windows (x64 便携版)**：下载 `.zip` 解压后直接双击 `iduanju_desktop.exe` 运行（绿色便携包，内置 Rust 核心 `idj_core.dll` 与 `libmpv`）。')

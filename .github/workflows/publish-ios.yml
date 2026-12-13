@@ -114,7 +114,7 @@ jobs:
             exit 1
           fi
 
-          TITLE="i短剧 iOS ${IOS_VERSION} (${RELEASE_TAG})"
+          TITLE="X短剧 iOS ${IOS_VERSION} (${RELEASE_TAG})"
           INSTALL="- **iOS**：包内版本 ${IOS_VERSION} build ${IOS_BUILD}（IPA 未签名，最低 iOS 16，请自签或巨魔安装）。"
 
           if [ -f "docs/releases/${RELEASE_TAG}.md" ]; then
