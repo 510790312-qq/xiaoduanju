@@ -466,8 +466,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   /// Active-folder member strip, frozen directly under the titlebar.
-  /// Opaque mode-following background, left-aligned with the content
-  /// area's left edge, horizontal scrolling
+  /// Opaque mode-following background, left edge aligned with the
+  /// titlebar logo's left edge, horizontal scrolling
   /// retained; remembers the last active source, right-click member menu.
   Widget _buildFolderStrip(
     BuildContext context,
@@ -484,7 +484,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       child: Padding(
         padding: EdgeInsets.fromLTRB(
-          metrics.contentLeft,
+          metrics.logoLeft,
           metrics.folderStripVerticalPadding,
           metrics.contentRight,
           metrics.folderStripVerticalPadding,
@@ -607,7 +607,7 @@ class _HomeScreenState extends State<HomeScreen> {
         .firstOrNull;
 
     return SizedBox(
-      height: 338,
+      height: 296,
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -678,8 +678,8 @@ class _HomeScreenState extends State<HomeScreen> {
             Positioned(
               left: metrics.contentLeft,
               right: (viewportWidth * 0.025).clamp(20.0, 36.0),
-              top: 12,
-              bottom: 28,
+              top: 8,
+              bottom: 20,
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
@@ -932,7 +932,7 @@ class _HomeScreenState extends State<HomeScreen> {
             Positioned(
               left: metrics.contentLeft,
               right: (viewportWidth * 0.025).clamp(20.0, 36.0),
-              top: 12,
+              top: 8,
               bottom: 20,
               child: const YMShimmerScope(
                 child: Row(
@@ -1052,7 +1052,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   Row(
                     children: [
                       ClipRRect(
-                        borderRadius: BorderRadius.circular(14),
+                        borderRadius: BorderRadius.circular(5),
                         child: Image.asset('assets/app_icon.png', width: 44, height: 44),
                       ),
                       const SizedBox(width: 14),

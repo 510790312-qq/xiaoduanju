@@ -209,7 +209,7 @@ class IdjLayout {
 /// (narrower search, icon-only controls, ellipsized labels — driven by
 /// [compact] / [veryCompact]) instead of overflowing. At a typical
 /// 1280x800+ window the values match the previous fixed layout
-/// (titlebar 64, rail 48/168, content insets 76/16).
+/// (titlebar 64, rail 48/128, content insets 76/16).
 @immutable
 class IdjLayoutMetrics {
   /// Window size these metrics were derived from.
@@ -232,6 +232,11 @@ class IdjLayoutMetrics {
 
   /// App logo edge length in the titlebar.
   final double logoSize;
+
+  /// Left edge of the titlebar logo (window coordinates). The frozen
+  /// folder strip aligns its left edge to this same vertical line.
+  /// macOS reserves room for the OS traffic lights.
+  final double logoLeft;
 
   /// App name font size in the titlebar.
   final double titleFontSize;
@@ -294,6 +299,7 @@ class IdjLayoutMetrics {
     required this.sourceBarHeight,
     required this.searchWidth,
     required this.logoSize,
+    required this.logoLeft,
     required this.titleFontSize,
     required this.sourceFontSize,
     required this.folderFontSize,
@@ -325,13 +331,14 @@ class IdjLayoutMetrics {
       sourceBarHeight: (titlebar * 0.66).clamp(38.0, 42.0),
       searchWidth: (w * 0.16).clamp(132.0, 196.0),
       logoSize: (titlebar * 0.34).clamp(20.0, 22.0),
+      logoLeft: Platform.isMacOS ? 84 : (w * 0.012).clamp(12.0, 16.0),
       titleFontSize: (w * 0.011).clamp(13.0, 14.0),
       sourceFontSize: (w * 0.0105).clamp(12.5, 13.5),
       folderFontSize: (w * 0.012).clamp(13.5, IdjLayout.folderFontSize),
       navGap: (w * 0.007).clamp(6.0, 10.0),
       railLeft: railLeft,
       railWidthCollapsed: railCollapsed,
-      railWidthExpanded: (w * 0.13).clamp(132.0, 168.0),
+      railWidthExpanded: (w * 0.095).clamp(104.0, 128.0),
       railItemHeight: railItem,
       railIconSize: (railItem * 0.48).clamp(17.0, 20.0),
       railLabelFontSize: (w * 0.0105).clamp(12.5, 13.5),

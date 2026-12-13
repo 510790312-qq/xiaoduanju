@@ -33,14 +33,14 @@ extension _DesktopShellChromeExt on _DesktopShellState {
           Container(
             // macOS left inset reserves room for the OS traffic lights.
             padding: EdgeInsets.only(
-              left: Platform.isMacOS ? 84 : (w * 0.012).clamp(12.0, 16.0),
+              left: metrics.logoLeft,
               right: Platform.isMacOS ? (w * 0.014).clamp(12.0, 18.0) : (w * 0.008).clamp(8.0, 10.0),
             ),
             alignment: Alignment.center,
             child: Row(
               children: [
                 ClipRRect(
-                  borderRadius: BorderRadius.circular(7),
+                  borderRadius: BorderRadius.circular(3),
                   child: Image.asset('assets/app_icon.png', width: metrics.logoSize, height: metrics.logoSize),
                 ),
                 if (!veryCompact) ...[
@@ -342,7 +342,7 @@ extension _DesktopShellChromeExt on _DesktopShellState {
       (NavTab.home, YMTabGlyph.home, '首页'),
       (NavTab.discover, YMTabGlyph.discover, '找剧'),
       if (ctrl.settings.enableTvbox) (NavTab.tvbox, YMTabGlyph.tvbox, 'TVBox'),
-      if (ctrl.comicPlugins.isNotEmpty) (NavTab.comic, YMTabGlyph.comic, '漫画'),
+      // 漫画入口不在左侧导航显示（功能与路由保留，可从插件等处进入）。
       if (ctrl.novelPlugins.isNotEmpty) (NavTab.novel, YMTabGlyph.novel, '小说'),
       (NavTab.music, YMTabGlyph.music, '音乐'),
       if (ctrl.settings.enableTelegram) (NavTab.telegram, YMTabGlyph.telegram, '频道'),

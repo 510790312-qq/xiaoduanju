@@ -754,76 +754,61 @@ class _NovelScreenState extends State<NovelScreen> {
     return Scrollbar(
       controller: _reader,
       child: LayoutBuilder(builder: (context, constraints) {
-        // 宽屏双栏：按字数均衡切成左右两栏（少于 4 段时保持单栏居中，不压扁到左半屏）。
-        final twoColumn = constraints.maxWidth >= 1180 && lines.length >= 4;
+        // 单页宽屏：正文单栏铺满可用宽度，只留随窗口缩放的左右边距，
+        // 不再双栏、不再限窄栏宽。字号/行距与滚动翻章逻辑不变。
+        final side = (constraints.maxWidth * 0.06).clamp(28.0, 96.0);
         final blocks = _paragraphBlocks(c, lines, paragraphs, canComment);
-        final split = _balancedSplit(lines);
         return ListView(
           controller: _reader,
-          padding: const EdgeInsets.fromLTRB(0, 26, 0, 80),
+          padding: EdgeInsets.fromLTRB(side, 26, side, 80),
           children: [
-            Center(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: twoColumn ? 1120 : 760),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (chapterTitle.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 18),
-                        child: Text(chapterTitle,
-                            style: TextStyle(color: c.text, fontSize: 19, fontWeight: FontWeight.w800, height: 1.4)),
-                      ),
-                    if (twoColumn)
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: blocks.sublist(0, split))),
-                          const SizedBox(width: 36),
-                          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: blocks.sublist(split))),
-                        ],
-                      )
-                    else
-                      Column(crossAxisAlignment: CrossAxisAlignment.start, children: blocks),
-                    for (final url in content?.images ?? const <String>[])
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6, bottom: 14),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(10),
-                          child: Image.network(
-                            url,
-                            fit: BoxFit.fitWidth,
-                            errorBuilder: (_, _, _) => Container(
-                              height: 120,
-                              alignment: Alignment.center,
-                              color: c.elevated,
-                              child: Text('插图加载失败', style: TextStyle(color: c.tertiary, fontSize: 12)),
-                            ),
-                          ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (chapterTitle.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 18),
+                    child: Text(chapterTitle,
+                        style: TextStyle(color: c.text, fontSize: 19, fontWeight: FontWeight.w800, height: 1.4)),
+                  ),
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: blocks),
+                for (final url in content?.images ?? const <String>[])
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6, bottom: 14),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Image.network(
+                        url,
+                        fit: BoxFit.fitWidth,
+                        errorBuilder: (_, _, _) => Container(
+                          height: 120,
+                          alignment: Alignment.center,
+                          color: c.elevated,
+                          child: Text('插图加载失败', style: TextStyle(color: c.tertiary, fontSize: 12)),
                         ),
                       ),
-                    if (canComment && lines.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2, bottom: 8),
-                        child: Text('点任意段落查看段评（只读）', style: TextStyle(color: c.tertiary, fontSize: 11.5)),
-                      ),
-                    if (content?.authorNote.trim().isNotEmpty == true)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Text('作者的话：${content!.authorNote}',
-                            style: TextStyle(color: c.secondary, fontSize: 12.5, height: 1.6)),
-                      ),
-                    const SizedBox(height: 26),
-                    Row(
-                      children: [
-                        Expanded(child: _navButton(c, '上一章', index <= 0, () => ctrl.openNovelChapter(index - 1), expand: true)),
-                        const SizedBox(width: 12),
-                        Expanded(child: _navButton(c, '下一章', index >= total - 1, () => ctrl.openNovelChapter(index + 1), expand: true)),
-                      ],
                     ),
+                  ),
+                if (canComment && lines.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2, bottom: 8),
+                    child: Text('点任意段落查看段评（只读）', style: TextStyle(color: c.tertiary, fontSize: 11.5)),
+                  ),
+                if (content?.authorNote.trim().isNotEmpty == true)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text('作者的话：${content!.authorNote}',
+                        style: TextStyle(color: c.secondary, fontSize: 12.5, height: 1.6)),
+                  ),
+                const SizedBox(height: 26),
+                Row(
+                  children: [
+                    Expanded(child: _navButton(c, '上一章', index <= 0, () => ctrl.openNovelChapter(index - 1), expand: true)),
+                    const SizedBox(width: 12),
+                    Expanded(child: _navButton(c, '下一章', index >= total - 1, () => ctrl.openNovelChapter(index + 1), expand: true)),
                   ],
                 ),
-              ),
+              ],
             ),
           ],
         );
@@ -865,17 +850,6 @@ class _NovelScreenState extends State<NovelScreen> {
     ];
   }
 
-  /// 双栏平衡点：按字符数累加到一半处（至少各留 1 段）。
-  int _balancedSplit(List<String> lines) {
-    if (lines.length < 4) return lines.length;
-    final totalChars = lines.fold<int>(0, (sum, l) => sum + l.length);
-    var acc = 0;
-    for (var i = 0; i < lines.length - 1; i++) {
-      acc += lines[i].length;
-      if (acc >= totalChars ~/ 2) return (i + 1).clamp(1, lines.length - 1);
-    }
-    return lines.length ~/ 2;
-  }
 
   Widget _navButton(IdjColors c, String label, bool disabled, VoidCallback onTap, {bool expand = false}) {
     return YMControlSurface(
