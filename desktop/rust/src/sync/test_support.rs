@@ -61,9 +61,8 @@ pub fn cms(key: &str, name: &str) -> MacCmsSite {
         adult: false,
         enabled: true,
         origin: None,
+        ..Default::default()
     }
-
-    ..Default::default()
 }
 
 /// 手机端风格的归档。

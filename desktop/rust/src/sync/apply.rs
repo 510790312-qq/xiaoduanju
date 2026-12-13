@@ -211,9 +211,8 @@ fn cms_site(key: &str, f: &Fields) -> MacCmsSite {
         adult: flag(f, "adult", false),
         enabled: flag(f, "enabled", true),
         origin: text(f, "origin"),
+        ..Default::default()
     }
-
-    ..Default::default()
 }
 
 fn upsert_subscription(list: &mut Vec<PluginSubscription>, url: &str, f: &Fields) {
