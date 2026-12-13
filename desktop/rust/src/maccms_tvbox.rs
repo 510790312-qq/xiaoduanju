@@ -1459,7 +1459,14 @@ mod tests {
         let (sites, lives) = parse_tvbox_json(cfg).unwrap();
         assert!(lives.is_empty());
         assert_eq!(sites.len(), 8);
-        let by_name = |n: &str| sites.iter().find(|s| s.name.contains(n)).unwrap();
+        // Exact "<n>站" match (allowing a prefix like 🔞): a substring search
+        // for "JS" would hit "JSON站" first and assert against the wrong site.
+        let by_name = |n: &str| {
+            sites
+                .iter()
+                .find(|s| s.name.ends_with(&format!("{n}站")))
+                .unwrap()
+        };
         assert_eq!(by_name("XML").kind, "cms-xml");
         assert!(by_name("XML").supported() && by_name("XML").enabled);
         assert_eq!(by_name("JSON").kind, "cms-json");
