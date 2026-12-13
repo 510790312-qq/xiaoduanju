@@ -493,14 +493,34 @@ fn parse_tvbox_config_value(text: &str) -> Result<Value, String> {
     if t.starts_with('<') {
         return Err("这个地址返回的是网页，不是 TVBox 配置".to_string());
     }
-    let Some(start) = t.find(['{', '[']) else {
+    if !t.contains(['{', '[']) {
         return Err("不是 TVBox 配置或直播列表".to_string());
-    };
-    match parse_lenient_json(t) {
-        Ok(v) => Ok(v),
-        Err(e) if start > 0 => parse_lenient_json(&t[start..]).map_err(|_| e),
-        Err(e) => Err(e),
     }
+    let first = parse_lenient_json(t);
+    if let Ok(v) = &first {
+        if v.is_object() || v.is_array() {
+            return first;
+        }
+    }
+    // Leading junk (e.g. a 说明 line before the config) parses as a bare
+    // string value and "succeeds", silently dropping the real config
+    // object after it. Retry from each early `{`/`[` (a stray one may sit
+    // inside the junk itself) until one parses to an object/array.
+    for (start, _) in t
+        .char_indices()
+        .filter(|(_, c)| matches!(c, '{' | '['))
+        .take(32)
+    {
+        if start == 0 {
+            continue;
+        }
+        if let Ok(v) = parse_lenient_json(&t[start..]) {
+            if v.is_object() || v.is_array() {
+                return Ok(v);
+            }
+        }
+    }
+    first
 }
 
 struct LenientParser {
