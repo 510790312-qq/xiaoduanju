@@ -630,7 +630,7 @@ impl LenientParser {
                     self.i += 1;
                     return Ok(Value::Array(out));
                 }
-                ',' => {
+                ',' | ';' => {
                     self.i += 1;
                     continue;
                 }
@@ -644,7 +644,7 @@ impl LenientParser {
     fn bare_key(&mut self) -> Result<String, String> {
         let start = self.i;
         while self.i < self.s.len()
-            && !matches!(self.s[self.i], ':' | '=' | ',' | '}' | '{' | '\n')
+            && !matches!(self.s[self.i], ':' | '=' | ',' | ';' | '}' | '{' | '\n')
         {
             self.i += 1;
         }
@@ -658,7 +658,10 @@ impl LenientParser {
         let start = self.i;
         while self.i < self.s.len() {
             let c = self.s[self.i];
-            if matches!(c, ',' | '}' | ']' | '\n' | '\r') {
+            // `;` separates entries like `,` (obj() already skips it);
+            // without this a bare value swallows the rest of the object,
+            // e.g. `{type:3;api:'csp_B'}` parsed type as the whole tail.
+            if matches!(c, ',' | ';' | '}' | ']' | '\n' | '\r') {
                 break;
             }
             if c == '/' && self.peek(1) == Some('*') {
