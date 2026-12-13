@@ -24,7 +24,7 @@ class SourceManageModal extends StatefulWidget {
 }
 
 class _SourceManageModalState extends State<SourceManageModal> {
-  static const List<String> _bucketOrder = ['shortdrama', 'video', 'cms', 'other'];
+  static const List<String> _bucketOrder = ['shortdrama', 'video', 'cms', 'comic', 'other'];
 
   final _searchCtrl = TextEditingController();
   final _folderNameCtrl = TextEditingController();
@@ -117,8 +117,7 @@ class _SourceManageModalState extends State<SourceManageModal> {
   Widget build(BuildContext context) {
     final c = context.idj;
     final ctrl = widget.ctrl;
-    // Comic sources are not home channels: no 漫画组 in channel management.
-    final all = ctrl.allVideoSources.where((s) => s.$3 != 'comic').toList();
+    final all = ctrl.allVideoSources;
     final cmsKeys = ctrl.maccmsSites.map((e) => e.key).toSet();
     final hiddenSet = ctrl.settings.hiddenHomeSources.toSet();
     final visible = all.where((s) => !hiddenSet.contains(s.$1)).toList();
@@ -470,7 +469,7 @@ class _SourceManageModalState extends State<SourceManageModal> {
               ),
             ),
             const SizedBox(width: 10),
-            for (final entry in [('folder', '默认'), ('bolt', '短剧'), ('film', '影视'), ('server', '采集')])
+            for (final entry in [('folder', '默认'), ('bolt', '短剧'), ('film', '影视'), ('server', '采集'), ('comic', '漫画')])
               Padding(
                 padding: const EdgeInsets.only(left: 5),
                 child: YMControlSurface(

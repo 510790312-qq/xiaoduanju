@@ -89,9 +89,12 @@ class _HomeScreenState extends State<HomeScreen> {
     return LayoutBuilder(
       builder: (context, box) {
         final cols = box.maxWidth >= 1360 ? 6 : (box.maxWidth >= 1040 ? 5 : 4);
-        // Continue-watching covers stay compact: more, smaller cards
-        // than the poster wall rows below.
+        // Continue-watching covers stay compact: 6 small cards visible
+        // (5/4 on narrower windows), the rest reachable by scrolling right.
         final continueCols = box.maxWidth >= 1200 ? 6 : (box.maxWidth >= 900 ? 5 : 4);
+        final continueContentW = box.maxWidth - metrics.contentLeft - metrics.contentRight;
+        final continueCardW = (continueContentW - (continueCols - 1) * 12) / continueCols;
+        final continueCardH = continueCardW / 1.65;
         final activeFolder = ctrl.activeHomeFolder;
         final folderItem = activeFolder == null
             ? null
@@ -267,27 +270,33 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       ),
                       const SizedBox(height: 14),
-                      GridView.builder(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        itemCount: ctrl.history.take(continueCols).length,
-                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: continueCols,
-                          crossAxisSpacing: 12,
-                          mainAxisSpacing: 12,
-                          childAspectRatio: 1.65,
-                        ),
-                        itemBuilder: (_, i) => _ContinueCard(
-                          item: ctrl.history[i],
-                          onTap: () {
-                            final h = ctrl.history[i];
-                            ctrl.openMedia(MediaItem(
-                              id: h.sid.contains(':') ? h.sid.split(':').sublist(1).join(':') : h.sid,
-                              pluginId: h.pluginId,
-                              title: h.title,
-                              cover: h.cover,
-                            ));
-                          },
+                      // All history entries in one row: wheel / drag /
+                      // edge arrows scroll right past the visible cards.
+                      HorizontalWheelScrollView(
+                        height: continueCardH,
+                        padding: EdgeInsets.zero,
+                        child: Row(
+                          children: [
+                            for (int i = 0; i < ctrl.history.length; i++) ...[
+                              if (i > 0) const SizedBox(width: 12),
+                              SizedBox(
+                                width: continueCardW,
+                                height: continueCardH,
+                                child: _ContinueCard(
+                                  item: ctrl.history[i],
+                                  onTap: () {
+                                    final h = ctrl.history[i];
+                                    ctrl.openMedia(MediaItem(
+                                      id: h.sid.contains(':') ? h.sid.split(':').sublist(1).join(':') : h.sid,
+                                      pluginId: h.pluginId,
+                                      title: h.title,
+                                      cover: h.cover,
+                                    ));
+                                  },
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
                     ],

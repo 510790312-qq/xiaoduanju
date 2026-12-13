@@ -154,9 +154,7 @@ extension AppControllerSourcesExt on AppController {
   /// Mixed top-bar items: each item is either `('source', sourceId, displayLabel, 0, icon)` or `('folder', folder.id, folder.name, memberCount, folder.icon)`.
   List<({String kind, String id, String label, int count, String icon, List<(String, String, String)> members})>
   get homeTopBarItems {
-    // Comic sources never appear on the home top bar (no comic group,
-    // no individual comic tabs); comic stays reachable via plugins.
-    final all = allVideoSources.where((s) => s.$3 != 'comic').toList();
+    final all = allVideoSources;
     final byId = {for (final s in all) s.$1: s};
     final hidden = settings.hiddenHomeSources.toSet();
 
@@ -385,9 +383,7 @@ extension AppControllerSourcesExt on AppController {
   Future<void> autoGroupHomeFolders() async {
     final all = allVideoSources;
     final cmsKeys = maccmsSites.map((e) => e.key).toSet();
-    // Comic sources are never grouped and never shown on Home:
-    // one-click grouping folds them away instead of creating a 漫画组.
-    final comics = all.where((s) => s.$3 == 'comic').map((s) => s.$1).toList();
+    final comics = all.where((s) => s.$3 == 'comic' && !cmsKeys.contains(s.$1)).map((s) => s.$1).toList();
     final shorts = all.where((s) => !cmsKeys.contains(s.$1) && s.$3 == 'shortdrama').map((s) => s.$1).toList();
     final vods = all.where((s) => !cmsKeys.contains(s.$1) && s.$3 == 'video').map((s) => s.$1).toList();
     final cms = all.where((s) => cmsKeys.contains(s.$1)).map((s) => s.$1).toList();
@@ -408,37 +404,29 @@ extension AppControllerSourcesExt on AppController {
         HomeFolderConfig(id: 'f_auto_cms', name: '采集站', icon: 'server', sourceKeys: cms, lastActiveKey: cms.first),
       );
     }
+    if (comics.length >= 2) {
+      folders.add(
+        HomeFolderConfig(id: 'f_auto_comic', name: '漫画', icon: 'comic', sourceKeys: comics, lastActiveKey: comics.first),
+      );
+    }
     if (folders.isEmpty) {
-      // Still fold comic sources away and drop any pre-existing
-      // comic-only folder so no 漫画组 lingers on the top bar.
-      final comicSet = comics.toSet();
-      final kept = <HomeFolderConfig>[];
-      for (final f in settings.homeFolders) {
-        final rem = f.sourceKeys.where((k) => !comicSet.contains(k)).toList();
-        if (rem.isNotEmpty) {
-          kept.add(f.copyWith(sourceKeys: rem, lastActiveKey: rem.contains(f.lastActiveKey) ? f.lastActiveKey : rem.first));
-        }
-      }
-      final needsCleanup = comics.isNotEmpty &&
-          (kept.length != settings.homeFolders.length ||
-              !comics.every(settings.hiddenHomeSources.contains));
-      if (needsCleanup) {
-        final alive = kept.map((f) => 'folder:${f.id}').toSet();
-        final order = settings.homeSourceOrder
-            .where((t) => !comicSet.contains(t) && (!t.startsWith('folder:') || alive.contains(t)))
-            .toList();
-        await updateSettings(
-          settings.copyWith(homeFolders: kept, homeSourceOrder: order, hiddenHomeSources: comics),
-        );
+      // Nothing to group, but a lone comic source must still show on the
+      // top bar: unhide comics folded away by an earlier grouping run.
+      if (comics.any(settings.hiddenHomeSources.contains)) {
+        final nextHidden = settings.hiddenHomeSources.where((k) => !comics.contains(k)).toList();
+        await updateSettings(settings.copyWith(hiddenHomeSources: nextHidden));
       }
       showToast('同类型片源不足 2 个，暂无需自动归组');
       return;
     }
-    final order = folders.map((f) => 'folder:${f.id}').toList();
-    await updateSettings(settings.copyWith(homeFolders: folders, homeSourceOrder: order, hiddenHomeSources: comics));
-    if (activeSourceId != null && comics.contains(activeSourceId)) {
-      await selectHomeSource(folders.first.sourceKeys.first);
-    }
+    // Ungrouped singletons (e.g. a single comic source) keep an explicit
+    // slot after the folders so they stay visible on the top bar.
+    final grouped = folders.expand((f) => f.sourceKeys).toSet();
+    final order = [
+      ...folders.map((f) => 'folder:${f.id}'),
+      ...all.map((s) => s.$1).where((id) => !grouped.contains(id)),
+    ];
+    await updateSettings(settings.copyWith(homeFolders: folders, homeSourceOrder: order, hiddenHomeSources: const []));
     showToast('已按类型一键生成 ${folders.length} 个顶栏文件夹');
   }
 

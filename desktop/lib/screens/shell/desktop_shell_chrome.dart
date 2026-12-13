@@ -2,9 +2,9 @@ part of '../desktop_shell.dart';
 
 extension _DesktopShellChromeExt on _DesktopShellState {
   Widget _buildTopTitlebar(IdjColors c, AppController ctrl, bool inPlayer, IdjLayoutMetrics metrics) {
-    final sources = ctrl.videoSources.where((s) => s.$3 != 'comic').toList();
+    final sources = ctrl.videoSources;
     final topItems = ctrl.homeTopBarItems;
-    final allSources = ctrl.allVideoSources.where((s) => s.$3 != 'comic').toList();
+    final allSources = ctrl.allVideoSources;
     final hiddenCount = (allSources.length - sources.length).clamp(0, 999);
     final showHomeSourceBar =
         ctrl.activeTab == NavTab.home &&
@@ -565,6 +565,7 @@ extension _DesktopShellChromeExt on _DesktopShellState {
     'bolt' => Icons.bolt_rounded,
     'film' => Icons.movie_rounded,
     'server' => Icons.dns_rounded,
+    'comic' => Icons.auto_stories_rounded,
     'sparkles' => Icons.auto_awesome_rounded,
     _ => Icons.folder_rounded,
   };
