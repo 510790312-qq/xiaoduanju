@@ -339,11 +339,20 @@ impl CoreEngine {
                 continue;
             }
             let key = cms_site_key(&api);
-            if s.state
+            if let Some(existing) = s
+                .state
                 .maccms_sites
-                .iter()
-                .any(|x| x.key == key || normalize_maccms_api(&x.api) == api)
+                .iter_mut()
+                .find(|x| x.key == key || normalize_maccms_api(&x.api) == api)
             {
+                // Checking a site that only exists as a TVBox import
+                // promotes it to a subscription CMS site (home page),
+                // keeping its TVBox config membership.
+                if existing.is_tvbox() {
+                    existing.origin = Some(origin_name.to_string());
+                    existing.enabled = true;
+                    added += 1;
+                }
                 continue;
             }
             s.state.maccms_sites.push(MacCmsSite {

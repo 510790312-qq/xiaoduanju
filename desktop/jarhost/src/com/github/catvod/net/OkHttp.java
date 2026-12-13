@@ -57,11 +57,27 @@ public class OkHttp {
         return Dns.SYSTEM;
     }
 
+    /** Sent when the spider set no User-Agent of its own: the bare
+     *  {@code okhttp/x.y} agent is refused (403 / empty body) by some rule
+     *  and page hosts, which surfaces as a spider returning no categories. */
+    private static final String DEFAULT_UA =
+            "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+
+    private static okhttp3.Interceptor defaultUserAgent() {
+        return chain -> {
+            Request request = chain.request();
+            if (request.header("User-Agent") == null) {
+                request = request.newBuilder().header("User-Agent", DEFAULT_UA).build();
+            }
+            return chain.proceed(request);
+        };
+    }
+
     public static OkHttpClient client() {
         OkHttp self = get();
         if (self.client == null) {
             synchronized (OkHttp.class) {
-                if (self.client == null) self.client = (self.source == null ? getBuilder() : self.source.get().newBuilder().followRedirects(true).followSslRedirects(true)).build();
+                if (self.client == null) self.client = (self.source == null ? getBuilder() : self.source.get().newBuilder().followRedirects(true).followSslRedirects(true).addInterceptor(defaultUserAgent())).build();
             }
         }
         return self.client;
@@ -88,7 +104,7 @@ public class OkHttp {
     }
 
     public static OkHttpClient.Builder getBuilder() {
-        return new OkHttpClient.Builder().connectTimeout(TIMEOUT, TimeUnit.MILLISECONDS).readTimeout(TIMEOUT, TimeUnit.MILLISECONDS).writeTimeout(TIMEOUT, TimeUnit.MILLISECONDS);
+        return new OkHttpClient.Builder().connectTimeout(TIMEOUT, TimeUnit.MILLISECONDS).readTimeout(TIMEOUT, TimeUnit.MILLISECONDS).writeTimeout(TIMEOUT, TimeUnit.MILLISECONDS).addInterceptor(defaultUserAgent());
     }
 
     // ---------------------------------------------------------------------------------------------- text helpers

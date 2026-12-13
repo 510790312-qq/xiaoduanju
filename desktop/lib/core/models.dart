@@ -1158,12 +1158,24 @@ class MusicPlaylist {
   );
 }
 
+/// Pseudo config id for TVBox sites/live lists imported before config
+/// ownership was recorded (mirrors Rust `TVBOX_LEGACY_CONFIG_ID`).
+const String kTvboxLegacyConfigId = '__legacy__';
+
 class MacCmsSite {
   final String key;
   final String name;
   final String api;
   final bool adult;
   final bool enabled;
+
+  /// Where the site came from: 'TVBox' for TVBox imports, 'manual' for
+  /// hand-added 采集站， otherwise the plugin subscription name.
+  final String? origin;
+
+  /// Imported TVBox configs this site belongs to (shared sites carry
+  /// every owner; empty for legacy/manual/subscription sites).
+  final List<String> tvboxConfigIds;
 
   /// TVBox kind wire name: cms-xml | cms-json | t4 | jar | js | py | unsupported.
   final String kind;
@@ -1176,10 +1188,24 @@ class MacCmsSite {
     required this.api,
     this.adult = false,
     required this.enabled,
+    this.origin,
+    this.tvboxConfigIds = const [],
     this.kind = 'cms-json',
     this.searchable = true,
     this.hide = false,
   });
+
+  /// Imported through a TVBox config: shown on the TVBox page only,
+  /// never on the home channel bar / search-all (Android parity). A
+  /// site also added manually or via subscription keeps that origin
+  /// and stays a home CMS site.
+  bool get isTvbox => (origin ?? '').toLowerCase().startsWith('tvbox');
+
+  /// Belongs to the given imported config (or the legacy pseudo
+  /// config when it has no recorded owner).
+  bool belongsToConfig(String configId) => configId == kTvboxLegacyConfigId
+      ? isTvbox && tvboxConfigIds.isEmpty
+      : tvboxConfigIds.contains(configId);
 
   /// Kinds the desktop core can browse / search / play. JAR sites run via
   /// the bundled Java host; a JAR record missing its spider address is
@@ -1209,6 +1235,8 @@ class MacCmsSite {
     api: (j['api'] ?? '').toString(),
     adult: j['adult'] == true,
     enabled: j['enabled'] != false,
+    origin: j['origin']?.toString(),
+    tvboxConfigIds: ((j['tvboxConfigIds'] as List?) ?? const []).map((e) => e.toString()).toList(),
     kind: (j['kind'] ?? 'cms-json').toString(),
     searchable: j['searchable'] != false,
     hide: j['hide'] == true,
@@ -1248,7 +1276,21 @@ class LivePlaylistSource {
   final String? url;
   final List<TvChannel> channels;
 
-  const LivePlaylistSource({required this.id, required this.name, this.url, required this.channels});
+  /// Imported TVBox/live configs this list belongs to (empty for
+  /// legacy lists imported before ownership was recorded).
+  final List<String> tvboxConfigIds;
+
+  const LivePlaylistSource({
+    required this.id,
+    required this.name,
+    this.url,
+    required this.channels,
+    this.tvboxConfigIds = const [],
+  });
+
+  bool belongsToConfig(String configId) => configId == kTvboxLegacyConfigId
+      ? tvboxConfigIds.isEmpty
+      : tvboxConfigIds.contains(configId);
 
   factory LivePlaylistSource.fromJson(Map<String, dynamic> j) => LivePlaylistSource(
     id: (j['id'] ?? '').toString(),
@@ -1257,6 +1299,7 @@ class LivePlaylistSource {
     channels: ((j['channels'] as List?) ?? const [])
         .map((e) => TvChannel.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList(),
+    tvboxConfigIds: ((j['tvboxConfigIds'] as List?) ?? const []).map((e) => e.toString()).toList(),
   );
 }
 
@@ -1505,6 +1548,7 @@ class AppSettings {
   final bool enableTvbox;
   final int tvboxMode; // 0 点播 | 1 直播
   final String tvboxSiteKey;
+  final String tvboxConfigId; // selected imported TVBox config ('' = first, kTvboxLegacyConfigId = legacy)
   final bool enableMaccms;
   final bool enableTelegram;
   final bool showAdult;
@@ -1551,6 +1595,7 @@ class AppSettings {
     this.enableTvbox = false,
     this.tvboxMode = 0,
     this.tvboxSiteKey = '',
+    this.tvboxConfigId = '',
     this.enableMaccms = false,
     this.enableTelegram = true,
     this.showAdult = false,
@@ -1598,6 +1643,7 @@ class AppSettings {
     bool? enableTvbox,
     int? tvboxMode,
     String? tvboxSiteKey,
+    String? tvboxConfigId,
     bool? enableMaccms,
     bool? enableTelegram,
     bool? showAdult,
@@ -1643,6 +1689,7 @@ class AppSettings {
     enableTvbox: enableTvbox ?? this.enableTvbox,
     tvboxMode: tvboxMode ?? this.tvboxMode,
     tvboxSiteKey: tvboxSiteKey ?? this.tvboxSiteKey,
+    tvboxConfigId: tvboxConfigId ?? this.tvboxConfigId,
     enableMaccms: enableMaccms ?? this.enableMaccms,
     enableTelegram: enableTelegram ?? this.enableTelegram,
     showAdult: showAdult ?? this.showAdult,
@@ -1690,6 +1737,7 @@ class AppSettings {
     'enableTvbox': enableTvbox,
     'tvboxMode': tvboxMode,
     'tvboxSiteKey': tvboxSiteKey,
+    'tvboxConfigId': tvboxConfigId,
     'enableMaccms': enableMaccms,
     'enableTelegram': enableTelegram,
     'showAdult': showAdult,
@@ -1747,6 +1795,7 @@ class AppSettings {
     enableTvbox: j['enableTvbox'] == true,
     tvboxMode: ((j['tvboxMode'] as num?)?.toInt() ?? 0).clamp(0, 1),
     tvboxSiteKey: (j['tvboxSiteKey'] ?? '').toString(),
+    tvboxConfigId: (j['tvboxConfigId'] ?? '').toString(),
     enableMaccms: j['enableMaccms'] == true,
     enableTelegram: j['enableTelegram'] != false,
     showAdult: j['showAdult'] == true,

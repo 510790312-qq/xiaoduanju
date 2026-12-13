@@ -83,7 +83,8 @@ extension _PluginsScreenWorkbenchExt on _PluginsScreenState {
   }
 
   Widget _buildPluginsAndSubscriptions(IdjColors c, AppController ctrl) {
-    final showCmsTab = ctrl.settings.enableMaccms || ctrl.maccmsSites.isNotEmpty;
+    final showCmsTab =
+        ctrl.settings.enableMaccms || ctrl.maccmsSites.any((s) => !s.isTvbox);
     final activeMode = (!showCmsTab && _pluginMode == 2) ? 0 : _pluginMode;
 
     final totalPlugins = ctrl.plugins.length;
@@ -195,7 +196,9 @@ extension _PluginsScreenWorkbenchExt on _PluginsScreenState {
                         _buildModePill(
                           c,
                           '采集站',
-                          count: ctrl.maccmsSites.where((s) => s.supported && s.kind != 'jar').length,
+                          count: ctrl.maccmsSites
+                              .where((s) => !s.isTvbox && s.supported && s.kind != 'jar')
+                              .length,
                           active: activeMode == 2,
                           onTap: () {
                             _rebuild(() {

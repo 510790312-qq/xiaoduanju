@@ -953,6 +953,12 @@ pub struct LyricsResult {
     pub source: String,
 }
 
+/// Pseudo config id for TVBox sites/live lists imported before config
+/// ownership was recorded and not attributable to a single config.
+/// Shown as a legacy entry on the TVBox page; deleting it removes the
+/// unassigned entries. Never a real `TvboxConfigRecord.id`.
+pub const TVBOX_LEGACY_CONFIG_ID: &str = "__legacy__";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MacCmsSite {
@@ -985,6 +991,15 @@ pub struct MacCmsSite {
     /// TVBox `hide: 1` sites stay out of the 点播 picker (Android parity).
     #[serde(default)]
     pub hide: bool,
+    /// Imported TVBox configs (`TvboxConfigRecord.id`) this site belongs
+    /// to. A site shared by several configs (or also added manually /
+    /// via a plugin subscription, see `origin`) carries every owner, so
+    /// deleting one config only removes the site when no owner remains
+    /// and it is not a manual/subscription CMS site. Empty on records
+    /// imported before this field existed (legacy, see
+    /// `LibraryStore::migrate_tvbox_legacy`).
+    #[serde(default)]
+    pub tvbox_config_ids: Vec<String>,
 }
 
 fn default_site_kind() -> String {
@@ -1005,6 +1020,7 @@ impl Default for MacCmsSite {
             jar: String::new(),
             searchable: true,
             hide: false,
+            tvbox_config_ids: Vec::new(),
         }
     }
 }
@@ -1017,6 +1033,20 @@ impl MacCmsSite {
     pub fn supported(&self) -> bool {
         matches!(self.kind.as_str(), "cms-xml" | "cms-json" | "t4")
             || (self.kind == "jar" && !self.jar.trim().is_empty())
+    }
+
+    /// Imported through a TVBox config (as opposed to a manual or
+    /// plugin-subscription CMS site, whose `origin` is "manual" or the
+    /// subscription name). TVBox sites live on the TVBox page only and
+    /// never join the home channel bar or search-all (Android parity:
+    /// `HomeFeedModel` filters `origin` starting with "TVBox"). A site
+    /// that is both manual/subscription and in a TVBox config keeps its
+    /// non-TVBox `origin`, so it stays a home CMS site; the config
+    /// membership is tracked in `tvbox_config_ids` alone.
+    pub fn is_tvbox(&self) -> bool {
+        self.origin
+            .as_deref()
+            .is_some_and(|o| o.to_ascii_lowercase().starts_with("tvbox"))
     }
 }
 
@@ -1044,14 +1074,22 @@ pub struct LivePlaylistSource {
     pub url: Option<String>,
     pub channels: Vec<TvChannel>,
     pub updated_at_ms: i64,
+    /// Imported TVBox/live configs (`TvboxConfigRecord.id`) this live
+    /// list belongs to; shared lists carry every owner and are removed
+    /// only when the last owner config is deleted. Empty on legacy
+    /// records imported before this field existed.
+    #[serde(default)]
+    pub tvbox_config_ids: Vec<String>,
 }
 
 /// One imported TVBox / live subscription file or link, kept so the
 /// TVBox page can list what was imported even when every site/live
 /// entry was already present (dedup added nothing) or the config only
-/// contained on-demand sites (which live on the home page, not in the
-/// live list). `url` is internal (refresh only) and is stripped from
-/// snapshots sent to the UI.
+/// contained on-demand sites (which live on the TVBox page only, not
+/// on the home channel bar). `url` is internal (refresh only) and is
+/// stripped from snapshots sent to the UI. Deleting a record also
+/// removes the sites/live lists it solely owns (see
+/// `tvbox_config_ids` on `MacCmsSite` / `LivePlaylistSource`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TvboxConfigRecord {
@@ -1148,6 +1186,12 @@ pub struct AppSettings {
     /// Last selected 点播 site key on the TVBox page.
     #[serde(default)]
     pub tvbox_site_key: String,
+    /// Selected imported TVBox config on the TVBox page: only that
+    /// config's sites/live lists are shown. `"__legacy__"` selects the
+    /// unassigned legacy entries imported before config ownership was
+    /// recorded; empty/invalid falls back to the first config.
+    #[serde(default)]
+    pub tvbox_config_id: String,
     #[serde(default)]
     pub enable_maccms: bool,
     #[serde(default = "default_true")]
@@ -1287,6 +1331,7 @@ impl Default for AppSettings {
             enable_tvbox: false,
             tvbox_mode: 0,
             tvbox_site_key: String::new(),
+            tvbox_config_id: String::new(),
             enable_maccms: false,
             enable_telegram: true,
             show_adult: false,

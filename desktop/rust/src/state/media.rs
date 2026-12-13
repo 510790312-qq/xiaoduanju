@@ -513,6 +513,7 @@ impl CoreEngine {
             let s = self.store.read();
             let allow_adult = s.state.settings.show_adult;
             if s.state.settings.enable_maccms || s.state.settings.enable_tvbox {
+                let enable_maccms = s.state.settings.enable_maccms;
                 s.state
                     .maccms_sites
                     .iter()
@@ -521,11 +522,17 @@ impl CoreEngine {
                         // when the site is toggled off for home/search-all.
                         // JAR sites never join search-all (spawning a Java
                         // host per site), even if somehow toggled enabled.
+                        // TVBox-imported sites live on the TVBox page only:
+                        // they never join search-all, explicit search from
+                        // the TVBox page still reaches them. Manual /
+                        // subscription CMS sites join search-all only when
+                        // the 采集站 module is enabled.
                         ((c.enabled && c.kind != "jar") || !plugin_id.is_empty())
                             && c.supported()
                             && c.searchable
                             && (!c.adult || allow_adult)
                             && (plugin_id.is_empty() || c.key == plugin_id)
+                            && (!plugin_id.is_empty() || (enable_maccms && !c.is_tvbox()))
                     })
                     .cloned()
                     .collect()

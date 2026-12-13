@@ -176,7 +176,7 @@ fn upsert_item(
 ) -> bool {
     let state = &mut store.state;
     match collection {
-        "cmsSites" => upsert_by(&mut state.maccms_sites, cms_site(id, fields), |s| s.key == id),
+        "cmsSites" => upsert_cms_site(&mut state.maccms_sites, id, fields),
         "pluginSubscriptions" => upsert_subscription(&mut state.subscriptions, id, fields),
         "homeFolders" => upsert_by(&mut state.settings.home_folders, home_folder(id, fields), |f| {
             f.id == id
@@ -211,7 +211,35 @@ fn cms_site(key: &str, f: &Fields) -> MacCmsSite {
         adult: flag(f, "adult", false),
         enabled: flag(f, "enabled", true),
         origin: text(f, "origin"),
+        tvbox_config_ids: string_list(f.get("tvboxConfigIds"), keep_as_is),
         ..Default::default()
+    }
+}
+
+/// Synced fields overwrite the shared CMS attributes, but desktop-local
+/// TVBox details (kind/ext/jar/searchable/hide) and config ownership
+/// survive: a phone round-trip must not turn a TVBox site back into a
+/// plain home CMS site or orphan it from its imported config.
+fn upsert_cms_site(list: &mut Vec<MacCmsSite>, key: &str, f: &Fields) {
+    let incoming = cms_site(key, f);
+    match list.iter_mut().find(|s| s.key == key) {
+        Some(slot) => {
+            let mut ids = slot.tvbox_config_ids.clone();
+            for id in incoming.tvbox_config_ids {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            slot.name = incoming.name;
+            slot.api = incoming.api;
+            slot.adult = incoming.adult;
+            slot.enabled = incoming.enabled;
+            if incoming.origin.is_some() {
+                slot.origin = incoming.origin;
+            }
+            slot.tvbox_config_ids = ids;
+        }
+        None => list.push(incoming),
     }
 }
 

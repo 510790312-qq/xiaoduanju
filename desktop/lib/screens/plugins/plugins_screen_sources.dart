@@ -659,9 +659,9 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
 
   Widget _buildMacCmsMode(IdjColors c, AppController ctrl) {
     final q = _cmsSearch.trim().toLowerCase();
-    // 采集站 management covers CMS/T4 only; JAR sites are managed from
-    // the TVBox 点播 list (their spider address is never shown).
-    final cmsSites = ctrl.maccmsSites.where((s) => s.supported && s.kind != 'jar').toList();
+    // 采集站 management covers manual/subscription CMS/T4 only; TVBox
+    // sites (incl. JAR) are managed from the TVBox page, never here.
+    final cmsSites = ctrl.maccmsSites.where((s) => !s.isTvbox && s.supported && s.kind != 'jar').toList();
     final filtered = cmsSites.where((s) {
       if (_cmsFilter == 'enabled' && !s.enabled) return false;
       if (_cmsFilter == 'disabled' && s.enabled) return false;

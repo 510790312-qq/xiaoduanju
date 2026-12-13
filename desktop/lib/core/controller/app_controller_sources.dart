@@ -36,10 +36,17 @@ extension AppControllerSourcesExt on AppController {
         out.add((p.id, p.name, p.type));
       }
     }
-    if (settings.enableMaccms || settings.enableTvbox) {
+    if (settings.enableMaccms) {
       for (final s in maccmsSites) {
-        // JAR sites live on the TVBox 点播 page only, never on home.
-        if (s.enabled && s.supported && s.kind != 'jar' && (!s.adult || settings.showAdult)) {
+        // TVBox-imported sites live on the TVBox page only, never on
+        // the home channel bar / search-all (Android parity); only
+        // manual / subscription CMS sites join home. JAR sites are
+        // TVBox-only as well.
+        if (!s.isTvbox &&
+            s.enabled &&
+            s.supported &&
+            s.kind != 'jar' &&
+            (!s.adult || settings.showAdult)) {
           out.add((s.key, s.name, 'video'));
         }
       }

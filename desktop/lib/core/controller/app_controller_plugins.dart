@@ -421,7 +421,14 @@ extension AppControllerPluginsExt on AppController {
   /// Toast text for a TVBox/live import result: distinguishes newly
   /// added entries from a config that was already imported (dedup
   /// added nothing, but the config is listed on the TVBox page).
-  String _tvboxImportToast(Map<String, dynamic> res) {
+  String _tvboxImportToast(Map<String, dynamic> res, {bool selectConfig = true}) {
+    // A freshly imported config becomes the selected one on the TVBox
+    // page, so its content is what shows next. Refreshing a config
+    // keeps the current selection.
+    final cfgId = res['config'] is Map ? (res['config']['id'] ?? '').toString() : '';
+    if (selectConfig && cfgId.isNotEmpty && settings.tvboxConfigId != cfgId) {
+      unawaited(updateSettings(settings.copyWith(tvboxConfigId: cfgId)));
+    }
     final sites = (res['addedSites'] as num?)?.toInt() ?? 0;
     final lives = (res['addedLives'] as num?)?.toInt() ?? 0;
     final totalSites = (res['totalSites'] as num?)?.toInt() ?? sites;
@@ -561,11 +568,21 @@ extension AppControllerPluginsExt on AppController {
   Future<void> removeTvboxConfig(String id) async {
     if (core == null) return;
     try {
-      await core!.invoke('tvbox.remove_config', {'id': id});
+      final res = await core!.invoke('tvbox.remove_config', {'id': id}) as Map<String, dynamic>;
       await refreshSnapshot();
-      showToast('已移除该配置记录（已导入的站点/直播源保留）');
+      final sites = (res['removedSites'] as num?)?.toInt() ?? 0;
+      final lives = (res['removedLives'] as num?)?.toInt() ?? 0;
+      final parts = <String>[
+        if (sites > 0) '$sites 个站点',
+        if (lives > 0) '$lives 个直播源',
+      ];
+      showToast(
+        id == kTvboxLegacyConfigId
+            ? '已清除旧数据${parts.isEmpty ? '' : '（${parts.join(" · ")}）'}'
+            : '已删除该配置${parts.isEmpty ? '' : '及其 ${parts.join(" · ")}'}',
+      );
     } catch (e) {
-      showToast('移除失败：$e');
+      showToast('删除失败：$e');
     }
   }
 
@@ -576,7 +593,7 @@ extension AppControllerPluginsExt on AppController {
           as Map<String, dynamic>;
       invalidateDiscoverCaches();
       await refreshSnapshot();
-      showToast(_tvboxImportToast(res));
+      showToast(_tvboxImportToast(res, selectConfig: false));
     } catch (e) {
       showToast('刷新配置失败：$e');
     }

@@ -1364,8 +1364,19 @@ impl CoreEngine {
                     .iter_mut()
                     .find(|x| x.key == key || normalize_maccms_api(&x.api) == api)
                 {
+                    // Manually adding a site that came from a TVBox
+                    // config converts it to a home CMS site (origin
+                    // "manual") while keeping its TVBox membership and
+                    // kind/ext, so deleting the config later only
+                    // untags it instead of removing it.
                     site.key = ex.key.clone();
                     site.enabled = ex.enabled;
+                    site.kind = ex.kind.clone();
+                    site.ext = ex.ext.clone();
+                    site.jar = ex.jar.clone();
+                    site.searchable = ex.searchable;
+                    site.hide = ex.hide;
+                    site.tvbox_config_ids = ex.tvbox_config_ids.clone();
                     *ex = site.clone();
                 } else {
                     s.state.maccms_sites.push(site.clone());
@@ -1395,7 +1406,17 @@ impl CoreEngine {
             "tvbox.remove_live" => {
                 let id = str_p("id");
                 let mut s = self.store.write();
+                let owners: Vec<String> = s
+                    .state
+                    .live_sources
+                    .iter()
+                    .find(|x| x.id == id)
+                    .map(|x| x.tvbox_config_ids.clone())
+                    .unwrap_or_default();
                 s.state.live_sources.retain(|x| x.id != id);
+                for owner in &owners {
+                    s.recount_tvbox_config(owner);
+                }
                 s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
                 Ok(json!(true))
             }
@@ -1421,34 +1442,12 @@ impl CoreEngine {
                 } else {
                     name.clone()
                 };
-                let src = LivePlaylistSource {
-                    id: format!("live_{}", uuid::Uuid::new_v4().simple()),
-                    name: display_name.clone(),
-                    url: if raw_url.is_empty() { None } else { Some(raw_url.clone()) },
-                    channels,
-                    updated_at_ms: chrono::Utc::now().timestamp_millis(),
-                };
-                {
-                    let mut s = self.store.write();
-                    // Re-importing the same link/file replaces the old
-                    // entry instead of stacking duplicates.
-                    s.state.live_sources.retain(|x| {
-                        !(match (&src.url, &x.url) {
-                            (Some(u), Some(xu)) => xu == u,
-                            (None, None) => x.name == src.name,
-                            _ => false,
-                        })
-                    });
-                    s.state.live_sources.push(src);
-                    s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
-                }
-                let (record, existed) = self.record_tvbox_config(
+                let (record, existed) = self.register_direct_live(
                     &display_name,
                     &origin,
                     if raw_url.is_empty() { None } else { Some(raw_url.as_str()) },
-                    0,
-                    1,
-                    channel_count,
+                    if raw_url.is_empty() { None } else { Some(raw_url.clone()) },
+                    channels,
                 )?;
                 Ok(json!({
                     "addedSites": 0, "addedLives": 1,
@@ -1471,11 +1470,19 @@ impl CoreEngine {
                     .await
             }
             "tvbox.remove_config" => {
+                // Deleting a config also removes the sites/live lists
+                // it solely owns (shared and manual/subscription CMS
+                // sites survive); the legacy pseudo id clears the
+                // unassigned legacy entries.
                 let id = str_p("id");
                 let mut s = self.store.write();
-                s.state.tvbox_configs.retain(|x| x.id != id);
+                let (existed, removed_sites, removed_lives) = s.remove_tvbox_config(&id);
                 s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
-                Ok(json!(true))
+                Ok(json!({
+                    "existed": existed,
+                    "removedSites": removed_sites,
+                    "removedLives": removed_lives,
+                }))
             }
             "tvbox.refresh_config" => {
                 let id = str_p("id");
@@ -1519,6 +1526,9 @@ impl CoreEngine {
                 src.channels = channels;
                 src.updated_at_ms = now;
                 let updated = src.clone();
+                for owner in &updated.tvbox_config_ids {
+                    s.recount_tvbox_config(owner);
+                }
                 s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
                 Ok(json!(updated))
             }
@@ -1640,6 +1650,73 @@ impl CoreEngine {
         Ok((record, existed))
     }
 
+    /// Registers a directly-imported live playlist (M3U / TXT / depot
+    /// sub-config) under its config record: the record is created
+    /// first so the live list can carry its ownership, a replaced
+    /// same-link list keeps its other owners, and entries the config
+    /// previously owned but no longer contains are pruned.
+    fn register_direct_live(
+        &self,
+        display_name: &str,
+        origin: &str,
+        record_url: Option<&str>,
+        live_url: Option<String>,
+        channels: Vec<crate::models::TvChannel>,
+    ) -> Result<(TvboxConfigRecord, bool), (String, String)> {
+        let channel_count = channels.len();
+        let (record, existed) =
+            self.record_tvbox_config(display_name, origin, record_url, 0, 1, channel_count)?;
+        let mut src = LivePlaylistSource {
+            id: format!("live_{}", uuid::Uuid::new_v4().simple()),
+            name: display_name.to_string(),
+            url: live_url,
+            channels,
+            updated_at_ms: chrono::Utc::now().timestamp_millis(),
+            tvbox_config_ids: vec![record.id.clone()],
+        };
+        let keep_live_ids: std::collections::HashSet<String> =
+            [src.id.clone()].into_iter().collect();
+        let record = {
+            let mut s = self.store.write();
+            // Re-importing the same link/file replaces the old entry
+            // instead of stacking duplicates; other owners carry over.
+            let mut carried: Vec<String> = Vec::new();
+            s.state.live_sources.retain(|x| {
+                let same = match (&src.url, &x.url) {
+                    (Some(u), Some(xu)) => xu == u,
+                    (None, None) => x.name == src.name,
+                    _ => false,
+                };
+                if same {
+                    carried.extend(x.tvbox_config_ids.iter().cloned());
+                }
+                !same
+            });
+            for id in carried {
+                if !src.tvbox_config_ids.contains(&id) {
+                    src.tvbox_config_ids.push(id);
+                }
+            }
+            s.state.live_sources.push(src);
+            s.prune_tvbox_membership(
+                &record.id,
+                &std::collections::HashSet::new(),
+                &keep_live_ids,
+            );
+            s.recount_tvbox_config(&record.id);
+            let record = s
+                .state
+                .tvbox_configs
+                .iter()
+                .find(|c| c.id == record.id)
+                .cloned()
+                .unwrap_or(record);
+            s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+            record
+        };
+        Ok((record, existed))
+    }
+
     /// Shared TVBox config import (file / URL / paste / refresh):
     /// extracts on-demand sites + live lists, registers them with
     /// dedup, and always records the config itself for display.
@@ -1659,27 +1736,13 @@ impl CoreEngine {
             } else {
                 name.to_string()
             };
-            let src = LivePlaylistSource {
-                id: format!("live_{}", uuid::Uuid::new_v4().simple()),
-                name: display_name.clone(),
-                url: record_url.map(|u| u.to_string()),
-                channels: direct_channels,
-                updated_at_ms: chrono::Utc::now().timestamp_millis(),
-            };
-            {
-                let mut s = self.store.write();
-                s.state.live_sources.retain(|x| {
-                    !(match (&src.url, &x.url) {
-                        (Some(u), Some(xu)) => xu == u,
-                        (None, None) => x.name == src.name,
-                        _ => false,
-                    })
-                });
-                s.state.live_sources.push(src);
-                s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
-            }
-            let (record, existed) =
-                self.record_tvbox_config(&display_name, origin, record_url, 0, 1, channel_count)?;
+            let (record, existed) = self.register_direct_live(
+                &display_name,
+                origin,
+                record_url,
+                record_url.map(|u| u.to_string()),
+                direct_channels,
+            )?;
             return Ok(json!({
                 "addedSites": 0, "addedLives": 1,
                 "totalSites": 0, "totalLives": 1,
@@ -1705,28 +1768,12 @@ impl CoreEngine {
                     } else {
                         name.to_string()
                     };
-                    let src = LivePlaylistSource {
-                        id: format!("live_{}", uuid::Uuid::new_v4().simple()),
-                        name: display_name.clone(),
-                        url: Some(sub_url.clone()),
-                        channels: sub_chs,
-                        updated_at_ms: chrono::Utc::now().timestamp_millis(),
-                    };
-                    {
-                        let mut s = self.store.write();
-                        s.state
-                            .live_sources
-                            .retain(|x| x.url.as_deref() != Some(sub_url.as_str()));
-                        s.state.live_sources.push(src);
-                        s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
-                    }
-                    let (record, existed) = self.record_tvbox_config(
+                    let (record, existed) = self.register_direct_live(
                         &display_name,
                         origin,
                         record_url,
-                        0,
-                        1,
-                        channel_count,
+                        Some(sub_url.clone()),
+                        sub_chs,
                     )?;
                     return Ok(json!({
                         "addedSites": 0, "addedLives": 1,
@@ -1752,27 +1799,32 @@ impl CoreEngine {
         }
         let supported_sites = sites.iter().filter(|x| x.supported()).count();
         let unsupported_sites = sites.len() - supported_sites;
-        let live_url_set: std::collections::HashSet<String> =
-            live_urls.iter().map(|(_, u)| u.clone()).collect();
-        let (added_sites, added_lives, total_sites, total_lives) =
-            self.register_tvbox_entries(sites, live_urls).await?;
-        let channel_count = {
-            let s = self.store.read();
-            s.state
-                .live_sources
-                .iter()
-                .filter(|x| x.url.as_ref().is_some_and(|u| live_url_set.contains(u)))
-                .map(|x| x.channels.len())
-                .sum::<usize>()
-        };
+        // Record the config first so every registered site/live list
+        // can carry its ownership; counts are recounted from actual
+        // membership after registration + pruning.
         let (record, existed) = self.record_tvbox_config(
             name,
             origin,
             record_url,
-            total_sites,
-            total_lives,
-            channel_count,
+            sites.len(),
+            live_urls.len(),
+            0,
         )?;
+        let (added_sites, added_lives, total_sites, total_lives) = self
+            .register_tvbox_entries(sites, live_urls, &record.id)
+            .await?;
+        let (record, channel_count) = {
+            let s = self.store.read();
+            let rec = s
+                .state
+                .tvbox_configs
+                .iter()
+                .find(|c| c.id == record.id)
+                .cloned()
+                .unwrap_or(record);
+            let channels = rec.channel_count;
+            (rec, channels)
+        };
         Ok(json!({
             "addedSites": added_sites, "addedLives": added_lives,
             "totalSites": total_sites, "totalLives": total_lives,
@@ -1783,18 +1835,25 @@ impl CoreEngine {
         }))
     }
 
+    /// Registers one config's sites + live lists under `config_id`
+    /// ownership (dedup by site key/API and live URL), then prunes
+    /// entries this config owned before but no longer contains, so a
+    /// refresh reflects the config's current content exactly.
     async fn register_tvbox_entries(
         &self,
         sites: Vec<MacCmsSite>,
         live_urls: Vec<(String, String)>,
+        config_id: &str,
     ) -> Result<(usize, usize, usize, usize), (String, String)> {
         let total_sites = sites.len();
         let total_lives = live_urls.len();
         let mut added_sites = 0usize;
+        let mut keep_site_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut keep_live_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         let existing_live_urls: std::collections::HashSet<String> = {
             let mut s = self.store.write();
             let mut changed = false;
-            for site in sites {
+            for mut site in sites {
                 // CMS sites dedup by normalized API (historical key); T4 and
                 // code sites dedup by their derived key (same API with a
                 // different ext is a different site).
@@ -1807,8 +1866,11 @@ impl CoreEngine {
                 });
                 match existing {
                     Some(x) => {
+                        keep_site_keys.insert(x.key.clone());
                         // Refresh mutable fields so re-import / config refresh
                         // picks up kind/ext/adult changes for old records.
+                        // A manual/subscription CMS site keeps its origin
+                        // (stays on the home page); only ownership is added.
                         if x.name != site.name
                             || x.kind != site.kind
                             || x.ext != site.ext
@@ -1829,10 +1891,37 @@ impl CoreEngine {
                             }
                             changed = true;
                         }
+                        if x.origin.is_none() {
+                            x.origin = Some("TVBox".to_string());
+                            changed = true;
+                        }
+                        if !x.tvbox_config_ids.iter().any(|id| id == config_id) {
+                            x.tvbox_config_ids.push(config_id.to_string());
+                            changed = true;
+                        }
                     }
                     None => {
+                        keep_site_keys.insert(site.key.clone());
+                        site.tvbox_config_ids = vec![config_id.to_string()];
                         s.state.maccms_sites.push(site);
                         added_sites += 1;
+                        changed = true;
+                    }
+                }
+            }
+            // Existing live lists in this config gain ownership now;
+            // only genuinely new URLs go through the pending fetch.
+            let live_url_set: std::collections::HashSet<&str> =
+                live_urls.iter().map(|(_, u)| u.as_str()).collect();
+            for src in &mut s.state.live_sources {
+                if src
+                    .url
+                    .as_deref()
+                    .is_some_and(|u| live_url_set.contains(u))
+                {
+                    keep_live_ids.insert(src.id.clone());
+                    if !src.tvbox_config_ids.iter().any(|id| id == config_id) {
+                        src.tvbox_config_ids.push(config_id.to_string());
                         changed = true;
                     }
                 }
@@ -1867,20 +1956,28 @@ impl CoreEngine {
 
         let now = chrono::Utc::now().timestamp_millis();
         let mut added_lives = 0usize;
-        if !pending.is_empty() {
+        {
             let mut s = self.store.write();
             for (lname, lurl) in pending {
                 let chs = eager_loaded.remove(&lurl).unwrap_or_default();
                 let updated_at_ms = if chs.is_empty() { 0 } else { now };
-                s.state.live_sources.push(LivePlaylistSource {
+                let src = LivePlaylistSource {
                     id: format!("live_{}", uuid::Uuid::new_v4().simple()),
                     name: lname,
                     url: Some(lurl),
                     channels: chs,
                     updated_at_ms,
-                });
+                    tvbox_config_ids: vec![config_id.to_string()],
+                };
+                keep_live_ids.insert(src.id.clone());
+                s.state.live_sources.push(src);
                 added_lives += 1;
             }
+            // Refresh semantics: entries this config owned before but
+            // the current content no longer lists lose ownership (and
+            // are deleted when no owner remains).
+            s.prune_tvbox_membership(config_id, &keep_site_keys, &keep_live_ids);
+            s.recount_tvbox_config(config_id);
             s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
         }
         Ok((added_sites, added_lives, total_sites, total_lives))
@@ -1903,6 +2000,7 @@ fn vod_site_json(site: &MacCmsSite) -> Value {
         "kind": site.kind,
         "searchable": site.searchable,
         "hide": site.hide,
+        "tvboxConfigIds": site.tvbox_config_ids,
     })
 }
 

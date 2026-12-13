@@ -78,7 +78,11 @@ fn cms_site(s: &MacCmsSite) -> Value {
         "name": s.name,
         "api": s.api,
         "adult": s.adult,
-        "enabled": s.enabled
+        "enabled": s.enabled,
+        // Desktop TVBox config ownership, so a backup/sync round-trip
+        // keeps the site attributed to its imported config(s). Other
+        // platforms ignore the unknown field.
+        "tvboxConfigIds": s.tvbox_config_ids
     });
     if let (Some(obj), Some(origin)) = (item.as_object_mut(), &s.origin) {
         obj.insert("origin".into(), json!(origin));

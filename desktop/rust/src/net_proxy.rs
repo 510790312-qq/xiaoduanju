@@ -197,6 +197,21 @@ pub fn is_manual_proxy_active() -> bool {
     cfg.mode == "manual" && !cfg.url.is_empty()
 }
 
+/// The single proxy URL other processes (the JAR spider host) should use
+/// so their traffic follows the same policy as the Rust core: the manual
+/// proxy when set, else the detected system proxy, else direct. Without
+/// this the Java host always connected directly, so JAR sites whose rule /
+/// page hosts need the proxy returned empty home data while config and
+/// jar downloads (proxied) worked.
+pub fn effective_proxy_url() -> Option<String> {
+    let cfg = GLOBAL_PROXY.read().clone();
+    match cfg.mode.as_str() {
+        "direct" => None,
+        "manual" if !cfg.url.is_empty() => Some(cfg.url),
+        _ => detect_system_proxy_cached(),
+    }
+}
+
 fn proxy_requires_rust_media_tunnel(proxy_url: &str) -> bool {
     let lower = proxy_url.trim().to_ascii_lowercase();
     // `dart:io` `findProxy` only speaks plain HTTP CONNECT, so SOCKS, TLS-to-proxy (`https://`)

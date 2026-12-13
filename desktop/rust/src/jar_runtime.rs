@@ -518,7 +518,15 @@ impl JarRuntime {
         site: &MacCmsSite,
         jar_path: &Path,
     ) -> Result<Arc<Mutex<HostProc>>, String> {
-        let fingerprint = format!("{}|{}|{}", site.jar, site.api, site.ext);
+        // Proxy included: changing the app proxy must respawn the host,
+        // whose proxy is fixed at process start via system properties.
+        let fingerprint = format!(
+            "{}|{}|{}|{}",
+            site.jar,
+            site.api,
+            site.ext,
+            crate::net_proxy::effective_proxy_url().unwrap_or_default()
+        );
         let mut stale: Vec<Arc<Mutex<HostProc>>> = Vec::new();
         {
             let mut pool = self.pool.lock();
@@ -618,6 +626,16 @@ impl JarRuntime {
     fn spawn_host(&self, site: &MacCmsSite, jar_path: &Path) -> Result<HostProc, String> {
         let (java, mut args) = locate_host()?;
         args.insert(0, "-Dfile.encoding=UTF-8".to_string());
+        // Spider traffic must follow the app proxy policy like every other
+        // request; OkHttp's default ProxySelector reads these properties.
+        // (Proxy credentials are not passed: Java system properties have no
+        // safe place for them, and credentialed proxies stay Rust-side.)
+        for (i, prop) in java_proxy_props(crate::net_proxy::effective_proxy_url().as_deref())
+            .into_iter()
+            .enumerate()
+        {
+            args.insert(1 + i, prop);
+        }
         let sandbox = self.sandbox_dir();
         std::fs::create_dir_all(&sandbox).map_err(|e| format!("无法创建 JAR 沙盒目录：{e}"))?;
         let mut cmd = Command::new(&java);
@@ -959,23 +977,19 @@ impl JarRuntime {
         // Android behaviour: homeContent(filter=true) gives the classes,
         // homeVideoContent gives the recommendation list; either may be
         // empty / fail without sinking the other.
-        let home = self
-            .call_string(site, "home", json!({ "filter": true }))
-            .await
-            .map(|s| parse_spider_json(&s));
-        let video = self
-            .call_string(site, "homeVideo", json!({}))
-            .await
-            .map(|s| parse_spider_json(&s));
+        let home_raw = self.call_string(site, "home", json!({ "filter": true })).await;
+        let video_raw = self.call_string(site, "homeVideo", json!({})).await;
+        let home = home_raw.as_ref().map(|s| parse_spider_json(s));
+        let video = video_raw.as_ref().map(|s| parse_spider_json(s));
         let (home, video) = match (home, video) {
             (Ok(h), v) => (h, v.ok()),
             (Err(e), Ok(v)) => {
                 if extract_maccms_items(&v, &site.key).is_empty() {
-                    return Err(e);
+                    return Err(e.clone());
                 }
                 (json!({}), Some(v))
             }
-            (Err(e), Err(_)) => return Err(e),
+            (Err(e), Err(_)) => return Err(e.clone()),
         };
         let mut categories = vec![CategoryDef {
             id: "__latest__".to_string(),
@@ -994,6 +1008,18 @@ impl JarRuntime {
         }
         for it in &mut items {
             it.cover = self.rewrite_cover(site, &it.cover);
+        }
+        if categories.len() <= 1 && items.is_empty() {
+            // Spiders swallow their own fetch/parse failures and return
+            // empty JSON; surface what actually came back (URLs redacted)
+            // so the empty state is diagnosable instead of a dead end.
+            let home_part = home_raw.as_deref().unwrap_or("");
+            let video_part = video_raw.as_deref().unwrap_or("");
+            return Err(format!(
+                "站点没有返回分类和内容（home 原始返回：{}；homeVideo 原始返回：{}）。可刷新配置后重试，或换一个站点",
+                raw_summary(home_part),
+                raw_summary(video_part)
+            ));
         }
         Ok(HomeResult { categories, items })
     }
@@ -1081,7 +1107,7 @@ impl JarRuntime {
             .get("list")
             .and_then(|v| v.as_array())
             .and_then(|a| a.first())
-            .ok_or("未找到该剧集详情")?;
+            .ok_or_else(|| format!("未找到该剧集详情（原始返回：{}）", raw_summary(&text)))?;
         // Episode ids are opaque spider tokens resolved via playerContent.
         let mut detail = detail_from_vod(site, vod_id, first, true);
         detail.cover = self.rewrite_cover(site, &detail.cover);
@@ -1156,6 +1182,74 @@ impl JarRuntime {
             );
         }
         Ok((url, headers))
+    }
+}
+
+/// Java system properties routing the host's OkHttp through `proxy_url`
+/// (http/https → http(s).proxyHost, socks → socksProxyHost), with
+/// loopback/LAN bypass matching the Rust policy. Empty when direct or
+/// the URL carries no host/port.
+fn java_proxy_props(proxy_url: Option<&str>) -> Vec<String> {
+    let Some(raw) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let Ok(u) = Url::parse(raw) else {
+        return Vec::new();
+    };
+    let (Some(host), Some(port)) = (u.host_str(), u.port()) else {
+        return Vec::new();
+    };
+    let non_proxy = "-Dhttp.nonProxyHosts=localhost|127.0.0.1|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.2*|172.30.*|172.31.*|192.168.*|*.local".to_string();
+    match u.scheme() {
+        "socks5" | "socks5h" | "socks4" | "socks4a" => vec![
+            format!("-DsocksProxyHost={host}"),
+            format!("-DsocksProxyPort={port}"),
+            non_proxy,
+        ],
+        "http" | "https" => vec![
+            format!("-Dhttp.proxyHost={host}"),
+            format!("-Dhttp.proxyPort={port}"),
+            format!("-Dhttps.proxyHost={host}"),
+            format!("-Dhttps.proxyPort={port}"),
+            non_proxy,
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// One-line summary of a spider's raw return for empty-result errors:
+/// whitespace-collapsed, truncated to 200 chars, with every http(s) URL
+/// redacted so the site `ext` (rule) address never leaks into the UI.
+fn raw_summary(raw: &str) -> String {
+    let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    let mut rest = collapsed.as_str();
+    loop {
+        let next = ["http://", "https://"]
+            .iter()
+            .filter_map(|p| rest.find(p).map(|i| (i, p.len())))
+            .min_by_key(|(i, _)| *i);
+        match next {
+            None => {
+                out.push_str(rest);
+                break;
+            }
+            Some((i, scheme_len)) => {
+                out.push_str(&rest[..i + scheme_len]);
+                out.push('…');
+                let tail = &rest[i + scheme_len..];
+                let end = tail
+                    .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']' | '}'))
+                    .unwrap_or(tail.len());
+                rest = &tail[end..];
+            }
+        }
+    }
+    let trimmed: String = out.chars().take(200).collect();
+    if trimmed.is_empty() {
+        "（空字符串）".to_string()
+    } else {
+        trimmed
     }
 }
 
@@ -1591,6 +1685,28 @@ mod tests {
             "java.lang.ClassNotFoundException: 缺失类 JAR 里没有 csp_XBPQ"
         ));
         assert!(!is_missing_spider_class("JAR 下载失败：HTTP 404"));
+    }
+
+    #[test]
+    fn raw_summary_redacts_urls_and_truncates() {
+        assert_eq!(raw_summary(""), "（空字符串）");
+        assert_eq!(raw_summary("  {\"class\":[],\"list\":[]}  "), "{\"class\":[],\"list\":[]}");
+        let s = raw_summary("{\"msg\":\"fetch https://rules.example.com/lib/chat.json failed\"}");
+        assert!(!s.contains("rules.example.com"), "{s}");
+        assert!(s.contains("https://…"), "{s}");
+        assert_eq!(raw_summary(&"x".repeat(500)).chars().count(), 200);
+    }
+
+    #[test]
+    fn java_proxy_props_follow_scheme() {
+        assert!(java_proxy_props(None).is_empty());
+        assert!(java_proxy_props(Some("")).is_empty());
+        let http = java_proxy_props(Some("http://127.0.0.1:7890"));
+        assert!(http.contains(&"-Dhttps.proxyHost=127.0.0.1".to_string()));
+        assert!(http.contains(&"-Dhttps.proxyPort=7890".to_string()));
+        let socks = java_proxy_props(Some("socks5://127.0.0.1:10808"));
+        assert!(socks.contains(&"-DsocksProxyHost=127.0.0.1".to_string()));
+        assert!(!socks.iter().any(|p| p.contains("https.proxyHost")));
     }
 
     #[test]

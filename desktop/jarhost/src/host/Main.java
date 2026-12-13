@@ -184,10 +184,24 @@ public final class Main {
             }
             spider = (Spider) instance;
             spider.siteKey = siteKey;
+            // Newer jars (XBPQ/HBPQ family) dereference the host callback
+            // without a null check, and some already use it inside
+            // init(context, ext) to fetch the ext rule (api.multiReq).
+            // Inject before init so that path works, and again after init
+            // for jars whose initApi reads state init stored. Same instance
+            // both times; a failing injection must not sink init itself.
+            SpiderApi spiderApi = new SpiderApi();
+            try {
+                spider.initApi(spiderApi);
+            } catch (Throwable e) {
+                System.err.println("[jarhost] initApi before init failed: " + describe(e));
+            }
             spider.init(context, ext);
-            // Newer jars expect the host callback right after init; their
-            // home/category paths dereference it without a null check.
-            spider.initApi(new SpiderApi());
+            try {
+                spider.initApi(spiderApi);
+            } catch (Throwable e) {
+                System.err.println("[jarhost] initApi after init failed: " + describe(e));
+            }
             return new JSONObject().put("ok", true);
         } catch (Throwable e) {
             spider = null;

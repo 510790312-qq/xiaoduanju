@@ -165,7 +165,228 @@ impl LibraryStore {
         if self.dedup_tg_channels() {
             changed = true;
         }
+        if self.migrate_tvbox_legacy() {
+            changed = true;
+        }
         changed
+    }
+
+    /// TVBox config ownership migration for records imported before
+    /// `tvbox_config_ids` existed:
+    /// - ownership ids pointing at configs that no longer exist are
+    ///   dropped (the entry becomes legacy/unassigned);
+    /// - with exactly one imported config, every unassigned TVBox site
+    ///   and live list is attributed to it, so selecting/deleting that
+    ///   config covers the legacy content too;
+    /// - with zero or several configs the owner cannot be known, so
+    ///   entries stay unassigned: the TVBox page shows them under a
+    ///   legacy entry until each config is refreshed/re-imported
+    ///   (which re-tags its entries) or the legacy entry is deleted.
+    /// Manual/subscription CMS sites are never attributed.
+    pub fn migrate_tvbox_legacy(&mut self) -> bool {
+        let mut changed = false;
+        let valid: HashSet<&str> = self
+            .state
+            .tvbox_configs
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        for site in &mut self.state.maccms_sites {
+            let before = site.tvbox_config_ids.len();
+            let mut seen = HashSet::new();
+            site.tvbox_config_ids
+                .retain(|id| valid.contains(id.as_str()) && seen.insert(id.clone()));
+            if site.tvbox_config_ids.len() != before {
+                changed = true;
+            }
+        }
+        for src in &mut self.state.live_sources {
+            let before = src.tvbox_config_ids.len();
+            let mut seen = HashSet::new();
+            src.tvbox_config_ids
+                .retain(|id| valid.contains(id.as_str()) && seen.insert(id.clone()));
+            if src.tvbox_config_ids.len() != before {
+                changed = true;
+            }
+        }
+        if self.state.tvbox_configs.len() == 1 {
+            let only = self.state.tvbox_configs[0].id.clone();
+            for site in &mut self.state.maccms_sites {
+                if site.is_tvbox() && site.tvbox_config_ids.is_empty() {
+                    site.tvbox_config_ids.push(only.clone());
+                    changed = true;
+                }
+            }
+            for src in &mut self.state.live_sources {
+                if src.tvbox_config_ids.is_empty() {
+                    src.tvbox_config_ids.push(only.clone());
+                    changed = true;
+                }
+            }
+        }
+        let selected = &self.state.settings.tvbox_config_id;
+        if !selected.is_empty()
+            && selected != crate::models::TVBOX_LEGACY_CONFIG_ID
+            && !valid.contains(selected.as_str())
+        {
+            self.state.settings.tvbox_config_id.clear();
+            changed = true;
+        }
+        changed
+    }
+
+    /// Drops `config_id` ownership from every site/live list not in the
+    /// keep sets (config refresh/re-import with changed content, or
+    /// config deletion with empty keep sets). Entries whose last owner
+    /// disappears are deleted, except manual/subscription CMS sites,
+    /// which only lose the TVBox membership and stay on the home page.
+    /// Returns (deleted sites, deleted live lists).
+    pub fn prune_tvbox_membership(
+        &mut self,
+        config_id: &str,
+        keep_site_keys: &HashSet<String>,
+        keep_live_ids: &HashSet<String>,
+    ) -> (usize, usize) {
+        let mut deleted_site_keys: HashSet<String> = HashSet::new();
+        for site in &mut self.state.maccms_sites {
+            if site.tvbox_config_ids.iter().any(|id| id == config_id)
+                && !keep_site_keys.contains(&site.key)
+            {
+                site.tvbox_config_ids.retain(|id| id != config_id);
+                if site.tvbox_config_ids.is_empty() && site.is_tvbox() {
+                    deleted_site_keys.insert(site.key.clone());
+                }
+            }
+        }
+        let removed_sites = deleted_site_keys.len();
+        if removed_sites > 0 {
+            self.state
+                .maccms_sites
+                .retain(|s| !deleted_site_keys.contains(&s.key));
+            self.drop_deleted_site_refs(&deleted_site_keys);
+        }
+        let mut deleted_live_ids: HashSet<String> = HashSet::new();
+        for src in &mut self.state.live_sources {
+            if src.tvbox_config_ids.iter().any(|id| id == config_id)
+                && !keep_live_ids.contains(&src.id)
+            {
+                src.tvbox_config_ids.retain(|id| id != config_id);
+                if src.tvbox_config_ids.is_empty() {
+                    deleted_live_ids.insert(src.id.clone());
+                }
+            }
+        }
+        let removed_lives = deleted_live_ids.len();
+        if removed_lives > 0 {
+            self.state
+                .live_sources
+                .retain(|l| !deleted_live_ids.contains(&l.id));
+        }
+        (removed_sites, removed_lives)
+    }
+
+    /// Deletes one imported TVBox config together with the sites and
+    /// live lists it solely owns; shared entries and manual/
+    /// subscription CMS sites survive. The legacy pseudo id deletes
+    /// the unassigned legacy entries instead. Returns
+    /// (config existed, deleted sites, deleted live lists).
+    pub fn remove_tvbox_config(&mut self, id: &str) -> (bool, usize, usize) {
+        if id == crate::models::TVBOX_LEGACY_CONFIG_ID {
+            let deleted_site_keys: HashSet<String> = self
+                .state
+                .maccms_sites
+                .iter()
+                .filter(|s| s.is_tvbox() && s.tvbox_config_ids.is_empty())
+                .map(|s| s.key.clone())
+                .collect();
+            let removed_sites = deleted_site_keys.len();
+            self.state
+                .maccms_sites
+                .retain(|s| !deleted_site_keys.contains(&s.key));
+            self.drop_deleted_site_refs(&deleted_site_keys);
+            let before = self.state.live_sources.len();
+            self.state
+                .live_sources
+                .retain(|l| !l.tvbox_config_ids.is_empty());
+            let removed_lives = before - self.state.live_sources.len();
+            if self.state.settings.tvbox_config_id == id {
+                self.state.settings.tvbox_config_id.clear();
+            }
+            return (removed_sites > 0 || removed_lives > 0, removed_sites, removed_lives);
+        }
+        let existed = self.state.tvbox_configs.iter().any(|c| c.id == id);
+        self.state.tvbox_configs.retain(|c| c.id != id);
+        let (removed_sites, removed_lives) =
+            self.prune_tvbox_membership(id, &HashSet::new(), &HashSet::new());
+        if self.state.settings.tvbox_config_id == id {
+            self.state.settings.tvbox_config_id.clear();
+        }
+        (existed, removed_sites, removed_lives)
+    }
+
+    /// Recomputes one config record's site/live/channel counts from
+    /// actual ownership (after import, refresh, or live removal).
+    pub fn recount_tvbox_config(&mut self, id: &str) {
+        let site_count = self
+            .state
+            .maccms_sites
+            .iter()
+            .filter(|s| s.tvbox_config_ids.iter().any(|x| x == id))
+            .count();
+        let live_count = self
+            .state
+            .live_sources
+            .iter()
+            .filter(|l| l.tvbox_config_ids.iter().any(|x| x == id))
+            .count();
+        let channel_count: usize = self
+            .state
+            .live_sources
+            .iter()
+            .filter(|l| l.tvbox_config_ids.iter().any(|x| x == id))
+            .map(|l| l.channels.len())
+            .sum();
+        if let Some(rec) = self.state.tvbox_configs.iter_mut().find(|c| c.id == id) {
+            rec.site_count = site_count;
+            rec.live_count = live_count;
+            rec.channel_count = channel_count;
+        }
+    }
+
+    /// Removes home-page references (order/hidden/folders/aliases/
+    /// pinned search, TVBox site selection) to deleted sites so no
+    /// navigation residue remains.
+    fn drop_deleted_site_refs(&mut self, deleted: &HashSet<String>) {
+        if deleted.is_empty() {
+            return;
+        }
+        let settings = &mut self.state.settings;
+        settings
+            .home_source_order
+            .retain(|k| !deleted.contains(k));
+        settings
+            .hidden_home_sources
+            .retain(|k| !deleted.contains(k));
+        settings
+            .pinned_search_sources
+            .retain(|k| !deleted.contains(k));
+        settings.home_aliases.retain(|k, _| !deleted.contains(k));
+        for folder in &mut settings.home_folders {
+            folder.source_keys.retain(|k| !deleted.contains(k));
+            if folder
+                .last_active_key
+                .as_ref()
+                .is_some_and(|k| deleted.contains(k))
+            {
+                folder.last_active_key = folder.source_keys.first().cloned();
+            }
+        }
+        settings
+            .home_folders
+            .retain(|f| !f.source_keys.is_empty());
+        if deleted.contains(&settings.tvbox_site_key) {
+            settings.tvbox_site_key.clear();
+        }
     }
 
     pub fn dedup_tg_channels(&mut self) -> bool {
@@ -205,8 +426,8 @@ impl LibraryStore {
         }
         let mut keep_indices: HashSet<usize> = HashSet::new();
         let mut remaps: Vec<(String, String)> = Vec::new();
-        for norm_api in group_order {
-            let indices = &groups[&norm_api];
+        for norm_api in &group_order {
+            let indices = &groups[norm_api];
             if indices.len() == 1 {
                 keep_indices.insert(indices[0]);
                 continue;
@@ -240,6 +461,27 @@ impl LibraryStore {
         }
         if keep_indices.len() == self.state.maccms_sites.len() {
             return Vec::new();
+        }
+        // The kept record inherits every dropped duplicate's TVBox
+        // config ownership, so deleting a config still finds the site.
+        for norm_api in &group_order {
+            let indices = &groups[norm_api];
+            if indices.len() <= 1 {
+                continue;
+            }
+            let winner = *indices
+                .iter()
+                .find(|i| keep_indices.contains(i))
+                .unwrap();
+            let mut union: Vec<String> = Vec::new();
+            for &i in indices {
+                for id in &self.state.maccms_sites[i].tvbox_config_ids {
+                    if !union.contains(id) {
+                        union.push(id.clone());
+                    }
+                }
+            }
+            self.state.maccms_sites[winner].tvbox_config_ids = union;
         }
         let mut kept = Vec::with_capacity(keep_indices.len());
         for (idx, site) in self.state.maccms_sites.drain(..).enumerate() {
@@ -369,10 +611,20 @@ impl LibraryStore {
         let mut out: Vec<LivePlaylistSource> = Vec::with_capacity(self.state.live_sources.len());
         let mut changed = false;
         for src in self.state.live_sources.drain(..) {
-            if out
-                .iter()
-                .any(|l| l.id == src.id || (src.url.is_some() && l.url == src.url))
+            if let Some(kept) = out
+                .iter_mut()
+                .find(|l| l.id == src.id || (src.url.is_some() && l.url == src.url))
             {
+                // Shared live list: merge config ownership (and channels
+                // the kept copy never loaded) instead of dropping it.
+                for id in src.tvbox_config_ids {
+                    if !kept.tvbox_config_ids.contains(&id) {
+                        kept.tvbox_config_ids.push(id);
+                    }
+                }
+                if kept.channels.is_empty() && !src.channels.is_empty() {
+                    kept.channels = src.channels;
+                }
                 changed = true;
             } else {
                 out.push(src);
@@ -1119,12 +1371,18 @@ impl LibraryStore {
             if let Some(arr) = portable.get("desktopLiveSources").and_then(|v| v.as_array()) {
                 for item in arr {
                     if let Ok(src) = serde_json::from_value::<LivePlaylistSource>(item.clone()) {
-                        if !self
-                            .state
-                            .live_sources
-                            .iter()
-                            .any(|l| l.id == src.id || (src.url.is_some() && l.url == src.url))
-                        {
+                        if let Some(kept) = self.state.live_sources.iter_mut().find(|l| {
+                            l.id == src.id || (src.url.is_some() && l.url == src.url)
+                        }) {
+                            for id in src.tvbox_config_ids {
+                                if !kept.tvbox_config_ids.contains(&id) {
+                                    kept.tvbox_config_ids.push(id);
+                                }
+                            }
+                            if kept.channels.is_empty() && !src.channels.is_empty() {
+                                kept.channels = src.channels;
+                            }
+                        } else {
                             self.state.live_sources.push(src);
                         }
                     }
@@ -1218,6 +1476,9 @@ impl LibraryStore {
                 }
             }
         }
+        // Backups from older builds carry no TVBox config ownership:
+        // attribute what can be attributed, drop dangling owners.
+        self.migrate_tvbox_legacy();
         self.save()?;
         let summary = json!({
             "plugins": applied.get("pluginBundles").copied().unwrap_or(0),
@@ -1296,6 +1557,164 @@ mod backup_limit_tests {
         encoder.write_all(&vec![b'x'; 1024]).unwrap();
         let compressed = encoder.finish().unwrap();
         assert!(read_limited(DeflateDecoder::new(compressed.as_slice()), 100).is_err());
+    }
+}
+
+#[cfg(test)]
+mod tvbox_ownership_tests {
+    use super::*;
+    use crate::models::TVBOX_LEGACY_CONFIG_ID;
+
+    fn store() -> LibraryStore {
+        LibraryStore {
+            data_dir: PathBuf::new(),
+            state_path: PathBuf::new(),
+            plugins_dir: PathBuf::new(),
+            state: PersistedState::default(),
+        }
+    }
+
+    fn config(id: &str) -> TvboxConfigRecord {
+        TvboxConfigRecord {
+            id: id.into(),
+            name: id.into(),
+            origin: "url".into(),
+            url: Some(format!("https://{id}.example.com/tvbox.json")),
+            site_count: 0,
+            live_count: 0,
+            channel_count: 0,
+            imported_at_ms: 0,
+        }
+    }
+
+    fn site(key: &str, origin: &str, owners: &[&str]) -> MacCmsSite {
+        MacCmsSite {
+            key: key.into(),
+            name: key.into(),
+            api: format!("https://{key}.example.com/api.php/provide/vod"),
+            origin: Some(origin.into()),
+            tvbox_config_ids: owners.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn live(id: &str, owners: &[&str]) -> LivePlaylistSource {
+        LivePlaylistSource {
+            id: id.into(),
+            name: id.into(),
+            url: Some(format!("https://{id}.example.com/live.m3u")),
+            channels: Vec::new(),
+            updated_at_ms: 0,
+            tvbox_config_ids: owners.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn deleting_config_removes_solely_owned_and_keeps_shared_and_manual() {
+        let mut s = store();
+        s.state.tvbox_configs = vec![config("cfg_a"), config("cfg_b")];
+        s.state.maccms_sites = vec![
+            site("only_a", "TVBox", &["cfg_a"]),
+            site("shared", "TVBox", &["cfg_a", "cfg_b"]),
+            site("manual_in_a", "manual", &["cfg_a"]),
+            site("sub_in_a", "订阅源", &["cfg_a"]),
+            site("manual", "manual", &[]),
+        ];
+        s.state.live_sources = vec![live("live_a", &["cfg_a"]), live("live_ab", &["cfg_a", "cfg_b"])];
+        s.state.settings.tvbox_config_id = "cfg_a".into();
+        s.state.settings.home_source_order = vec!["only_a".into(), "manual".into()];
+        s.state.settings.tvbox_site_key = "only_a".into();
+
+        let (existed, removed_sites, removed_lives) = s.remove_tvbox_config("cfg_a");
+        assert!(existed);
+        assert_eq!((removed_sites, removed_lives), (1, 1));
+        let keys: Vec<&str> = s.state.maccms_sites.iter().map(|x| x.key.as_str()).collect();
+        assert_eq!(keys, ["shared", "manual_in_a", "sub_in_a", "manual"]);
+        let shared = &s.state.maccms_sites[0];
+        assert_eq!(shared.tvbox_config_ids, ["cfg_b"]);
+        assert!(s.state.maccms_sites[1].tvbox_config_ids.is_empty());
+        assert_eq!(s.state.live_sources.len(), 1);
+        assert_eq!(s.state.live_sources[0].tvbox_config_ids, ["cfg_b"]);
+        assert_eq!(s.state.tvbox_configs.len(), 1);
+        assert!(s.state.settings.tvbox_config_id.is_empty());
+        assert_eq!(s.state.settings.home_source_order, ["manual"]);
+        assert!(s.state.settings.tvbox_site_key.is_empty());
+
+        // Deleting the last owner removes the shared entries too.
+        let (_, removed_sites, removed_lives) = s.remove_tvbox_config("cfg_b");
+        assert_eq!((removed_sites, removed_lives), (1, 1));
+        assert_eq!(s.state.maccms_sites.len(), 3);
+        assert!(s.state.live_sources.is_empty());
+    }
+
+    #[test]
+    fn refresh_prune_drops_entries_the_config_no_longer_lists() {
+        let mut s = store();
+        s.state.tvbox_configs = vec![config("cfg_a")];
+        s.state.maccms_sites = vec![
+            site("kept", "TVBox", &["cfg_a"]),
+            site("gone", "TVBox", &["cfg_a"]),
+            site("manual_gone", "manual", &["cfg_a"]),
+        ];
+        s.state.live_sources = vec![live("live_kept", &["cfg_a"]), live("live_gone", &["cfg_a"])];
+        let keep_sites: HashSet<String> = ["kept".to_string()].into_iter().collect();
+        let keep_lives: HashSet<String> = ["live_kept".to_string()].into_iter().collect();
+        let (removed_sites, removed_lives) =
+            s.prune_tvbox_membership("cfg_a", &keep_sites, &keep_lives);
+        assert_eq!((removed_sites, removed_lives), (1, 1));
+        let keys: Vec<&str> = s.state.maccms_sites.iter().map(|x| x.key.as_str()).collect();
+        assert_eq!(keys, ["kept", "manual_gone"]);
+        assert_eq!(s.state.live_sources.len(), 1);
+    }
+
+    #[test]
+    fn legacy_migration_attributes_to_single_config_only() {
+        let mut s = store();
+        s.state.tvbox_configs = vec![config("cfg_a")];
+        s.state.maccms_sites = vec![
+            site("legacy_tvbox", "TVBox", &[]),
+            site("legacy_manual", "manual", &[]),
+            site("dangling", "TVBox", &["cfg_deleted"]),
+        ];
+        s.state.live_sources = vec![live("legacy_live", &[])];
+        assert!(s.migrate_tvbox_legacy());
+        assert_eq!(s.state.maccms_sites[0].tvbox_config_ids, ["cfg_a"]);
+        assert!(s.state.maccms_sites[1].tvbox_config_ids.is_empty());
+        assert_eq!(s.state.maccms_sites[2].tvbox_config_ids, ["cfg_a"]);
+        assert_eq!(s.state.live_sources[0].tvbox_config_ids, ["cfg_a"]);
+
+        // Several configs: owner unknown, entries stay unassigned and
+        // are cleared only through the legacy pseudo entry.
+        let mut s = store();
+        s.state.tvbox_configs = vec![config("cfg_a"), config("cfg_b")];
+        s.state.maccms_sites = vec![site("legacy_tvbox", "TVBox", &[]), site("manual", "manual", &[])];
+        s.state.live_sources = vec![live("legacy_live", &[])];
+        s.migrate_tvbox_legacy();
+        assert!(s.state.maccms_sites[0].tvbox_config_ids.is_empty());
+        let (existed, removed_sites, removed_lives) = s.remove_tvbox_config(TVBOX_LEGACY_CONFIG_ID);
+        assert!(existed);
+        assert_eq!((removed_sites, removed_lives), (1, 1));
+        assert_eq!(s.state.maccms_sites.len(), 1);
+        assert_eq!(s.state.tvbox_configs.len(), 2);
+    }
+
+    #[test]
+    fn old_state_json_without_ownership_fields_still_loads() {
+        let site: MacCmsSite = serde_json::from_value(json!({
+            "key": "k", "name": "站", "api": "https://x.example.com/api",
+            "enabled": true, "origin": "TVBox"
+        }))
+        .unwrap();
+        assert!(site.tvbox_config_ids.is_empty());
+        assert!(site.is_tvbox());
+        let live: LivePlaylistSource = serde_json::from_value(json!({
+            "id": "l", "name": "直播", "channels": [], "updatedAtMs": 0
+        }))
+        .unwrap();
+        assert!(live.tvbox_config_ids.is_empty());
+        let settings: AppSettings =
+            serde_json::from_value(json!({ "tvboxMode": 1 })).unwrap();
+        assert!(settings.tvbox_config_id.is_empty());
     }
 }
 

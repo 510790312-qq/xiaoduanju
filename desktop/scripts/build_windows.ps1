@@ -133,7 +133,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $JarHostOut "lib") | Out-Nu
 & (Join-Path $JavaHome "bin\jar.exe") --create --file (Join-Path $JarHostOut "host.jar") --main-class host.Main -C $ClassesDir .
 if ($LASTEXITCODE -ne 0) { throw "jarhost jar packaging failed" }
 Copy-Item (Join-Path $LibDir "*.jar") (Join-Path $JarHostOut "lib") -Force
-& (Join-Path $JavaHome "bin\jlink.exe") --add-modules "java.base,java.desktop,java.logging,java.management,java.naming,java.net.http,java.scripting,java.sql,java.xml,jdk.crypto.ec,jdk.unsupported,jdk.zipfs" --strip-debug --no-header-files --no-man-pages --compress=2 --output (Join-Path $JarHostOut "jre")
+& (Join-Path $JavaHome "bin\jlink.exe") --add-modules "java.base,java.desktop,java.logging,java.management,java.naming,java.net.http,java.scripting,java.sql,java.xml,jdk.charsets,jdk.crypto.ec,jdk.localedata,jdk.unsupported,jdk.zipfs" --strip-debug --no-header-files --no-man-pages --compress=2 --output (Join-Path $JarHostOut "jre")
 if ($LASTEXITCODE -ne 0) { throw "jarhost jlink failed" }
 
 # A successful build on a developer/CI machine can hide missing runtime files.

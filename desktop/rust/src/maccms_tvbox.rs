@@ -1074,6 +1074,41 @@ fn tvbox_ext_text(v: Option<&Value>) -> String {
     }
 }
 
+/// Resolves a relative-path `ext` (XBPQ-style rule files are commonly
+/// `./lib/xxx.json` next to the config) against the config URL, the way
+/// TVBox hosts do; the spider only fetches absolute http(s) ext itself, so
+/// a relative one otherwise reaches `init` unfetchable and home comes back
+/// empty. Inline JSON, absolute URLs, `clan://`/`file://` and plain token
+/// exts (no path shape) pass through unchanged.
+fn resolve_ext_text(ext: String, base_url: Option<&str>) -> String {
+    let t = ext.trim();
+    if t.is_empty() || base_url.is_none() {
+        return ext;
+    }
+    let lower = t.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("clan://")
+        || lower.starts_with("file://")
+        || lower.starts_with("proxy://")
+        || t.starts_with('{')
+        || t.starts_with('[')
+    {
+        return ext;
+    }
+    let path_like = t.starts_with("./")
+        || t.starts_with("../")
+        || t.starts_with('/')
+        || (t.contains('/')
+            && [".json", ".txt", ".js"]
+                .iter()
+                .any(|suf| lower.split(['?', '#']).next().unwrap_or("").ends_with(suf)));
+    if !path_like {
+        return ext;
+    }
+    resolve_http_url(base_url, t).unwrap_or(ext)
+}
+
 fn tvbox_name_is_adult(name: &str) -> bool {
     // Android ADULT regex: 🔞|18\+|18禁|成人|情色|\bporn\b (case-insensitive).
     let lower = name.to_ascii_lowercase();
@@ -1153,7 +1188,7 @@ pub fn parse_tvbox_json_with_base(
                 continue;
             }
             let kind = tvbox_site_kind(stype, raw_api);
-            let ext = tvbox_ext_text(s.get("ext"));
+            let ext = resolve_ext_text(tvbox_ext_text(s.get("ext")), base_url);
             // CMS/T4 are browsed over HTTP and join home/search; JAR sites
             // are supported too but stay disabled (点播 single-site only).
             let http_supported = matches!(kind, "cms-xml" | "cms-json" | "t4");
@@ -1210,6 +1245,9 @@ pub fn parse_tvbox_json_with_base(
                 jar,
                 searchable: tvbox_flag(s, "searchable"),
                 hide: s.get("hide").and_then(|v| v.as_i64()) == Some(1),
+                // Ownership is assigned by the importer, which knows
+                // which config record this parse belongs to.
+                tvbox_config_ids: Vec::new(),
             });
         }
     }
@@ -1936,6 +1974,35 @@ mod tests {
         .unwrap();
         assert_eq!(sites[0].kind, "jar");
         assert!(sites[0].jar.is_empty() && !sites[0].supported() && !sites[0].enabled);
+    }
+
+    #[test]
+    fn parse_tvbox_resolves_relative_ext_rule_paths() {
+        // XBPQ-style sites point ext at a rule file next to the config;
+        // the spider only fetches absolute http(s) ext, so a relative one
+        // must be resolved at import or home returns nothing.
+        let cfg = r#"{"spider":"https://cfg.example.com/spider.jar","sites":[
+            {"key":"a","name":"相对规则站","type":3,"api":"csp_XBPQ","ext":"./lib/chat.json"},
+            {"key":"b","name":"内联规则站","type":3,"api":"csp_XBPQ","ext":{"主页url":"https://x.example.com/"}},
+            {"key":"c","name":"令牌站","type":3,"api":"csp_C","ext":"token123"},
+            {"key":"d","name":"绝对规则站","type":3,"api":"csp_XBPQ","ext":"https://cdn.example.com/r.json"}
+        ],"lives":[]}"#;
+        let (sites, _) = parse_tvbox_json_with_base(
+            cfg,
+            Some("https://cfg.example.com/box/config.json"),
+        )
+        .unwrap();
+        let by_name = |n: &str| sites.iter().find(|s| s.name == n).unwrap();
+        assert_eq!(
+            by_name("相对规则站").ext,
+            "https://cfg.example.com/box/lib/chat.json"
+        );
+        assert!(by_name("内联规则站").ext.contains("主页url"));
+        assert_eq!(by_name("令牌站").ext, "token123");
+        assert_eq!(
+            by_name("绝对规则站").ext,
+            "https://cdn.example.com/r.json"
+        );
     }
 
     #[test]

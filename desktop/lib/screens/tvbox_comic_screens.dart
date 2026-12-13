@@ -65,8 +65,10 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
       }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || widget.ctrl.liveSources.isEmpty) return;
-      final src = widget.ctrl.liveSources.first;
+      if (!mounted) return;
+      final sources = _liveSources(widget.ctrl);
+      if (sources.isEmpty) return;
+      final src = sources.first;
       if (src.channels.isEmpty && (src.url?.isNotEmpty ?? false)) {
         unawaited(_loadLiveSource(src.id));
       }
@@ -106,13 +108,90 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
   }
 
 
+  // ==================== Selected config ====================
+
+  /// Legacy entries imported before config ownership was recorded and
+  /// not attributable to a single config.
+  bool _hasLegacy(AppController ctrl) =>
+      ctrl.maccmsSites.any((s) => s.belongsToConfig(kTvboxLegacyConfigId)) ||
+      ctrl.liveSources.any((l) => l.belongsToConfig(kTvboxLegacyConfigId));
+
+  /// The config whose content is shown: the persisted selection when
+  /// still valid, else the first imported config, else the legacy
+  /// entry. Only this config's sites/live lists are displayed.
+  String? _selectedConfigId(AppController ctrl) {
+    final saved = ctrl.settings.tvboxConfigId;
+    if (saved == kTvboxLegacyConfigId && _hasLegacy(ctrl)) return saved;
+    if (ctrl.tvboxConfigs.any((c) => c.id == saved)) return saved;
+    if (ctrl.tvboxConfigs.isNotEmpty) return ctrl.tvboxConfigs.first.id;
+    if (_hasLegacy(ctrl)) return kTvboxLegacyConfigId;
+    return null;
+  }
+
+  String _configName(AppController ctrl, String? configId) {
+    if (configId == kTvboxLegacyConfigId) return '旧数据';
+    final cfg = ctrl.tvboxConfigs.where((c) => c.id == configId).firstOrNull;
+    if (cfg == null) return '';
+    return cfg.name.isEmpty ? '未命名配置' : cfg.name;
+  }
+
+  void _selectConfig(String configId) {
+    final ctrl = widget.ctrl;
+    if (_selectedConfigId(ctrl) == configId) return;
+    setState(() {
+      _selectedSourceIdx = 0;
+      _selectedGroup = null;
+      _mode = null; // re-apply 点播/直播 auto-switch for this config
+      // Keep the current 点播 site only when it also belongs to the
+      // newly selected config; otherwise the pane reloads its first
+      // supported site.
+      final belongs = ctrl.maccmsSites.any(
+        (s) => s.key == _vodSiteKey && s.belongsToConfig(configId),
+      );
+      if (!belongs) {
+        _vodSiteKey = null;
+        _vodLoadedKey = null;
+        _vodItems = const [];
+        _vodCategories = const [];
+        _vodCatId = null;
+        _vodError = null;
+        _vodQuery = '';
+        _vodSearchCtrl.clear();
+      }
+    });
+    unawaited(ctrl.updateSettings(ctrl.settings.copyWith(tvboxConfigId: configId)));
+    final sources = ctrl.liveSources.where((l) => l.belongsToConfig(configId)).toList();
+    if (sources.isNotEmpty &&
+        sources.first.channels.isEmpty &&
+        (sources.first.url?.isNotEmpty ?? false)) {
+      unawaited(_loadLiveSource(sources.first.id));
+    }
+  }
+
+  /// Live lists of the selected config only.
+  List<LivePlaylistSource> _liveSources(AppController ctrl) {
+    final configId = _selectedConfigId(ctrl);
+    if (configId == null) return const [];
+    return ctrl.liveSources.where((l) => l.belongsToConfig(configId)).toList();
+  }
+
   // ==================== 点播 (VOD) ====================
 
-  /// Visible 点播 sites: config-hidden sites stay out, adult sites only
-  /// behind the adult gate (Android `visibleSites` parity).
-  List<MacCmsSite> _vodSites(AppController ctrl) => ctrl.maccmsSites
-      .where((s) => !s.hide && (!s.adult || ctrl.settings.showAdult))
-      .toList();
+  /// Visible 点播 sites of the selected config only: config-hidden
+  /// sites stay out, adult sites only behind the adult gate (Android
+  /// `visibleSites` parity).
+  List<MacCmsSite> _vodSites(AppController ctrl) {
+    final configId = _selectedConfigId(ctrl);
+    if (configId == null) return const [];
+    return ctrl.maccmsSites
+        .where(
+          (s) =>
+              s.belongsToConfig(configId) &&
+              !s.hide &&
+              (!s.adult || ctrl.settings.showAdult),
+        )
+        .toList();
+  }
 
   MacCmsSite? _currentVodSite(AppController ctrl) {
     final sites = _vodSites(ctrl);
@@ -300,11 +379,22 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
       builder: (_) => AddLiveSourceDialog(ctrl: widget.ctrl),
     );
     if (imported != true || !mounted) return;
-    // Jump to the newest live source and load its channels right away
+    // The imported config is already the selected one; reset the
+    // per-config selections and load its first live list right away
     // so a successful import is immediately visible.
-    final sources = widget.ctrl.liveSources;
+    setState(() {
+      _selectedSourceIdx = 0;
+      _selectedGroup = null;
+      _mode = null;
+      _vodSiteKey = null;
+      _vodLoadedKey = null;
+      _vodItems = const [];
+      _vodCategories = const [];
+      _vodError = null;
+    });
+    final sources = _liveSources(widget.ctrl);
     if (sources.isNotEmpty) {
-      _selectLiveSource(sources.length - 1, sources.last);
+      _selectLiveSource(0, sources.first);
     }
   }
 
@@ -404,21 +494,349 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     return Icons.volume_up_rounded;
   }
 
+  /// One imported-config card in the strip: tap selects the config
+  /// (only its content shows below), refresh/delete act on it alone.
+  Widget _buildConfigCard(
+    IdjColors c,
+    AppController ctrl, {
+    required String id,
+    required String name,
+    required String summary,
+    required bool selected,
+    required VoidCallback? onRefresh,
+  }) {
+    final legacy = id == kTvboxLegacyConfigId;
+    return YMControlSurface(
+      radius: 14,
+      height: 50,
+      focused: selected,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      tooltip: selected ? '当前配置' : '切换到该配置',
+      onTap: () => _selectConfig(id),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            legacy ? Icons.history_rounded : Icons.description_outlined,
+            size: 18,
+            color: selected ? c.accent : c.secondary,
+          ),
+          const SizedBox(width: 8),
+          Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: selected ? c.accent : c.text,
+                      fontSize: 12.5,
+                      fontWeight: selected ? FontWeight.w800 : FontWeight.w700,
+                    ),
+                  ),
+                  if (selected) ...[
+                    const SizedBox(width: 4),
+                    Icon(Icons.check_circle_rounded, size: 13, color: c.accent),
+                  ],
+                ],
+              ),
+              Text(
+                summary,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: c.tertiary, fontSize: 11),
+              ),
+            ],
+          ),
+          if (onRefresh != null) ...[
+            const SizedBox(width: 8),
+            GestureDetector(
+              onTap: onRefresh,
+              child: Tooltip(
+                message: '刷新该订阅配置',
+                child: Icon(Icons.refresh_rounded, size: 15, color: c.secondary),
+              ),
+            ),
+          ],
+          const SizedBox(width: 6),
+          GestureDetector(
+            onTap: () => ctrl.removeTvboxConfig(id),
+            child: Tooltip(
+              message: legacy ? '清除旧数据（未归属的站点/直播源）' : '删除该配置及其站点/直播源',
+              child: Icon(Icons.close_rounded, size: 15, color: c.tertiary),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
+  /// Menu-button site picker: lists the selected config's 点播 sites
+  /// (and live lists); picking one switches to its content.
+  Future<void> _openSitePicker(
+    IdjColors c,
+    AppController ctrl,
+    List<MacCmsSite> sites,
+    List<LivePlaylistSource> liveSources,
+  ) async {
+    final configId = _selectedConfigId(ctrl);
+    final currentSiteKey = _currentVodSite(ctrl)?.key;
+    final currentLiveIdx = liveSources.isEmpty
+        ? -1
+        : _selectedSourceIdx.clamp(0, liveSources.length - 1);
+    var query = '';
+    final searchCtrl = TextEditingController();
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (dialogContext, setDialogState) {
+            final q = query.trim().toLowerCase();
+            final shownSites = sites
+                .where((s) => q.isEmpty || s.name.toLowerCase().contains(q))
+                .toList();
+            final shownLives = <(int, LivePlaylistSource)>[
+              for (int i = 0; i < liveSources.length; i++)
+                if (q.isEmpty || liveSources[i].name.toLowerCase().contains(q))
+                  (i, liveSources[i]),
+            ];
+            return Dialog(
+              backgroundColor: Colors.transparent,
+              child: YMDockSurface(
+                radius: 24,
+                padding: const EdgeInsets.all(24),
+                child: SizedBox(
+                  width: 520,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: c.accentSoft,
+                              borderRadius: BorderRadius.circular(11),
+                            ),
+                            child: Icon(Icons.menu_rounded, color: c.accent, size: 20),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '选择要观看的网站',
+                                  style: TextStyle(
+                                    color: c.text,
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                Text(
+                                  configId == null
+                                      ? '尚未导入配置'
+                                      : '当前配置「${_configName(ctrl, configId)}」· ${sites.length} 个站点 · ${liveSources.length} 个直播列表',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(color: c.secondary, fontSize: 11.5),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () => Navigator.of(dialogContext).pop(),
+                            icon: Icon(Icons.close_rounded, color: c.secondary, size: 20),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      YMTextField(
+                        controller: searchCtrl,
+                        placeholder: '搜索网站 / 直播列表…',
+                        leadingIcon: Icons.search_rounded,
+                        onChanged: (v) => setDialogState(() => query = v),
+                      ),
+                      const SizedBox(height: 10),
+                      if (shownSites.isEmpty && shownLives.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 28),
+                          child: Center(
+                            child: Text(
+                              sites.isEmpty && liveSources.isEmpty
+                                  ? '当前配置暂无可选择的网站，请先导入 TVBox 配置'
+                                  : '没有匹配「$query」的网站',
+                              style: TextStyle(color: c.secondary, fontSize: 13),
+                            ),
+                          ),
+                        )
+                      else
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 440),
+                          child: ListView(
+                            shrinkWrap: true,
+                            children: [
+                              if (shownSites.isNotEmpty) ...[
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 4, bottom: 6),
+                                  child: Text(
+                                    '点播网站',
+                                    style: TextStyle(
+                                      color: c.secondary,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                                for (final site in shownSites)
+                                  ListTile(
+                                    dense: true,
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                                    leading: Icon(
+                                      site.key == currentSiteKey
+                                          ? Icons.check_circle_rounded
+                                          : Icons.language_rounded,
+                                      size: 17,
+                                      color: site.key == currentSiteKey
+                                          ? c.accent
+                                          : site.supported
+                                              ? c.secondary
+                                              : c.tertiary,
+                                    ),
+                                    title: Text(
+                                      site.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: !site.supported
+                                            ? c.tertiary
+                                            : site.key == currentSiteKey
+                                                ? c.accent
+                                                : c.text,
+                                        fontSize: 13.5,
+                                        fontWeight: site.key == currentSiteKey
+                                            ? FontWeight.w800
+                                            : FontWeight.w500,
+                                      ),
+                                    ),
+                                    trailing: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 5,
+                                        vertical: 1,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: (site.supported ? c.accent : c.danger)
+                                            .withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                      child: Text(
+                                        site.kindBadge,
+                                        style: TextStyle(
+                                          color: site.supported ? c.accent : c.danger,
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                                    onTap: () {
+                                      if (!site.supported) {
+                                        ctrl.showToast(
+                                          site.unsupportedReason ?? '该站点类型桌面端暂不支持',
+                                        );
+                                        return;
+                                      }
+                                      Navigator.of(dialogContext).pop();
+                                      _setMode(0);
+                                      _selectVodSite(site);
+                                    },
+                                  ),
+                              ],
+                              if (shownLives.isNotEmpty) ...[
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 10, bottom: 6),
+                                  child: Text(
+                                    '直播列表',
+                                    style: TextStyle(
+                                      color: c.secondary,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                                for (final (idx, src) in shownLives)
+                                  ListTile(
+                                    dense: true,
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                                    leading: Icon(
+                                      idx == currentLiveIdx
+                                          ? Icons.check_circle_rounded
+                                          : Icons.live_tv_rounded,
+                                      size: 17,
+                                      color: idx == currentLiveIdx ? c.accent : c.secondary,
+                                    ),
+                                    title: Text(
+                                      src.channels.isNotEmpty
+                                          ? '${src.name} (${src.channels.length})'
+                                          : src.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: idx == currentLiveIdx ? c.accent : c.text,
+                                        fontSize: 13.5,
+                                        fontWeight: idx == currentLiveIdx
+                                            ? FontWeight.w800
+                                            : FontWeight.w500,
+                                      ),
+                                    ),
+                                    onTap: () {
+                                      Navigator.of(dialogContext).pop();
+                                      _setMode(1);
+                                      _selectLiveSource(idx, src);
+                                    },
+                                  ),
+                              ],
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    searchCtrl.dispose();
+  }
 
   Widget _buildVodPane(IdjColors c, AppController ctrl, List<MacCmsSite> sites) {
     if (sites.isEmpty) {
-      final hasAdultHidden = ctrl.maccmsSites.any((s) => s.adult && !s.hide) && !ctrl.settings.showAdult;
+      final configId = _selectedConfigId(ctrl);
+      final hasAdultHidden =
+          configId != null &&
+          ctrl.maccmsSites.any(
+            (s) => s.belongsToConfig(configId) && s.adult && !s.hide,
+          ) &&
+          !ctrl.settings.showAdult;
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
               hasAdultHidden
-                  ? '点播站点均为成人站点，已按成人内容开关隐藏'
-                  : ctrl.tvboxConfigs.isEmpty
+                  ? '当前配置的点播站点均为成人站点，已按成人内容开关隐藏'
+                  : configId == null
                       ? '暂无点播站点，点击下方按钮导入 TVBox 配置，或直接拖入 .json 文件'
-                      : '已导入的配置没有点播站点，可再导入带 sites 的 TVBox 配置',
+                      : '当前配置「${_configName(ctrl, configId)}」没有点播站点，可切换上方其他配置，或再导入带 sites 的 TVBox 配置',
               style: TextStyle(color: c.secondary, fontSize: 14),
               textAlign: TextAlign.center,
             ),
@@ -783,6 +1201,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
   Widget _buildLivePane(
     IdjColors c,
     AppController ctrl,
+    List<LivePlaylistSource> sources,
     LivePlaylistSource? liveSrc,
     List<String> groups,
     String? activeGroup,
@@ -791,14 +1210,14 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-            if (ctrl.liveSources.isNotEmpty) ...[
-              if (ctrl.liveSources.length > 8) ...[
+            if (sources.isNotEmpty) ...[
+              if (sources.length > 8) ...[
                 const SizedBox(height: 10),
                 SizedBox(
                   width: 300,
                   child: YMTextField(
                     controller: _sourceSearchCtrl,
-                    placeholder: '筛选 ${ctrl.liveSources.length} 个直播源…',
+                    placeholder: '筛选 ${sources.length} 个直播源…',
                     leadingIcon: Icons.search_rounded,
                     onChanged: (v) => setState(() => _sourceQuery = v.trim().toLowerCase()),
                   ),
@@ -809,13 +1228,13 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                 height: 34,
                 child: Row(
                   children: [
-                    for (int i = 0; i < ctrl.liveSources.length; i++)
+                    for (int i = 0; i < sources.length; i++)
                       if (_sourceQuery.isEmpty ||
-                          ctrl.liveSources[i].name.toLowerCase().contains(_sourceQuery))
+                          sources[i].name.toLowerCase().contains(_sourceQuery))
                         Builder(
                           builder: (_) {
-                            final src = ctrl.liveSources[i];
-                            final on = i == _selectedSourceIdx.clamp(0, ctrl.liveSources.length - 1);
+                            final src = sources[i];
+                            final on = i == _selectedSourceIdx.clamp(0, sources.length - 1);
                             final label = src.channels.isNotEmpty
                                 ? '${src.name} (${src.channels.length})'
                                 : src.name;
@@ -869,9 +1288,9 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
-                            ctrl.tvboxConfigs.isEmpty
+                            _selectedConfigId(ctrl) == null
                                 ? '暂无直播列表，点击下方按钮导入 M3U / TVBox 配置，或直接拖入 .m3u / .json 文件'
-                                : '已导入的配置没有直播列表，其中的站点已加入首页片源；可再导入 M3U / TVBox 直播配置',
+                                : '当前配置「${_configName(ctrl, _selectedConfigId(ctrl))}」没有直播列表，可切换上方其他配置，或再导入 M3U / TVBox 直播配置',
                             style: TextStyle(color: c.secondary, fontSize: 14),
                           ),
                           const SizedBox(height: 14),
@@ -1134,8 +1553,9 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
       );
     }
 
-    final liveSrc = ctrl.liveSources.isNotEmpty
-        ? ctrl.liveSources[_selectedSourceIdx.clamp(0, ctrl.liveSources.length - 1)]
+    final liveSources = _liveSources(ctrl);
+    final liveSrc = liveSources.isNotEmpty
+        ? liveSources[_selectedSourceIdx.clamp(0, liveSources.length - 1)]
         : null;
     final groups = liveSrc?.channels.map((ch) => ch.group).toSet().toList() ?? const <String>[];
     final activeGroup = _selectedGroup ?? groups.firstOrNull;
@@ -1493,10 +1913,11 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     // 点播 / 直播 effective mode: persisted choice, auto-switching when
     // one side is empty until the user picks manually (Android parity).
     final vodSites = _vodSites(ctrl);
+    final selectedConfigId = _selectedConfigId(ctrl);
     var mode = _mode ?? ctrl.settings.tvboxMode;
     if (_mode == null) {
-      if (mode == 0 && vodSites.isEmpty && ctrl.liveSources.isNotEmpty) mode = 1;
-      if (mode == 1 && ctrl.liveSources.isEmpty && vodSites.isNotEmpty) mode = 0;
+      if (mode == 0 && vodSites.isEmpty && liveSources.isNotEmpty) mode = 1;
+      if (mode == 1 && liveSources.isEmpty && vodSites.isNotEmpty) mode = 0;
     }
 
     // Standard Split Channel-List + Preview Monitor Mode
@@ -1522,15 +1943,26 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                 const SizedBox(width: 14),
                 Expanded(
                   child: Text(
-                    ctrl.tvboxConfigs.isEmpty && ctrl.liveSources.isEmpty && vodSites.isEmpty
+                    selectedConfigId == null
                         ? 'TVBox 与直播'
-                        : '${ctrl.tvboxConfigs.length} 个已导入配置 · ${vodSites.length} 个点播站点 · ${ctrl.liveSources.length} 个直播列表',
+                        : '当前「${_configName(ctrl, selectedConfigId)}」· ${vodSites.length} 个点播站点 · ${liveSources.length} 个直播列表',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: c.secondary, fontSize: 13, fontWeight: FontWeight.w600),
                   ),
                 ),
                 const SizedBox(width: 12),
+                YMControlSurface(
+                  radius: 999,
+                  width: 36,
+                  height: 34,
+                  tooltip: '选择要观看的网站',
+                  onTap: () => _openSitePicker(c, ctrl, vodSites, liveSources),
+                  child: Center(
+                    child: Icon(Icons.menu_rounded, size: 18, color: c.text),
+                  ),
+                ),
+                const SizedBox(width: 8),
                 YMAsyncButton(
                   label: '导入直播源 / TVBox',
                   icon: Icons.add_rounded,
@@ -1541,10 +1973,10 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                 ),
               ],
             ),
-            if (ctrl.tvboxConfigs.isNotEmpty) ...[
+            if (ctrl.tvboxConfigs.isNotEmpty || _hasLegacy(ctrl)) ...[
               const SizedBox(height: 10),
               Text(
-                '已导入配置',
+                '已导入配置（点击切换，只显示该配置的内容）',
                 style: TextStyle(color: c.secondary, fontSize: 12, fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 6),
@@ -1555,57 +1987,28 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                     for (final cfg in ctrl.tvboxConfigs)
                       Padding(
                         padding: const EdgeInsets.only(right: 8),
-                        child: YMControlSurface(
-                          radius: 14,
-                          height: 50,
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.description_outlined, size: 18, color: c.accent),
-                              const SizedBox(width: 8),
-                              Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    cfg.name.isEmpty ? '未命名配置' : cfg.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: c.text,
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  Text(
-                                    cfg.summary,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(color: c.tertiary, fontSize: 11),
-                                  ),
-                                ],
-                              ),
-                              if (cfg.hasUrl) ...[
-                                const SizedBox(width: 8),
-                                GestureDetector(
-                                  onTap: () => ctrl.refreshTvboxConfig(cfg.id),
-                                  child: Tooltip(
-                                    message: '刷新该订阅配置',
-                                    child: Icon(Icons.refresh_rounded, size: 15, color: c.secondary),
-                                  ),
-                                ),
-                              ],
-                              const SizedBox(width: 6),
-                              GestureDetector(
-                                onTap: () => ctrl.removeTvboxConfig(cfg.id),
-                                child: Tooltip(
-                                  message: '移除配置记录（站点/直播源保留）',
-                                  child: Icon(Icons.close_rounded, size: 15, color: c.tertiary),
-                                ),
-                              ),
-                            ],
-                          ),
+                        child: _buildConfigCard(
+                          c,
+                          ctrl,
+                          id: cfg.id,
+                          name: cfg.name.isEmpty ? '未命名配置' : cfg.name,
+                          summary: cfg.summary,
+                          selected: selectedConfigId == cfg.id,
+                          onRefresh: cfg.hasUrl ? () => ctrl.refreshTvboxConfig(cfg.id) : null,
+                        ),
+                      ),
+                    if (_hasLegacy(ctrl))
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: _buildConfigCard(
+                          c,
+                          ctrl,
+                          id: kTvboxLegacyConfigId,
+                          name: '旧数据（未归属）',
+                          summary:
+                              '${ctrl.maccmsSites.where((s) => s.belongsToConfig(kTvboxLegacyConfigId)).length} 个站点 · ${ctrl.liveSources.where((l) => l.belongsToConfig(kTvboxLegacyConfigId)).length} 个直播源 · 刷新各配置可自动归属',
+                          selected: selectedConfigId == kTvboxLegacyConfigId,
+                          onRefresh: null,
                         ),
                       ),
                   ],
@@ -1616,7 +2019,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
             Expanded(
               child: mode == 0
                   ? _buildVodPane(c, ctrl, vodSites)
-                  : _buildLivePane(c, ctrl, liveSrc, groups, activeGroup, filtered),
+                  : _buildLivePane(c, ctrl, liveSources, liveSrc, groups, activeGroup, filtered),
             ),
           ],
         ),
