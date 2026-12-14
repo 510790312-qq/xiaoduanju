@@ -1041,7 +1041,17 @@ impl JarRuntime {
         }
         let mut items = Vec::new();
         let mut scrape_diag = String::new();
-        if let Some(home_url) = rule_home_url(&obj) {
+        if rule_is_json_api(&obj) {
+            if let Some(tid) = preferred_home_category(&obj) {
+                match self.host_rule_category(site, &obj, &tid, 1).await {
+                    Ok((found, _, d)) => {
+                        items = found;
+                        scrape_diag = d;
+                    }
+                    Err(d) => scrape_diag = d,
+                }
+            }
+        } else if let Some(home_url) = rule_home_url(&obj) {
             match self
                 .engine_scrape(
                     site,
@@ -1115,7 +1125,12 @@ impl JarRuntime {
         page: i32,
     ) -> Result<PageResult, String> {
         let (obj, diag) = self.engine_rule(site).await?;
-        let result = if is_home_category_value(type_id) {
+        let result = if is_home_category_value(type_id) && rule_is_json_api(&obj) {
+            match preferred_home_category(&obj) {
+                Some(tid) => self.host_rule_category(site, &obj, &tid, page).await,
+                None => Err("规则无分类，无法抓取推荐".to_string()),
+            }
+        } else if is_home_category_value(type_id) {
             let Some(home_url) = rule_home_url(&obj) else {
                 return Err(format!("{diag}；规则无主页url，无法抓取推荐"));
             };
@@ -1160,12 +1175,12 @@ impl JarRuntime {
             return Err(format!("{diag}；规则无搜索url"));
         };
         let encoded = percent_encode(keyword);
-        let mut url = template.to_string();
+        let mut url = expand_rule_field_refs(&obj, template);
         for ph in ["{wd}", "{key}", "{keyword}", "{search}", "{name}"] {
             url = url.replace(ph, &encoded);
         }
         for ph in ["{catePg}", "{page}", "{pg}"] {
-            url = url.replace(ph, &page.to_string());
+            url = url.replace(ph, &rule_page_value(&obj, page).to_string());
         }
         url = strip_placeholders(&url);
         let home = rule_home_url(&obj);
@@ -1196,6 +1211,31 @@ impl JarRuntime {
         vod_id: &str,
     ) -> Result<MediaDetail, String> {
         let (obj, diag) = self.engine_rule(site).await?;
+        // 直接播放 rules: the list link already is the stream
+        // address — no detail page exists to fetch.
+        let direct = rule_field(&obj, &["直接播放", "directPlay"])
+            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
+        if direct || is_direct_media_url(vod_id) {
+            let home = rule_home_url(&obj);
+            let Some(url) = join_rule_url(home.as_deref(), vod_id) else {
+                return Err(format!("{diag}；详情链接无法解析"));
+            };
+            return Ok(MediaDetail {
+                id: vod_id.to_string(),
+                plugin_id: site.key.clone(),
+                title: "直播".to_string(),
+                total_eps: 1,
+                lines: vec![PlayLine {
+                    name: "默认线路".to_string(),
+                    episodes: vec![EpisodeItem {
+                        id: url,
+                        name: "播放".to_string(),
+                        duration: 0,
+                    }],
+                }],
+                ..Default::default()
+            });
+        }
         let home = rule_home_url(&obj);
         let Some(url) = join_rule_url(home.as_deref(), vod_id) else {
             return Err(format!("{diag}；详情链接无法解析"));
@@ -1221,7 +1261,8 @@ impl JarRuntime {
         episode_id: &str,
     ) -> Result<(String, HashMap<String, String>), String> {
         let (obj, diag) = self.engine_rule(site).await?;
-        let mut headers: HashMap<String, String> = rule_headers(&obj).into_iter().collect();
+        let mut headers: HashMap<String, String> =
+            rule_play_headers(&obj).into_iter().collect();
         if let Some(home) = rule_home_url(&obj) {
             headers
                 .entry("Referer".to_string())
@@ -1923,6 +1964,25 @@ fn rule_cate_url_template(obj: &serde_json::Map<String, Value>) -> Option<String
     .map(|s| s.to_string())
 }
 
+/// JSON-API rule shape: 数组 is a `j:`/JSON path, so lists come
+/// from the 分类url API — 主页url is just the site shell HTML and
+/// scraping it yields nothing.
+fn rule_is_json_api(obj: &serde_json::Map<String, Value>) -> bool {
+    rule_field(obj, &["数组", "列表数组", "分类数组"])
+        .is_some_and(is_json_path_rule)
+        && rule_cate_url_template(obj).is_some()
+}
+
+/// Category value serving the 推荐/home list: the rule's own 推荐
+/// category when declared, else the first declared category.
+fn preferred_home_category(obj: &serde_json::Map<String, Value>) -> Option<String> {
+    let cats = parse_rule_categories(&Value::Object(obj.clone()).to_string());
+    cats.iter()
+        .find(|c| c.name == "推荐" && c.id != "__latest__")
+        .or_else(|| cats.iter().find(|c| c.id != "__latest__"))
+        .map(|c| c.id.clone())
+}
+
 /// Joins a possibly-relative rule address onto 主页url the way XBPQ
 /// spiders do (concatenation), with slash handling so
 /// `https://x.example` + `list/1.html` and `https://x.example/` +
@@ -1984,6 +2044,49 @@ fn substitute_page_placeholders(url: &str, page: i32) -> String {
         url = url.replace(ph, &page.to_string());
     }
     strip_placeholders(&url)
+}
+
+/// Expands `{{字段}}` / `{字段}` template references to other rule
+/// fields — the JSON-API rule family writes 分类url as
+/// `{{主页url}}/api/models?tag={cateId}&offset={catePg}`. Without
+/// this the literal braces get joined onto 主页url and the fetch
+/// lands on the homepage HTML shell instead of the API.
+fn expand_rule_field_refs(obj: &serde_json::Map<String, Value>, url: &str) -> String {
+    let mut out = url.to_string();
+    for name in [
+        "主页url", "主页Url", "主页URL", "域名", "分类url", "搜索url", "发布页",
+    ] {
+        if let Some(value) = rule_field(obj, &[name]) {
+            let value = value.trim_end_matches('/');
+            out = out
+                .replace(&format!("{{{{{name}}}}}"), value)
+                .replace(&format!("{{{name}}}"), value);
+        }
+    }
+    out
+}
+
+/// The number substituted for {catePg}: 起始页 + (page-1) × 页码倍率.
+/// Offset-style APIs declare 起始页 0 / 页码倍率 60 (limit=60&
+/// offset={catePg}); plain rules keep 1-based pages.
+fn rule_page_value(obj: &serde_json::Map<String, Value>, page: i32) -> i64 {
+    let parse = |names: &[&str]| -> Option<i64> {
+        rule_field(obj, names).and_then(|v| v.trim().parse::<i64>().ok())
+    };
+    let mult = parse(&["页码倍率", "倍率"]).filter(|m| *m > 0);
+    let start = parse(&["起始页", "起始页码", "startPage"]);
+    match (start, mult) {
+        (None, None) => page as i64,
+        (start, mult) => {
+            let start = start.unwrap_or(0);
+            let mult = mult.unwrap_or(1);
+            start + (page.max(1) as i64 - 1) * mult
+        }
+    }
+}
+
+fn rule_has_page_offset(obj: &serde_json::Map<String, Value>) -> bool {
+    rule_field(obj, &["起始页", "起始页码", "startPage", "页码倍率", "倍率"]).is_some()
 }
 
 /// UI-safe shape of the category address actually fetched: does
@@ -2048,7 +2151,7 @@ fn build_category_url(
         Some(t) => t,
         None => return home.map(|h| substitute_page_placeholders(&h, page)),
     };
-    let mut url = template;
+    let mut url = expand_rule_field_refs(obj, &template);
     // drpy first-page bracket: `list/{cateId}[_p{catePg}].html`
     // omits the bracketed segment on page 1.
     loop {
@@ -2063,6 +2166,7 @@ fn build_category_url(
         url = format!("{}{}{}", &url[..open], replacement, &url[close + 1..]);
     }
     let cate_value = encode_cate_value(tid);
+    let page_value = rule_page_value(obj, page).to_string();
     for (placeholder, value) in [
         ("{cateId}", cate_value.as_str()),
         ("{cateid}", cate_value.as_str()),
@@ -2073,11 +2177,11 @@ fn build_category_url(
         ("{type_id}", cate_value.as_str()),
         ("{classId}", cate_value.as_str()),
         ("{fyclass}", cate_value.as_str()),
-        ("{catePg}", &page.to_string()),
-        ("{catepg}", &page.to_string()),
-        ("{page}", &page.to_string()),
-        ("{pg}", &page.to_string()),
-        ("{fypage}", &page.to_string()),
+        ("{catePg}", page_value.as_str()),
+        ("{catepg}", page_value.as_str()),
+        ("{page}", page_value.as_str()),
+        ("{pg}", page_value.as_str()),
+        ("{fypage}", page_value.as_str()),
     ] {
         url = url.replace(placeholder, value);
     }
@@ -2537,13 +2641,16 @@ impl JarRuntime {
         // page 1 of those is an error/empty page. One retry with
         // pg=0 before giving up — only when the template actually
         // carries a page placeholder that changes the address.
-        if let Some(url0) = build_category_url(obj, tid, 0) {
-            if url0 != url {
-                if let Ok((items0, pagecount0, diag0)) =
-                    self.host_rule_scrape(site, obj, &url0, page).await
-                {
-                    if !items0.is_empty() {
-                        return Ok((items0, pagecount0, format!("{shape}，{diag0}")));
+        // Rules declaring 起始页/页码倍率 already encode the offset.
+        if !rule_has_page_offset(obj) {
+            if let Some(url0) = build_category_url(obj, tid, 0) {
+                if url0 != url {
+                    if let Ok((items0, pagecount0, diag0)) =
+                        self.host_rule_scrape(site, obj, &url0, page).await
+                    {
+                        if !items0.is_empty() {
+                            return Ok((items0, pagecount0, format!("{shape}，{diag0}")));
+                        }
                     }
                 }
             }
@@ -2671,6 +2778,23 @@ async fn fetch_rule_page(
 /// `Name: value` lines separated by `#`/newline, plus a bare
 /// User-Agent/UA field. Host/Cookie/Content-Length are dropped.
 fn rule_headers(obj: &serde_json::Map<String, Value>) -> Vec<(String, String)> {
+    rule_headers_from(obj, &["请求头", "headers"])
+}
+
+/// Playback headers: 播放请求头 when the rule carries it, else 请求头.
+fn rule_play_headers(obj: &serde_json::Map<String, Value>) -> Vec<(String, String)> {
+    let play = rule_headers_from(obj, &["播放请求头", "playHeaders"]);
+    if play.is_empty() {
+        rule_headers(obj)
+    } else {
+        play
+    }
+}
+
+fn rule_headers_from(
+    obj: &serde_json::Map<String, Value>,
+    keys: &[&str],
+) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut push = |name: &str, value: &str| {
         let name = name.trim();
@@ -2687,7 +2811,7 @@ fn rule_headers(obj: &serde_json::Map<String, Value>) -> Vec<(String, String)> {
         }
         out.push((name.to_string(), value.to_string()));
     };
-    match obj.get("请求头").or_else(|| obj.get("headers")) {
+    match keys.iter().find_map(|k| obj.get(*k)) {
         Some(Value::Object(map)) => {
             for (k, v) in map {
                 if let Some(s) = v.as_str() {
@@ -2696,8 +2820,15 @@ fn rule_headers(obj: &serde_json::Map<String, Value>) -> Vec<(String, String)> {
             }
         }
         Some(Value::String(text)) => {
-            for part in text.split(['#', '\n', ';']) {
-                if let Some((name, value)) = part.split_once(':') {
+            // XBPQ spelling: `User-Agent$…#Origin$…#Referer$…`
+            // (`$` separates name/value, `#` separates pairs; the
+            // UA value itself carries `;`). Plain `Name: value`
+            // lines are the other common form.
+            for part in text.split(['#', '\n']) {
+                let part = part.trim();
+                if let Some((name, value)) = part.split_once('$') {
+                    push(name, value);
+                } else if let Some((name, value)) = part.split_once(':') {
                     push(name, value);
                 }
             }
@@ -2816,6 +2947,9 @@ fn items_from_blocks(
         let field = |rule: Option<&str>, keys: &[&str]| -> Option<String> {
             if let Some(json) = &block_json {
                 if let Some(r) = rule {
+                    if let Some(v) = eval_json_field_template(json, r) {
+                        return Some(v);
+                    }
                     if let Some(v) = json_field(json, r) {
                         return Some(v);
                     }
@@ -3393,6 +3527,12 @@ fn is_slug_title(title: &str) -> bool {
 /// on both the rule and generic paths; a real item (programme
 /// title, same-site detail link, remarks) never trips it.
 fn is_junk_item(title: &str, link: &str, cover: &str, remarks: &str, page_url: &str) -> bool {
+    // A direct stream link is a real item even when the title is a
+    // slug-like username and the CDN host differs from the API
+    // host (live-room rules: username + cross-host m3u8).
+    if is_direct_media_url(link) {
+        return false;
+    }
     let slug = is_slug_title(title);
     let logo_word = {
         let lower = title.to_ascii_lowercase();
@@ -3436,6 +3576,14 @@ fn is_json_path_rule(rule: &str) -> bool {
     if r.is_empty() || r.contains("&&") || r.contains('<') || r.contains('@') {
         return false;
     }
+    // XBPQ JSON-API spelling: `j:models`, `j:username`,
+    // `j:stream.urls.480p`.
+    if let Some(rest) = r.strip_prefix("j:").or_else(|| r.strip_prefix("J:")) {
+        return !rest.is_empty()
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '[' | ']' | '*' | '-'));
+    }
     if r.starts_with('$') {
         return true;
     }
@@ -3449,6 +3597,9 @@ fn is_json_path_rule(rule: &str) -> bool {
 /// `$..list` for a recursive key search). `[*]`/`[]` flatten arrays.
 fn json_path_values<'a>(root: &'a Value, rule: &str) -> Vec<&'a Value> {
     let mut path = rule.trim();
+    if let Some(rest) = path.strip_prefix("j:").or_else(|| path.strip_prefix("J:")) {
+        path = rest;
+    }
     if let Some(rest) = path.strip_prefix('$') {
         path = rest;
     }
@@ -4547,6 +4698,58 @@ fn json_field(block: &Value, rule: &str) -> Option<String> {
         .into_iter()
         .find_map(json_scalar)
         .filter(|s| !s.trim().is_empty())
+}
+
+/// XBPQ field template over a JSON block: `+`-joined segments,
+/// each a literal or a `j:path` read, with an optional
+/// `[替换:old>>new#old2>>new2]` table on a segment. Covers the
+/// JSON-API spellings `https://cdn.example/hls/+j:id+/master.m3u8`
+/// （链接） and `j:gender[替换:female>>♀]+观众:+j:viewersCount`
+/// （副标题）. Returns None when the rule is not such a template.
+fn eval_json_field_template(block: &Value, rule: &str) -> Option<String> {
+    let rule = rule.trim();
+    if !rule.contains("j:") && !rule.contains("J:") {
+        return None;
+    }
+    let mut out = String::new();
+    let mut any_read = false;
+    for segment in rule.split('+') {
+        let segment = segment.trim();
+        if segment.is_empty() {
+            continue;
+        }
+        // Peel a trailing [替换:…] table (many #-joined pairs).
+        let (base, ops) = match segment.rfind("[替换") {
+            Some(open) if segment.ends_with(']') => {
+                let inner = segment[open + 1..segment.len() - 1]
+                    .trim()
+                    .strip_prefix("替换:")
+                    .or_else(|| segment[open + 1..segment.len() - 1].trim().strip_prefix("替换："))
+                    .unwrap_or("");
+                let ops: Vec<(String, String)> = inner
+                    .split('#')
+                    .filter_map(|pair| {
+                        pair.split_once(">>")
+                            .map(|(a, b)| (a.trim().to_string(), b.trim().to_string()))
+                    })
+                    .filter(|(a, _)| !a.is_empty())
+                    .collect();
+                (segment[..open].trim(), ops)
+            }
+            _ => (segment, Vec::new()),
+        };
+        let mut value = if base.starts_with("j:") || base.starts_with("J:") {
+            any_read = true;
+            json_field(block, base).unwrap_or_default()
+        } else {
+            base.to_string()
+        };
+        for (from, to) in &ops {
+            value = value.replace(from.as_str(), to.as_str());
+        }
+        out.push_str(&value);
+    }
+    (any_read && !out.trim().is_empty()).then(|| out.trim().to_string())
 }
 
 fn json_scalar(value: &Value) -> Option<String> {
@@ -7941,4 +8144,66 @@ mod tests {
         assert!(!err.contains("127.0.0.1"), "diag must not leak address: {err}");
     }
 
+    #[test]
+    fn json_api_rule_j_paths_templates_and_offset() {
+        // JSON-API XBPQ shape: {{主页url}} template, {cateId}/
+        // {catePg} offset paging （起始页/页码倍率）, j: paths,
+        // +-joined field templates with a [替换:…] table,
+        // $-separated 请求头.
+        let obj = rule_object(
+            r#"{
+              "主页url": "https://api.example.com",
+              "分类url": "{{主页url}}/api/models?tag={cateId}&limit=60&offset={catePg}",
+              "数组": "j:models",
+              "标题": "j:username",
+              "图片": "j:snapshotUrl",
+              "副标题": "j:gender[替换:females>>多女#female>>女性#male>>男性]+观众:+j:viewersCount",
+              "链接": "https://cdn.example.com/hls/+j:id+/master/+j:id+_auto.m3u8",
+              "直接播放": "1",
+              "起始页": "0",
+              "页码倍率": "60",
+              "分类": "女主播&男主播&推荐",
+              "分类值": "girls/chinese&men/popular&girls/recommended",
+              "请求头": "User-Agent$Mozilla/5.0 (Linux; Android 15) Chrome/128 Mobile#Cookie$c-#Origin$https://www.example.com/#Referer$https://www.example.com/"
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            build_category_url(&obj, "girls/chinese", 1).as_deref(),
+            Some("https://api.example.com/api/models?tag=girls/chinese&limit=60&offset=0")
+        );
+        assert_eq!(
+            build_category_url(&obj, "girls/chinese", 2).as_deref(),
+            Some("https://api.example.com/api/models?tag=girls/chinese&limit=60&offset=60")
+        );
+        assert!(rule_is_json_api(&obj));
+        assert_eq!(preferred_home_category(&obj).as_deref(), Some("girls/recommended"));
+
+        let page = r#"{"count":2,"models":[
+          {"id":101,"username":"anchor-a","snapshotUrl":"https://img.example.com/101.jpg","gender":"female","viewersCount":212},
+          {"id":102,"username":"anchor-b","snapshotUrl":"https://img.example.com/102.jpg","gender":"females","viewersCount":9}
+        ]}"#;
+        let (items, _, blocks, _) =
+            parse_rule_list(&obj, page, "https://api.example.com/api/models", "tv_xbpq", 1);
+        assert_eq!(blocks, 2);
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert_eq!(items[0].title, "anchor-a");
+        assert_eq!(items[0].cover, "https://img.example.com/101.jpg");
+        assert_eq!(items[0].remarks, "女性观众:212");
+        assert_eq!(
+            items[0].id,
+            "https://cdn.example.com/hls/101/master/101_auto.m3u8"
+        );
+        assert_eq!(items[1].remarks, "多女观众:9");
+
+        let headers = rule_headers(&obj);
+        assert!(headers
+            .iter()
+            .any(|(n, v)| n == "User-Agent" && v.contains("Android 15")));
+        assert!(headers
+            .iter()
+            .any(|(n, v)| n == "Origin" && v == "https://www.example.com/"));
+        assert!(headers.iter().any(|(n, _)| n == "Referer"));
+        assert!(!headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("cookie")));
+    }
 }
