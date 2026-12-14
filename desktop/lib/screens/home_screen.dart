@@ -5,6 +5,7 @@ import '../core/app_controller.dart';
 import '../core/models.dart';
 import '../theme/doodle_kit.dart';
 import '../theme/idj_theme.dart';
+import '../theme/motion_kit.dart';
 import '../theme/skeleton_kit.dart';
 import '../widgets/desktop_chrome.dart';
 import '../widgets/hero_poster_module.dart';
