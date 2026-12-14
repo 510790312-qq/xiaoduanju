@@ -25,6 +25,7 @@ struct HomeView: View {
     /// so jumping across tabs or installing a new plugin never instantiates all intermediate pages on the main thread.
     @State private var visited: Set<HomeSource>
     @State private var scrolled: [HomeSource: Bool] = [:]
+    @State private var headerCollapse: CGFloat = 0
     @State private var headerSpan: VSpan?
     @State private var safeSpan: VSpan?
     @State private var showChannels = false
@@ -91,9 +92,15 @@ struct HomeView: View {
             tab: Binding(get: { subs[s] ?? s.subs.first ?? .hongguo(.all) }, set: { subs[s] = $0 })
         )
         .background {
-            if #available(iOS 26.0, *), isActivePage {
+            if isActivePage {
                 HomeTabBarScrollBinder(
-                    bindToken: "\(s.key)|\(subTab.hashValue)|\(sourceRevisionToken)"
+                    bindToken: "\(s.key)|\(subTab.hashValue)|\(sourceRevisionToken)",
+                    headerTravel: max(headerSpan.map { $0.bottom - $0.top } ?? 108, 72),
+                    onHeaderCollapse: { next in
+                        if abs(next - headerCollapse) > 0.004 {
+                            headerCollapse = next
+                        }
+                    }
                 )
                 .allowsHitTesting(false)
             }
@@ -155,13 +162,12 @@ struct HomeView: View {
             }
         } else {
             TabView(selection: $source) {
-                ForEach(sources) { s in
+                ForEach(sources, id: \.key) { s in
                     pageCell(s)
                         .tag(s)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .id(sources.map(\.key).joined(separator: "|"))
         }
     }
 
@@ -172,7 +178,24 @@ struct HomeView: View {
         .padding(.bottom, indicator)
         .ignoresSafeArea(.container, edges: .bottom)
         .background { SpanReader(span: $safeSpan).ignoresSafeArea(.keyboard) }
-        .overlay(alignment: .top) { header }
+        .overlay(alignment: .top) {
+            let headerTravel = max(headerSpan.map { $0.bottom - $0.top } ?? 108, 72)
+            let clampedCollapse = min(max(headerCollapse, 0), 1)
+            header
+                .offset(y: -headerTravel * clampedCollapse)
+                .opacity(Double(max(0, 1 - clampedCollapse * 1.15)))
+                .allowsHitTesting(clampedCollapse < 0.85)
+                .background { SpanReader(span: $headerSpan) }
+        }
+        .overlay(alignment: .top) {
+            GeometryReader { g in
+                STVTheme.bg
+                    .frame(height: g.safeAreaInsets.top)
+                    .ignoresSafeArea(edges: .top)
+            }
+            .frame(height: 0)
+            .allowsHitTesting(false)
+        }
         .dsAmbient(visible: !pinned)
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showChannels, onDismiss: { reorderingSources = false; draggingSourceRow = false }) { channelPanel }
@@ -230,6 +253,12 @@ struct HomeView: View {
         .fullScreenCover(isPresented: $novelSearching) { NovelSearchView() }
         .sheet(isPresented: $showOnboarding, onDismiss: { onboardingDone = true }) { onboardingSheet }
         .compatOnChange(of: sourceRevisionToken) { _ in refreshSources() }
+        .compatOnChange(of: source) { next in
+            if !visited.contains(next) { visited.insert(next) }
+            if headerCollapse > 0 {
+                withAnimation(.easeOut(duration: 0.2)) { headerCollapse = 0 }
+            }
+        }
         .compatOnChange(of: scrollSourceKey) { nextKey in
             guard let nextKey, nextKey != source.key, let next = sources.first(where: { $0.key == nextKey }) else { return }
             if !visited.contains(next) { visited.insert(next) }
@@ -379,7 +408,6 @@ struct HomeView: View {
         .padding(.top, 8)
         .padding(.bottom, 8)
         .background { LiquidEdgeFade(visible: pinned) }
-        .background { SpanReader(span: $headerSpan) }
     }
 
     private var topChannelBar: some View {
@@ -389,9 +417,16 @@ struct HomeView: View {
             horizontalPadding: layout.pagePadding,
             isUnlocked: { gate.isFolderUnlocked($0) },
             onSelectSource: { s in
+                if !visited.contains(s) { visited.insert(s) }
                 if source != s {
                     DS.tick()
-                    source = s
+                    if #available(iOS 17.0, *) {
+                        source = s
+                    } else {
+                        withAnimation(DS.motion(DS.select, reduce: reduceMotion)) {
+                            source = s
+                        }
+                    }
                 }
             },
             onSelectFolder: { f, members in
@@ -402,6 +437,7 @@ struct HomeView: View {
                             refreshSources()
                             let targetKey = f.lastActiveKey
                             if let m = members.first(where: { $0.key == targetKey }) ?? members.first {
+                                if !visited.contains(m) { visited.insert(m) }
                                 source = m
                             }
                         }
@@ -414,7 +450,14 @@ struct HomeView: View {
                     let targetKey = f.lastActiveKey
                     if let m = members.first(where: { $0.key == targetKey }) ?? members.first {
                         gate.setFolderLastActive(f.id, sourceKey: m.key)
-                        source = m
+                        if !visited.contains(m) { visited.insert(m) }
+                        if #available(iOS 17.0, *) {
+                            source = m
+                        } else {
+                            withAnimation(DS.motion(DS.select, reduce: reduceMotion)) {
+                                source = m
+                            }
+                        }
                     }
                 }
             },
@@ -1482,16 +1525,17 @@ struct HomeView: View {
 }
 
 /// Binds the active page's vertical `UIScrollView` as the home root hosting controller's bottom content scroll view
-/// so iOS 26+ native `TabView.tabBarMinimizeBehavior(.onScrollDown)` reliably tracks vertical scrolling inside the
-/// horizontal source pager without ever binding to the outer horizontal pager or adjacent preloaded pages.
-@available(iOS 26.0, *)
+/// (on iOS 26+ for native `TabView.tabBarMinimizeBehavior(.onScrollDown)`) and tracks its scroll offset on all iOS
+/// versions to drive smooth top-header collapsing without ever binding to the outer horizontal pager or neighbor pages.
 private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
     let bindToken: String
+    let headerTravel: CGFloat
+    let onHeaderCollapse: (CGFloat) -> Void
 
     func makeUIViewController(context: Context) -> BinderVC { BinderVC() }
 
     func updateUIViewController(_ vc: BinderVC, context: Context) {
-        vc.update(token: bindToken)
+        vc.update(token: bindToken, headerTravel: headerTravel, onHeaderCollapse: onHeaderCollapse)
     }
 
     static func dismantleUIViewController(_ vc: BinderVC, coordinator: ()) {
@@ -1524,11 +1568,15 @@ private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
         private static let retryDelays: [TimeInterval] = [0.0, 0.05, 0.15, 0.35, 0.7, 1.2, 2.0]
 
         private var lastToken: String = ""
+        private var headerTravel: CGFloat = 108
+        private var onHeaderCollapse: ((CGFloat) -> Void)?
+        private let collapseTracker = TopBarCollapseTracker()
         private var isDeactivated = false
         private var pendingItems: [DispatchWorkItem] = []
         private weak var boundScrollView: UIScrollView?
         private var detachProbe: ScrollViewDetachProbe?
         private var hiddenObservation: NSKeyValueObservation?
+        private var offsetObservation: NSKeyValueObservation?
         private var lastLayoutSize: CGSize = .zero
 
         override func viewDidLoad() {
@@ -1557,10 +1605,16 @@ private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
             }
         }
 
-        func update(token: String) {
+        func update(token: String, headerTravel: CGFloat, onHeaderCollapse: @escaping (CGFloat) -> Void) {
             isDeactivated = false
+            self.headerTravel = max(headerTravel, 64)
+            self.onHeaderCollapse = onHeaderCollapse
             let changed = token != lastToken
             lastToken = token
+            if changed {
+                collapseTracker.reset()
+                DispatchQueue.main.async { onHeaderCollapse(0) }
+            }
             if changed || !isCurrentBindingValid() {
                 scheduleBind(force: true)
             }
@@ -1583,6 +1637,8 @@ private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
         }
 
         private func detachFromCurrentScrollView() {
+            offsetObservation?.invalidate()
+            offsetObservation = nil
             hiddenObservation?.invalidate()
             hiddenObservation = nil
             if let probe = detachProbe {
@@ -1675,7 +1731,9 @@ private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
                   let visibleAnchor = currentVisibleAnchorFrame(in: window) else {
                 return false
             }
-            guard hostVC.contentScrollView(for: .bottom) === sv else { return false }
+            if #available(iOS 26.0, *) {
+                guard hostVC.contentScrollView(for: .bottom) === sv else { return false }
+            }
             guard sv.isDescendant(of: rootView) else { return false }
             return isCandidateVerticalScrollView(sv, visibleAnchor: visibleAnchor, in: window) != nil
         }
@@ -1705,6 +1763,16 @@ private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
                     if self.boundScrollView === sv {
                         self.detachFromCurrentScrollView()
                         self.scheduleBind(force: true)
+                    }
+                }
+            }
+
+            collapseTracker.reset()
+            offsetObservation = sv.observe(\.contentOffset, options: [.new]) { [weak self] scrollView, _ in
+                guard let self, !self.isDeactivated else { return }
+                if let next = self.collapseTracker.handleScroll(scrollView, travel: self.headerTravel) {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.onHeaderCollapse?(next)
                     }
                 }
             }
@@ -1739,8 +1807,10 @@ private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
             scan(rootView)
             guard let target = best?.sv else { return false }
 
-            if hostVC.contentScrollView(for: .bottom) !== target {
-                hostVC.setContentScrollView(target, for: .bottom)
+            if #available(iOS 26.0, *) {
+                if hostVC.contentScrollView(for: .bottom) !== target {
+                    hostVC.setContentScrollView(target, for: .bottom)
+                }
             }
             attachLifecycleObservers(to: target)
             return true

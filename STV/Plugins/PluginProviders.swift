@@ -361,12 +361,53 @@ struct JSComicProvider: MangaProvider {
         let author = PluginOut.s(o["author"], max: 80)
         if !author.isEmpty { item.author = author }
         guard !ContentFilter.isBlocked([item.title] + item.tags) else { throw ProviderError.unsupported("该内容已被过滤") }
-        let chapters = ((o["chapters"] as? [[String: Any]]) ?? []).prefix(5000).enumerated().compactMap { i, c -> MangaChapter? in
+        let rawChapters: [(id: String, title: String)] = ((o["chapters"] as? [[String: Any]]) ?? []).prefix(5000).enumerated().compactMap { i, c in
             let id = PluginOut.s(c["id"]), name = PluginOut.s(c["name"], max: 120)
-            return id.isEmpty ? nil : MangaChapter(chapterId: id, title: name.isEmpty ? "第\(i + 1)话" : name, index: i)
-        }.enumerated().map { MangaChapter(chapterId: $0.element.chapterId, title: $0.element.title, index: $0.offset) }
+            return id.isEmpty ? nil : (id, name.isEmpty ? "第\(i + 1)话" : name)
+        }
+        let orderedChapters = Self.normalizeChapterOrder(rawChapters)
+        let chapters = orderedChapters.enumerated().map {
+            MangaChapter(chapterId: $0.element.id, title: $0.element.title, index: $0.offset)
+        }
         let status = (o["status"] as? String) == "completed" ? "已完结" : (o["status"] as? String) == "ongoing" ? "连载中" : ""
         return MangaDetail(item: item, desc: PluginOut.s(o["desc"], max: 4000), status: status, chapters: chapters)
+    }
+
+    /// Many comic plugins return chapters newest-first (e.g. 120, 119, ..., 1).
+    /// Normalize to chronological order (oldest-first) so "previous chapter" is always `index - 1`
+    /// and "next chapter" is always `index + 1`.
+    private static func normalizeChapterOrder(_ list: [(id: String, title: String)]) -> [(id: String, title: String)] {
+        guard list.count >= 2 else { return list }
+        let nums = list.compactMap { extractChapterNumber($0.title) }
+        guard nums.count >= 2, let first = nums.first, let last = nums.last, first > last else { return list }
+        var dec = 0, inc = 0
+        for i in 1..<nums.count {
+            if nums[i] < nums[i - 1] { dec += 1 }
+            else if nums[i] > nums[i - 1] { inc += 1 }
+        }
+        return dec > inc ? Array(list.reversed()) : list
+    }
+
+    private static func extractChapterNumber(_ title: String) -> Double? {
+        let patterns = [
+            "第\\s*(\\d+(?:\\.\\d+)?)",
+            "(?:ch(?:apter)?|ep(?:isode)?|vol)\\.?\\s*(\\d+(?:\\.\\d+)?)",
+            "(\\d+(?:\\.\\d+)?)\\s*[话話章回卷集]",
+            "^\\s*(\\d+(?:\\.\\d+)?)\\b",
+        ]
+        let ns = title as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        for pat in patterns {
+            if let rx = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]),
+               let m = rx.firstMatch(in: title, range: range),
+               m.numberOfRanges > 1 {
+                let r = m.range(at: 1)
+                if r.location != NSNotFound, let v = Double(ns.substring(with: r)) {
+                    return v
+                }
+            }
+        }
+        return nil
     }
 
     func pages(_ m: MangaItem, _ c: MangaChapter) async throws -> [String] {

@@ -286,7 +286,7 @@ struct SearchView: View {
         .animation(DS.motion(DS.select, reduce: reduceMotion), value: submitted)
         .animation(DS.motion(DS.select, reduce: reduceMotion), value: suggestions.isEmpty)
         .scrollDismissesKeyboard(.immediately)
-        .liquidTopBar {
+        .liquidTopBar(collapsible: !searchFocused && !submitted.isEmpty) {
             let sources = gate.searchSources
             VStack(alignment: .leading, spacing: 6) {
                 if !pushed && !searchActive {

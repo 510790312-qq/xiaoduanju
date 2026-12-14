@@ -92,46 +92,15 @@ struct HomeTopChannelBar<SourceMenu: View, FolderMenu: View>: View {
                         let on = entry.token == activeToken
                         switch entry {
                         case .source(let s):
-                            Button { onSelectSource(s) } label: {
-                                UnderlineTabLabel(title: s.label, on: on, ink: STVTheme.text, inkOff: STVTheme.secondary, ns: ns)
-                                    .frame(minHeight: 40, alignment: .bottom)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .id(entry.token)
-                            .contextMenu { sourceMenu(s) }
-                            .accessibilityIdentifier("home.channel.\(s.label)")
-                            .accessibilityAddTraits(on ? .isSelected : [])
+                            sourceTabButton(s, token: entry.token, on: on)
 
                         case .folder(let f, let members):
-                            let lockedNow = f.locked && !isUnlocked(f)
-                            Button { onSelectFolder(f, members) } label: {
-                                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                                    Image(systemName: HomeTopEntry.sfSymbol(for: f.icon, locked: lockedNow))
-                                        .font(.system(size: on ? 14 : 12.5, weight: .semibold))
-                                        .foregroundStyle(on ? STVTheme.accent : STVTheme.secondary)
-                                    UnderlineTabLabel(title: f.name, on: on, ink: STVTheme.text, inkOff: STVTheme.secondary, ns: ns)
-                                    Text(lockedNow ? "锁" : "\(members.count)")
-                                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                        .foregroundStyle(on ? STVTheme.onAccent : STVTheme.secondary)
-                                        .padding(.horizontal, 5.5).padding(.vertical, 2)
-                                        .background(on ? STVTheme.accent : STVTheme.glass, in: Capsule())
-                                        .offset(y: -2)
-                                }
-                                .frame(minHeight: 40, alignment: .bottom)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .id(entry.token)
-                            .contextMenu { folderMenu(f, members) }
-                            .accessibilityIdentifier("home.folder.\(f.name)")
-                            .accessibilityAddTraits(on ? .isSelected : [])
+                            folderTabButton(f, members: members, token: entry.token, on: on)
                         }
                     }
                 }
                 .padding(.horizontal, horizontalPadding)
                 .animation(DS.motion(DS.select, reduce: reduceMotion), value: activeToken)
-                .animation(DS.motion(DS.select, reduce: reduceMotion), value: entries)
             }
             .accessibilityIdentifier("home.channels")
             .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.93),
@@ -145,6 +114,56 @@ struct HomeTopChannelBar<SourceMenu: View, FolderMenu: View>: View {
             }
         }
         .frame(height: 40)
+    }
+
+    @ViewBuilder
+    private func sourceTabButton(_ s: HomeSource, token: String, on: Bool) -> some View {
+        let base = Button { onSelectSource(s) } label: {
+            UnderlineTabLabel(title: s.label, on: on, ink: STVTheme.text, inkOff: STVTheme.secondary, ns: ns)
+                .frame(minHeight: 40, alignment: .bottom)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .id(token)
+        .accessibilityIdentifier("home.channel.\(s.label)")
+        .accessibilityAddTraits(on ? .isSelected : [])
+        // On iOS 16, `.contextMenu` on Buttons inside a horizontal ScrollView competes with tap recognition
+        // and re-evaluates all menus on every scroll/tab change, causing taps to drop and frame drops.
+        if #available(iOS 17.0, *) {
+            base.contextMenu { sourceMenu(s) }
+        } else {
+            base
+        }
+    }
+
+    @ViewBuilder
+    private func folderTabButton(_ f: HomeFolder, members: [HomeSource], token: String, on: Bool) -> some View {
+        let lockedNow = f.locked && !isUnlocked(f)
+        let base = Button { onSelectFolder(f, members) } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Image(systemName: HomeTopEntry.sfSymbol(for: f.icon, locked: lockedNow))
+                    .font(.system(size: on ? 14 : 12.5, weight: .semibold))
+                    .foregroundStyle(on ? STVTheme.accent : STVTheme.secondary)
+                UnderlineTabLabel(title: f.name, on: on, ink: STVTheme.text, inkOff: STVTheme.secondary, ns: ns)
+                Text(lockedNow ? "锁" : "\(members.count)")
+                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(on ? STVTheme.onAccent : STVTheme.secondary)
+                    .padding(.horizontal, 5.5).padding(.vertical, 2)
+                    .background(on ? STVTheme.accent : STVTheme.glass, in: Capsule())
+                    .offset(y: -2)
+            }
+            .frame(minHeight: 40, alignment: .bottom)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .id(token)
+        .accessibilityIdentifier("home.folder.\(f.name)")
+        .accessibilityAddTraits(on ? .isSelected : [])
+        if #available(iOS 17.0, *) {
+            base.contextMenu { folderMenu(f, members) }
+        } else {
+            base
+        }
     }
 }
 

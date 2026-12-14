@@ -107,33 +107,17 @@ extension View {
     /// fills instead of their own glass, so glass never stacks on glass.
     func onGlassSurface(_ on: Bool = true) -> some View { environment(\.onGlass, on) }
 
-    /// Floating header of a scrolling page. iOS 26: a system bar, so content dissolves under it with the soft scroll
-    /// edge effect; earlier: the same layout over `LiquidEdgeFade`.
+    /// Top header bar for scrolling pages: crisp solid background (no foggy blur gradient edge)
+    /// that smoothly collapses upward on scroll-down and expands on scroll-up when `collapsible` is true.
     @ViewBuilder
-    func liquidTopBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            self.safeAreaBar(edge: .top, spacing: 0, content: bar).scrollEdgeEffectStyle(.soft, for: .top)
-        } else {
-            self.safeAreaInset(edge: .top, spacing: 0) { bar().background { LiquidEdgeFade() } }
-        }
-        #else
-        self.safeAreaInset(edge: .top, spacing: 0) { bar().background { LiquidEdgeFade() } }
-        #endif
+    func liquidTopBar<Bar: View>(collapsible: Bool = true, @ViewBuilder _ bar: () -> Bar) -> some View {
+        modifier(CollapsibleTopBarModifier(collapsible: collapsible, bar: bar()))
     }
 
     /// Floating footer (action bar) of a scrolling page.
     @ViewBuilder
     func liquidBottomBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            self.safeAreaBar(edge: .bottom, spacing: 0, content: bar).scrollEdgeEffectStyle(.soft, for: .bottom)
-        } else {
-            self.safeAreaInset(edge: .bottom, spacing: 0) { bar().background { LiquidEdgeFade(edge: .bottom) } }
-        }
-        #else
         self.safeAreaInset(edge: .bottom, spacing: 0) { bar().background { LiquidEdgeFade(edge: .bottom) } }
-        #endif
     }
 }
 
@@ -214,38 +198,312 @@ private struct LiquidGlassFallback<S: Shape>: ViewModifier {
     }
 }
 
-/// Page colour + blur dissolving away from a screen edge: what floating headers sit on where the system scroll edge
-/// effect is not available (iOS 16–25, and headers shared by several scroll views). `visible` fades it in on scroll.
+/// Clean solid bar backing with a crisp hairline edge (no foggy blur overhang).
 struct LiquidEdgeFade: View {
     var edge: VerticalEdge = .top
     var visible = true
-    /// How far the fade reaches past the bar.
-    var overhang: CGFloat = 22
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    /// Dense under the whole bar (labels sit on it), gone within the overhang.
-    private func ramp(_ a: Double, _ b: Double) -> LinearGradient {
-        LinearGradient(stops: [.init(color: STVTheme.bg.opacity(a), location: 0), .init(color: STVTheme.bg.opacity(b), location: 0.74),
-                               .init(color: STVTheme.bg.opacity(b * 0.6), location: 0.87), .init(color: STVTheme.bg.opacity(0), location: 1)],
-                       startPoint: edge == .top ? .top : .bottom, endPoint: edge == .top ? .bottom : .top)
-    }
+    var overhang: CGFloat = 0
 
     var body: some View {
-        Group {
-            if reduceTransparency {
-                STVTheme.bg
-            } else {
-                ZStack {
-                    Rectangle().fill(.ultraThinMaterial).mask(ramp(1, 0.96))
-                    ramp(0.88, 0.74)
+        STVTheme.bg
+            .overlay(alignment: edge == .top ? .bottom : .top) {
+                Hairline()
+            }
+            .ignoresSafeArea(edges: edge == .top ? .top : .bottom)
+            .opacity(visible ? 1 : 0)
+            .animation(.easeOut(duration: 0.18), value: visible)
+            .allowsHitTesting(false)
+    }
+}
+
+/// Pure scroll-delta accumulator for smooth, jitter-free top bar collapsing (`0` = expanded, `1` = collapsed).
+final class TopBarCollapseTracker {
+    private var lastY: CGFloat?
+    private var lastTopInset: CGFloat?
+    private(set) var progress: CGFloat = 0
+
+    func reset() {
+        lastY = nil
+        lastTopInset = nil
+        progress = 0
+    }
+
+    /// Updates collapse progress from a `UIScrollView`'s current offset; returns the new progress when it changes meaningfully.
+    func handleScroll(_ sv: UIScrollView, travel: CGFloat) -> CGFloat? {
+        let topInset = sv.adjustedContentInset.top
+        let y = sv.contentOffset.y + topInset
+        let maxY = max(0, sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height + topInset)
+        let prev = progress
+
+        // Ignore programmatic inset changes (e.g. layout/safeArea updates) so they never feed back as scroll deltas.
+        if let prevInset = lastTopInset, abs(topInset - prevInset) > 1 {
+            lastTopInset = topInset
+            lastY = y
+            return nil
+        }
+        lastTopInset = topInset
+
+        // Always expand cleanly near the top (including pull-to-refresh).
+        if y <= 8 {
+            lastY = y
+            progress = 0
+            return abs(progress - prev) > 0.008 ? progress : nil
+        }
+
+        // Only react to genuine user scrolling / deceleration (never layout adjustments).
+        guard sv.isTracking || sv.isDragging || sv.isDecelerating else {
+            lastY = y
+            return nil
+        }
+
+        // Ignore bottom rubber-band bounce so bouncing back doesn't flicker the header.
+        if maxY > 40 && y >= maxY - 2 {
+            lastY = y
+            return nil
+        }
+
+        guard let prevY = lastY else {
+            lastY = y
+            return nil
+        }
+        let delta = y - prevY
+        lastY = y
+        guard abs(delta) > 0.5 else { return nil }
+
+        let distance = max(travel, 72)
+        if delta > 0 {
+            if y > 16 {
+                progress = min(1, progress + delta / distance)
+            }
+        } else {
+            progress = max(0, progress + delta / (distance * 0.75))
+        }
+        return abs(progress - prev) > 0.008 ? progress : nil
+    }
+}
+
+/// Lightweight UIKit observer that tracks the primary vertical `UIScrollView` inside a view subtree
+/// and drives smooth top-bar collapse without modifying `safeAreaInset` height during scrolling.
+private struct TopBarScrollCollapseObserver: UIViewRepresentable {
+    let enabled: Bool
+    let travel: CGFloat
+    let onProgress: (CGFloat) -> Void
+
+    func makeUIView(context: Context) -> ObserverView {
+        let v = ObserverView()
+        v.isUserInteractionEnabled = false
+        v.backgroundColor = .clear
+        return v
+    }
+
+    func updateUIView(_ view: ObserverView, context: Context) {
+        view.configure(enabled: enabled, travel: travel, onProgress: onProgress)
+    }
+
+    final class ObserverView: UIView {
+        private var enabled = true
+        private var travel: CGFloat = 88
+        private var onProgress: ((CGFloat) -> Void)?
+        private let tracker = TopBarCollapseTracker()
+        private weak var observedScrollView: UIScrollView?
+        private var offsetObs: NSKeyValueObservation?
+        private var pendingItems: [DispatchWorkItem] = []
+
+        func configure(enabled: Bool, travel: CGFloat, onProgress: @escaping (CGFloat) -> Void) {
+            let wasEnabled = self.enabled
+            self.enabled = enabled
+            self.travel = max(travel, 56)
+            self.onProgress = onProgress
+            if !enabled {
+                detach()
+                if wasEnabled || tracker.progress > 0.001 {
+                    tracker.reset()
+                    DispatchQueue.main.async { onProgress(0) }
                 }
-                .padding(edge == .top ? .bottom : .top, -overhang)
+                return
+            }
+            if observedScrollView == nil || observedScrollView?.window == nil {
+                scheduleAttach()
             }
         }
-        .ignoresSafeArea(edges: edge == .top ? .top : .bottom)
-        .opacity(visible ? 1 : 0)
-        .animation(.easeOut(duration: 0.22), value: visible)
-        .allowsHitTesting(false)
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil && enabled {
+                scheduleAttach()
+            } else {
+                detach()
+            }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if enabled && (observedScrollView == nil || observedScrollView?.window == nil) {
+                scheduleAttach()
+            }
+        }
+
+        deinit { detach() }
+
+        private func cancelPending() {
+            pendingItems.forEach { $0.cancel() }
+            pendingItems.removeAll()
+        }
+
+        private func detach() {
+            cancelPending()
+            offsetObs?.invalidate()
+            offsetObs = nil
+            observedScrollView = nil
+        }
+
+        private func scheduleAttach() {
+            cancelPending()
+            for delay in [0.0, 0.08, 0.25, 0.6] {
+                let item = DispatchWorkItem { [weak self] in
+                    guard let self, self.enabled else { return }
+                    if self.attachToBestScrollView() {
+                        self.cancelPending()
+                    }
+                }
+                pendingItems.append(item)
+                if delay == 0 {
+                    DispatchQueue.main.async(execute: item)
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+                }
+            }
+        }
+
+        private func attachToBestScrollView() -> Bool {
+            guard let window, bounds.width >= 120, bounds.height >= 200 else { return false }
+            let myFrame = convert(bounds, to: window)
+            let visibleMe = myFrame.intersection(window.bounds)
+            guard !visibleMe.isNull, visibleMe.width >= 120, visibleMe.height >= 200 else { return false }
+
+            // Walk the responder chain to the nearest hosting UIViewController's root view so sibling
+            // SwiftUI UIScrollViews are reliably discovered, while `visibleMe` constrains spatial matching.
+            var searchRoot: UIView = self
+            var responder: UIResponder? = self.next
+            while let r = responder {
+                if let vc = r as? UIViewController, let v = vc.view {
+                    searchRoot = v
+                    break
+                }
+                responder = r.next
+            }
+            if searchRoot === self {
+                for _ in 0..<6 {
+                    guard let sup = searchRoot.superview, !(sup is UIWindow) else { break }
+                    searchRoot = sup
+                }
+            }
+
+            var best: (sv: UIScrollView, score: Int, area: CGFloat)?
+            func scan(_ v: UIView) {
+                guard !v.isHidden, v.alpha > 0.01 else { return }
+                if let sv = v as? UIScrollView, sv.isScrollEnabled, !self.isDescendant(of: sv) {
+                    let isHorizontal = (sv.alwaysBounceHorizontal && !sv.alwaysBounceVertical)
+                        || (sv.contentSize.width > sv.bounds.width + 20 && sv.contentSize.height <= sv.bounds.height + 2)
+                        || (sv.isPagingEnabled && sv.contentSize.width > sv.bounds.width + 10)
+                    if !isHorizontal {
+                        let f = sv.convert(sv.bounds, to: window)
+                        let ov = f.intersection(visibleMe)
+                        if !ov.isNull, ov.width >= max(160, visibleMe.width * 0.6), ov.height >= max(200, visibleMe.height * 0.45) {
+                            var sc = 0
+                            if sv.alwaysBounceVertical && !sv.alwaysBounceHorizontal { sc += 4 }
+                            if sv.contentSize.height > sv.bounds.height + 1 { sc += 2 }
+                            let area = ov.width * ov.height
+                            if best == nil || sc > best!.score || (sc == best!.score && area > best!.area) {
+                                best = (sv, sc, area)
+                            }
+                        }
+                    }
+                }
+                for sub in v.subviews { scan(sub) }
+            }
+            scan(searchRoot)
+            guard let target = best?.sv else { return false }
+            if observedScrollView === target, offsetObs != nil { return true }
+
+            offsetObs?.invalidate()
+            observedScrollView = target
+            tracker.reset()
+            offsetObs = target.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
+                guard let self, self.enabled else { return }
+                if let next = self.tracker.handleScroll(sv, travel: self.travel) {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.onProgress?(next)
+                    }
+                }
+            }
+            return true
+        }
+    }
+}
+
+private struct TopBarHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 { value = next }
+    }
+}
+
+private struct CollapsibleTopBarModifier<Bar: View>: ViewModifier {
+    let collapsible: Bool
+    let bar: Bar
+    @State private var barHeight: CGFloat = 0
+    @State private var collapseProgress: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        let clamped = collapsible ? min(max(collapseProgress, 0), 1) : 0
+        let travel = max(barHeight, 56)
+        content
+            .safeAreaInset(edge: .top, spacing: 0) {
+                // Keep a stable layout reservation so the ScrollView never jumps while the header visually collapses.
+                Color.clear.frame(height: barHeight > 0 ? barHeight : nil)
+            }
+            .background {
+                if collapsible {
+                    TopBarScrollCollapseObserver(enabled: collapsible, travel: travel) { next in
+                        if abs(next - collapseProgress) > 0.004 {
+                            collapseProgress = next
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            .overlay(alignment: .top) {
+                bar
+                    .background {
+                        GeometryReader { g in
+                            Color.clear.preference(key: TopBarHeightKey.self, value: g.size.height)
+                        }
+                    }
+                    .background { LiquidEdgeFade(edge: .top, visible: clamped < 0.98) }
+                    .offset(y: -travel * clamped)
+                    .opacity(Double(max(0, 1 - clamped * 1.15)))
+                    .allowsHitTesting(clamped < 0.85)
+                    .onPreferenceChange(TopBarHeightKey.self) { h in
+                        if abs(h - barHeight) > 0.5 { barHeight = h }
+                    }
+            }
+            .overlay(alignment: .top) {
+                // Crisp solid status-bar guard so scrolled content never bleeds behind the clock/battery icons.
+                GeometryReader { g in
+                    STVTheme.bg
+                        .frame(height: g.safeAreaInsets.top)
+                        .ignoresSafeArea(edges: .top)
+                }
+                .frame(height: 0)
+                .allowsHitTesting(false)
+            }
+            .compatOnChange(of: collapsible) { on in
+                if !on && collapseProgress > 0 {
+                    withAnimation(.easeOut(duration: 0.2)) { collapseProgress = 0 }
+                }
+            }
     }
 }
 

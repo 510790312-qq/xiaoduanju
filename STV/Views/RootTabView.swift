@@ -355,7 +355,6 @@ struct RootTabView: View {
             nativeTabRootContent(idx)
         }
         .environment(\.rootTabActive, active)
-        .toolbar((!paths[idx].isEmpty || !atRoot[idx]) ? .hidden : .automatic, for: .tabBar)
     }
 
     @available(iOS 26.0, *)
@@ -593,9 +592,33 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
             if let fgObserver { NotificationCenter.default.removeObserver(fgObserver) }
         }
 
+        private func applyNativeTabBarHidden(_ hidden: Bool, animated: Bool) {
+            if #available(iOS 18.0, *) {
+                guard let tbc = tabBarController, tbc.isTabBarHidden != hidden else { return }
+                tbc.setTabBarHidden(hidden, animated: animated)
+            }
+        }
+
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
+            let isReturningToRoot = (navigationController?.viewControllers.count ?? 1) <= 1
             if let coord = navigationController?.transitionCoordinator {
+                if !coord.isInteractive && isReturningToRoot {
+                    // Non-interactive pop (back button): reveal native tab bar immediately alongside the pop animation.
+                    applyNativeTabBarHidden(false, animated: animated)
+                    onAtRootChange?(true)
+                } else if coord.isInteractive {
+                    // Interactive swipe-back: reveal the instant the user commits the pop gesture.
+                    coord.notifyWhenInteractionChanges { [weak self] ctx in
+                        if !ctx.isCancelled {
+                            let atRootNow = (self?.navigationController?.viewControllers.count ?? 1) <= 1
+                            if atRootNow {
+                                self?.applyNativeTabBarHidden(false, animated: true)
+                                self?.onAtRootChange?(true)
+                            }
+                        }
+                    }
+                }
                 coord.animate(alongsideTransition: nil) { [weak self] ctx in
                     // Extract `isCancelled` synchronously: UIKit's `_UIViewControllerTransitionCoordinator`
                     // holds an unretained `_mainContext` that is deallocated once the completion returns,
@@ -606,6 +629,10 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
                     }
                 }
             } else {
+                if isReturningToRoot {
+                    applyNativeTabBarHidden(false, animated: animated)
+                    onAtRootChange?(true)
+                }
                 DispatchQueue.main.async { [weak self] in
                     self?.syncDepth(allowHeal: false)
                 }
@@ -623,6 +650,7 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
             super.viewWillDisappear(animated)
             let count = navigationController?.viewControllers.count ?? 1
             if count > 1 {
+                applyNativeTabBarHidden(true, animated: animated)
                 DispatchQueue.main.async { [weak self] in
                     self?.syncDepth(allowHeal: false)
                 }
@@ -640,7 +668,11 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
             guard let nav = navigationController else { return }
             let count = nav.viewControllers.count
             let hasTransition = nav.transitionCoordinator != nil
-            onAtRootChange?(count <= 1)
+            let atRootNow = count <= 1
+            if !hasTransition {
+                applyNativeTabBarHidden(!atRootNow, animated: false)
+            }
+            onAtRootChange?(atRootNow)
             if allowHeal && RootTabNavVisibility.shouldHealStalePath(
                 navStackCount: count,
                 pathIsEmpty: pathIsEmpty,

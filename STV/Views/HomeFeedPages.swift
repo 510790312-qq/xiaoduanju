@@ -978,42 +978,24 @@ private struct DynamicSiteFeed: View {
             // 同步恢复改了本机数据：重新拉分类并重置分页（清空旧列表、错误与加载中标记）。
             .compatOnChange(of: boardCache.revision) { _ in Task { await refresh() } }
             .overlay(alignment: .bottomTrailing) {
-                VStack(spacing: 10) {
-                    if showBackToTop {
-                        Button {
-                            DS.tick()
-                            withAnimation(DS.motion(.easeOut(duration: 0.28), reduce: reduceMotion)) { proxy.scrollTo("dynamic.top", anchor: .top) }
-                        } label: {
-                            Image(systemName: "arrow.up.to.line")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(STVTheme.text)
-                                .frame(width: 48, height: 48)
-                                .liquidGlass(Circle(), interactive: true)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(GlassPress())
-                        .accessibilityLabel("返回顶部")
-                        .accessibilityIdentifier("home.dynamic.backToTop")
-                        .transition(DS.transition(.scale(scale: 0.82).combined(with: .opacity), reduce: reduceMotion))
-                    }
+                if showBackToTop {
                     Button {
-                        withAnimation(DS.motion(.easeOut(duration: 0.25), reduce: reduceMotion)) { proxy.scrollTo("dynamic.top", anchor: .top) }
-                        Task { await refresh() }
+                        DS.tick()
+                        withAnimation(DS.motion(.easeOut(duration: 0.28), reduce: reduceMotion)) { proxy.scrollTo("dynamic.top", anchor: .top) }
                     } label: {
-                        Group {
-                            if pager.isLoading { DSSpinner(size: 18, tint: STVTheme.text) }
-                            else { Image(systemName: "arrow.clockwise").font(.system(size: 17, weight: .semibold)).foregroundStyle(STVTheme.text) }
-                        }
-                        .frame(width: 48, height: 48)
-                        .liquidGlass(Circle(), interactive: true)
-                        .contentShape(Circle())
+                        Image(systemName: "arrow.up.to.line")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(STVTheme.text)
+                            .frame(width: 48, height: 48)
+                            .liquidGlass(Circle(), interactive: true)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(GlassPress())
-                    .disabled(pager.isLoading)
-                    .accessibilityLabel("刷新列表")
-                    .accessibilityIdentifier("home.dynamic.refresh")
+                    .accessibilityLabel("返回顶部")
+                    .accessibilityIdentifier("home.dynamic.backToTop")
+                    .transition(DS.transition(.scale(scale: 0.82).combined(with: .opacity), reduce: reduceMotion))
+                    .padding(.trailing, 18).padding(.bottom, 24)
                 }
-                .padding(.trailing, 18).padding(.bottom, 24)
             }
             .homePageInset()
         }

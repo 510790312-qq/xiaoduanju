@@ -793,7 +793,7 @@ private struct DSNavigation<T: View>: ViewModifier {
     @Environment(\.dismiss) private var dismiss
     func body(content: Content) -> some View {
         content
-            .liquidTopBar {
+            .liquidTopBar(collapsible: false) {
                 DSNavBar(title: title) {
                     DSBackButton { if let back { back() } else { dismiss() } }
                 } trailing: { trailing() }

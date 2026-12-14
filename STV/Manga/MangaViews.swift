@@ -541,15 +541,19 @@ struct MangaDetailView: View {
     }
 }
 
-/// Reader: vertical webtoon scroll or horizontal paging, preloads the next pages, zoom, progress.
+/// Reader: vertical webtoon scroll or horizontal paging, preloads the next pages, zoom, progress,
+/// auto-next chapter, and in-reader chapter list.
 struct MangaReaderView: View {
     let item: MangaItem
     let chapters: [MangaChapter]
     @State var index: Int
     var startPage = 0
-    /// Chapter `startPage` belongs to (the one the reader opened on); other chapters start at page 1.
-    @State private var startChapter: Int?
+    /// Consume `startPage` only once on initial open so navigating back/forth between chapters starts cleanly.
+    @State private var consumedInitialPage = false
+    /// When paging backward from page 1 into the previous chapter, land on its last page.
+    @State private var openAtLastPage = false
     @AppStorage("stv.manga.vertical") private var vertical = true
+    @AppStorage("stv.manga.autoNext") private var autoNext = true
     @State private var pages: [String] = []
     @State private var chapterPagesCache: [String: [String]] = [:]
     @State private var prefetchingChapters: Set<String> = []
@@ -560,6 +564,11 @@ struct MangaReaderView: View {
     @State private var scale: CGFloat = 1
     @State private var baseScale: CGFloat = 1
     @State private var visible: Set<Int> = []
+    @State private var showChapterList = false
+    @State private var chapterListAscending = true
+    @State private var autoNextTask: Task<Void, Never>?
+    @State private var bannerText: String?
+    @State private var bannerTask: Task<Void, Never>?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutMetrics) private var layout
@@ -581,20 +590,82 @@ struct MangaReaderView: View {
                 else { DSLoading(tint: .white.opacity(0.8)) }
             } else if vertical { verticalReader } else { pagedReader }
             if chrome { overlay.transition(.opacity) }
+            if let bannerText {
+                VStack {
+                    Spacer()
+                    Text(bannerText)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16).padding(.vertical, 9)
+                        .background(.black.opacity(0.75), in: Capsule())
+                        .padding(.bottom, chrome ? 92 : 34)
+                }
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
         }
         .animation(DS.motion(DS.panel, reduce: reduceMotion), value: chrome)
+        .animation(.easeOut(duration: 0.2), value: bannerText)
         .statusBarHidden(!chrome)
         .task(id: index) { await load() }
         .compatOnChange(of: page) { p in
-            store.record(item, chapter, page: p, of: pages.count)
-            preload(from: p)
+            guard !pages.isEmpty else { return }
+            if p >= pages.count {
+                if autoNext && index + 1 < chapters.count {
+                    scheduleAutoNext(delayNs: 280_000_000)
+                }
+                return
+            }
+            autoNextTask?.cancel()
+            let clamped = min(max(0, p), pages.count - 1)
+            store.record(item, chapter, page: clamped, of: pages.count)
+            preload(from: clamped)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("manga.reader")
         .stvLocalColorScheme(.dark)
-        .compatOnChange(of: vertical) { visible = [] }
+        .compatOnChange(of: vertical) { visible = []; autoNextTask?.cancel() }
         .onAppear { MusicPlayerEngine.shared.enterImmersive("mangaReader") }
-        .onDisappear { MusicPlayerEngine.shared.leaveImmersive("mangaReader") }
+        .onDisappear {
+            autoNextTask?.cancel()
+            bannerTask?.cancel()
+            MusicPlayerEngine.shared.leaveImmersive("mangaReader")
+        }
+        .sheet(isPresented: $showChapterList) { chapterListSheet }
+    }
+
+    private func showBanner(_ text: String) {
+        bannerTask?.cancel()
+        bannerText = text
+        bannerTask = Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            bannerText = nil
+        }
+    }
+
+    private func goToChapter(_ nextIdx: Int, atEnd: Bool = false) {
+        guard chapters.indices.contains(nextIdx), nextIdx != index else { return }
+        autoNextTask?.cancel()
+        scale = 1
+        baseScale = 1
+        zoomed = false
+        visible = []
+        openAtLastPage = atEnd
+        DS.tick()
+        index = nextIdx
+        showBanner("已切换至 \(chapters[nextIdx].title)")
+    }
+
+    private func scheduleAutoNext(delayNs: UInt64) {
+        guard autoNext, index + 1 < chapters.count else { return }
+        let targetIdx = index + 1
+        autoNextTask?.cancel()
+        autoNextTask = Task {
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard !Task.isCancelled, index + 1 == targetIdx else { return }
+            goToChapter(targetIdx, atEnd: false)
+        }
     }
 
     private var verticalReader: some View {
@@ -613,15 +684,27 @@ struct MangaReaderView: View {
                                 .accessibilityIdentifier("manga.page.\(i)")
                         }
                         chapterEnd
+                            .onAppear {
+                                // Only auto-advance when user has actually scrolled through the chapter to the end.
+                                guard autoNext, index + 1 < chapters.count, !pages.isEmpty else { return }
+                                if pages.count <= 2 || visible.contains(pages.count - 1) || page >= max(0, pages.count - 2) {
+                                    scheduleAutoNext(delayNs: 450_000_000)
+                                }
+                            }
+                            .onDisappear { autoNextTask?.cancel() }
                     }
                     .frame(width: baseW * scale)
                     .frame(minWidth: geo.size.width)
                 }
+                .id(chapter.chapterId)
             }
             .gesture(MagnificationGesture().onChanged { scale = max(1, min(3, baseScale * $0)) }.onEnded { _ in baseScale = scale })
             .onTapGesture(count: 2) { withAnimation(DS.panel) { scale = scale > 1 ? 1 : 2; baseScale = scale } }
             .onTapGesture { chrome.toggle() }
-            .onAppear { let target = page; if target > 0 { proxy.scrollTo(target, anchor: .top) } }
+            .onAppear {
+                let target = min(max(0, page), max(0, pages.count - 1))
+                if target > 0 { proxy.scrollTo(target, anchor: .top) }
+            }
         }
     }
 
@@ -634,6 +717,7 @@ struct MangaReaderView: View {
                 }
                 chapterEnd.tag(pages.count)
             }
+            .id(chapter.chapterId)
             .tabViewStyle(.page(indexDisplayMode: .never))
             // Zoomed: drags pan the image instead of turning the page (zoom out, or double tap, to page again).
             .scrollDisabled(zoomed)
@@ -641,35 +725,62 @@ struct MangaReaderView: View {
         }
     }
 
-    /// Paged mode tap zones: left third = previous page, right third = next (past the last page → next
-    /// chapter), middle = show / hide the bar. Zoomed pages leave taps to the image.
+    /// Paged mode tap zones: left third = previous page (past page 1 → previous chapter's last page),
+    /// right third = next page (past the last page → next chapter), middle = show / hide the bar.
     private func pagedTap(_ p: CGPoint, width w: CGFloat) {
         guard !zoomed, w > 0 else { chrome.toggle(); return }
         let x = p.x / w
-        if x < 1.0 / 3, page > 0 {
-            withAnimation(.easeOut(duration: 0.22)) { page -= 1 }
+        if x < 1.0 / 3 {
+            if page > 0 {
+                withAnimation(.easeOut(duration: 0.22)) { page -= 1 }
+                DS.tick()
+            } else if index > 0 {
+                goToChapter(index - 1, atEnd: true)
+            } else {
+                showBanner("已是第一话")
+            }
         } else if x > 2.0 / 3 {
-            if page < pages.count { withAnimation(.easeOut(duration: 0.22)) { page += 1 } }
-            else if index + 1 < chapters.count { index += 1 }
+            if page + 1 < pages.count {
+                withAnimation(.easeOut(duration: 0.22)) { page += 1 }
+                DS.tick()
+            } else if index + 1 < chapters.count {
+                goToChapter(index + 1, atEnd: false)
+            } else {
+                showBanner("已是最新一话")
+            }
         } else {
             chrome.toggle()
-            return
         }
-        DS.tick()
     }
 
     private var chapterEnd: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 14) {
             Text("本章完").dsFont(14, relativeTo: .subheadline).foregroundStyle(.white.opacity(0.7))
             if index + 1 < chapters.count {
-                Button { index += 1 } label: { PillButtonLabel(title: "下一章：\(chapters[index + 1].title)", tone: .white, height: 46) }
+                if autoNext {
+                    Text("即将自动进入下一话…")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+                Button { goToChapter(index + 1) } label: { PillButtonLabel(title: "下一话：\(chapters[index + 1].title)", tone: .white, height: 46) }
                     .buttonStyle(PressScale()).padding(.horizontal, 40)
                     .accessibilityIdentifier("manga.nextChapter")
-            } else { Text("已是最新一章").font(.caption).foregroundStyle(.white.opacity(0.5)) }
+            } else {
+                Text("已是最新一话").font(.caption).foregroundStyle(.white.opacity(0.5))
+            }
+            if index > 0 {
+                Button { goToChapter(index - 1) } label: {
+                    Text("上一话：\(chapters[index - 1].title)")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.7))
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                }
+                .buttonStyle(PressScale())
+            }
         }.frame(maxWidth: .infinity, minHeight: 240)
     }
 
-    /// Floating glass: close + title + mode on top, chapter transport at the bottom.
+    /// Floating glass: close + title + auto-next + mode on top, chapter transport + directory at the bottom.
     private var overlay: some View {
         VStack {
             LiquidGlassGroup(spacing: 10) {
@@ -684,6 +795,16 @@ struct MangaReaderView: View {
                     .padding(.horizontal, 16).frame(height: 44)
                     .liquidGlassCapsule(tone: .clear, onMedia: true)
                     Spacer(minLength: 0)
+                    LiquidGlassIconButton(
+                        systemName: autoNext ? "infinity.circle.fill" : "infinity.circle",
+                        label: autoNext ? "已开启自动下一话" : "已关闭自动下一话",
+                        size: 44,
+                        onMedia: true
+                    ) {
+                        DS.tick()
+                        autoNext.toggle()
+                        showBanner(autoNext ? "已开启自动下一话" : "已关闭自动下一话")
+                    }
                     LiquidGlassIconButton(systemName: vertical ? "rectangle.split.1x2" : "rectangle.split.2x1", label: vertical ? "切换为左右翻页" : "切换为上下滚动", size: 44, onMedia: true) { DS.tick(); vertical.toggle() }
                         .accessibilityIdentifier("manga.mode")
                 }
@@ -695,11 +816,12 @@ struct MangaReaderView: View {
                 .frame(maxWidth: 520)
                 .padding(.bottom, 8)
             HStack(spacing: 4) {
-                transport("backward.end.fill", "上一章", enabled: index > 0) { index -= 1 }
-                Text(pages.isEmpty ? "" : "\(min(page, pages.count - 1) + 1) / \(pages.count)").font(.system(size: 14, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.white).frame(minWidth: 84)
+                transport("backward.end.fill", "上一话", enabled: index > 0) { goToChapter(index - 1) }
+                Text(pages.isEmpty ? "" : "\(min(max(0, page), pages.count - 1) + 1) / \(pages.count)").font(.system(size: 14, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white).frame(minWidth: 76)
                     .accessibilityIdentifier("manga.pageCounter")
-                transport("forward.end.fill", "下一章", enabled: index + 1 < chapters.count) { index += 1 }
+                transport("list.bullet", "目录", enabled: chapters.count > 1) { showChapterList = true }
+                transport("forward.end.fill", "下一话", enabled: index + 1 < chapters.count) { goToChapter(index + 1) }
             }
             .padding(.horizontal, 8).frame(height: 52)
             .liquidGlassCapsule(tone: .clear, interactive: true, onMedia: true)
@@ -707,13 +829,67 @@ struct MangaReaderView: View {
         }
     }
 
+    private var chapterListSheet: some View {
+        let displayChapters = chapterListAscending ? chapters : Array(chapters.reversed())
+        return DSSheet("章节目录", subtitle: "共 \(chapters.count) 话", onClose: { showChapterList = false }) {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("当前：\(chapter.title)")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(STVTheme.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    DSOrderToggle(ascending: $chapterListAscending)
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 10)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(displayChapters) { ch in
+                                let isCurrent = ch.index == index
+                                Button {
+                                    showChapterList = false
+                                    goToChapter(ch.index)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Text(ch.title)
+                                            .font(.system(size: 14.5, weight: isCurrent ? .semibold : .regular))
+                                            .foregroundStyle(isCurrent ? STVTheme.accent : STVTheme.text)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        if isCurrent {
+                                            Text("阅读中")
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                                .foregroundStyle(STVTheme.accent)
+                                        }
+                                    }
+                                    .padding(.horizontal, 20)
+                                    .frame(height: 46)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .id(ch.index)
+                                Hairline().padding(.leading, 20)
+                            }
+                        }
+                    }
+                    .onAppear { proxy.scrollTo(index, anchor: .center) }
+                }
+            }
+        }
+        .dsSheetChrome([.medium, .large])
+    }
+
     private func transport(_ icon: String, _ label: String, enabled: Bool, _ f: @escaping () -> Void) -> some View {
-        Button(action: f) { Image(systemName: icon).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white).frame(width: 52, height: 48).contentShape(Rectangle()) }
+        Button(action: f) { Image(systemName: icon).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white).frame(width: 48, height: 48).contentShape(Rectangle()) }
             .buttonStyle(PressScale()).disabled(!enabled).opacity(enabled ? 1 : 0.35).accessibilityLabel(label)
     }
 
     private func load() async {
+        autoNextTask?.cancel()
         pages = []; error = nil; visible = []
+        scale = 1; baseScale = 1; zoomed = false
         let loaded: [String]
         if let local = store.localPages(item, chapter) { loaded = local }
         else if let cached = chapterPagesCache[chapter.chapterId], !cached.isEmpty { loaded = cached }
@@ -723,8 +899,16 @@ struct MangaReaderView: View {
                 chapterPagesCache[chapter.chapterId] = loaded
             } catch { self.error = error.localizedDescription; return }
         }
-        if startChapter == nil { startChapter = index }
-        let initialPage = index == startChapter ? min(startPage, max(0, loaded.count - 1)) : 0
+        let initialPage: Int
+        if !consumedInitialPage {
+            consumedInitialPage = true
+            initialPage = min(max(0, startPage), max(0, loaded.count - 1))
+        } else if openAtLastPage {
+            openAtLastPage = false
+            initialPage = max(0, loaded.count - 1)
+        } else {
+            initialPage = 0
+        }
         page = initialPage
         pages = loaded
         store.record(item, chapter, page: initialPage, of: loaded.count)
@@ -791,7 +975,16 @@ struct MangaPageImage: View {
         .task(id: url) { await load() }
     }
     private func load() async {
-        do { image = try await CoverStore.shared.image(url: url, headers: headers, maxWidth: 1800) } catch { failed = true }
+        image = nil
+        failed = false
+        do {
+            let img = try await CoverStore.shared.image(url: url, headers: headers, maxWidth: 1800)
+            guard !Task.isCancelled else { return }
+            image = img
+        } catch {
+            guard !Task.isCancelled else { return }
+            failed = true
+        }
     }
 }
 
