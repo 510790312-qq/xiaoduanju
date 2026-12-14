@@ -544,15 +544,6 @@ class _DesktopShellState extends State<DesktopShell> {
                                     unawaited(ctrl.openExternalUrl(rel.downloadUrl));
                                   }
                                 },
-                                onOpenReleaseList: () {
-                                  ctrl.dismissAvailableUpdate();
-                                  unawaited(ctrl.openReleaseListModal());
-                                },
-                                onOpenReleasePage: () {
-                                  final url = ctrl.availableUpdate!.htmlUrl;
-                                  ctrl.dismissAvailableUpdate();
-                                  unawaited(ctrl.openExternalUrl(url));
-                                },
                                 onLater: ctrl.dismissAvailableUpdate,
                                 onIgnore: () => unawaited(ctrl.ignoreAvailableUpdate()),
                               ),
@@ -569,7 +560,6 @@ class _DesktopShellState extends State<DesktopShell> {
                                 installingTag: ctrl.installingReleaseTag,
                                 onRefresh: () => unawaited(ctrl.loadReleaseList()),
                                 onInstallOrDownload: (rel) => unawaited(ctrl.installOrDownloadRelease(rel)),
-                                onOpenReleasePage: (rel) => unawaited(ctrl.openExternalUrl(rel.htmlUrl)),
                                 onClose: ctrl.closeReleaseListModal,
                               ),
                             ),
@@ -895,8 +885,6 @@ class _UpdateAvailableModal extends StatelessWidget {
   final String currentVersion;
   final bool installing;
   final VoidCallback onDownload;
-  final VoidCallback onOpenReleaseList;
-  final VoidCallback onOpenReleasePage;
   final VoidCallback onLater;
   final VoidCallback onIgnore;
 
@@ -905,8 +893,6 @@ class _UpdateAvailableModal extends StatelessWidget {
     required this.currentVersion,
     this.installing = false,
     required this.onDownload,
-    required this.onOpenReleaseList,
-    required this.onOpenReleasePage,
     required this.onLater,
     required this.onIgnore,
   });
@@ -951,7 +937,7 @@ class _UpdateAvailableModal extends StatelessWidget {
                               '当前 v$currentVersion',
                               if (release.assetName.isNotEmpty) release.assetName,
                               if (sizeMb.isNotEmpty) sizeMb,
-                              if (!release.hasPlatformAsset) '本平台安装包待发布，可先到发布页查看',
+                              if (!release.hasPlatformAsset) '本平台安装包待发布',
                             ].join(' · '),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -992,7 +978,7 @@ class _UpdateAvailableModal extends StatelessWidget {
                       foregroundColor: c.onAccent,
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
                     ),
-                    onPressed: installing ? null : onDownload,
+                    onPressed: (installing || !release.hasPlatformAsset) ? null : onDownload,
                     icon: installing
                         ? SizedBox(
                             width: 16,
@@ -1001,7 +987,7 @@ class _UpdateAvailableModal extends StatelessWidget {
                           )
                         : Icon(
                             !release.hasPlatformAsset
-                                ? Icons.open_in_new_rounded
+                                ? Icons.hourglass_empty_rounded
                                 : (Platform.isWindows && release.isInstaller)
                                 ? Icons.system_update_alt_rounded
                                 : Icons.download_rounded,
@@ -1011,47 +997,13 @@ class _UpdateAvailableModal extends StatelessWidget {
                       installing
                           ? '正在下载并校验安装包…'
                           : !release.hasPlatformAsset
-                          ? '打开 GitHub 发布页下载'
+                          ? '本平台安装包待发布'
                           : (Platform.isWindows && release.isInstaller)
                           ? '立即下载并自动更新 (.exe)'
                           : (Platform.isMacOS ? '下载 macOS 安装包 (.dmg)' : '下载 Windows 安装包 (.zip)'),
                       style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
                     ),
                   ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: SizedBox(
-                        height: 36,
-                        child: OutlinedButton(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: c.text,
-                            side: BorderSide(color: c.hairline),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
-                          ),
-                          onPressed: installing ? null : onOpenReleaseList,
-                          child: const Text('版本列表', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: SizedBox(
-                        height: 36,
-                        child: OutlinedButton(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: c.text,
-                            side: BorderSide(color: c.hairline),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
-                          ),
-                          onPressed: installing ? null : onOpenReleasePage,
-                          child: const Text('GitHub 发布页', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                        ),
-                      ),
-                    ),
-                  ],
                 ),
                 const SizedBox(height: 6),
                 Row(
@@ -1110,7 +1062,6 @@ class _ReleaseListModal extends StatelessWidget {
   final String? installingTag;
   final VoidCallback onRefresh;
   final ValueChanged<AppReleaseInfo> onInstallOrDownload;
-  final ValueChanged<AppReleaseInfo> onOpenReleasePage;
   final VoidCallback onClose;
 
   const _ReleaseListModal({
@@ -1121,7 +1072,6 @@ class _ReleaseListModal extends StatelessWidget {
     required this.installingTag,
     required this.onRefresh,
     required this.onInstallOrDownload,
-    required this.onOpenReleasePage,
     required this.onClose,
   });
 
@@ -1268,24 +1218,10 @@ class _ReleaseListModal extends StatelessWidget {
                                     overflow: TextOverflow.ellipsis,
                                     style: IdjFonts.monoStyle(color: c.tertiary, fontSize: 11),
                                   ),
-                                  if (rel.notes.trim().isNotEmpty) ...[
-                                    const SizedBox(height: 6),
-                                    Text(
-                                      rel.notes.trim(),
-                                      maxLines: 3,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(color: c.secondary, fontSize: 12.5, height: 1.45),
-                                    ),
-                                  ],
                                   const SizedBox(height: 10),
                                   Row(
                                     mainAxisAlignment: MainAxisAlignment.end,
                                     children: [
-                                      TextButton(
-                                        onPressed: busy ? null : () => onOpenReleasePage(rel),
-                                        child: Text('发布说明', style: TextStyle(color: c.secondary, fontSize: 12)),
-                                      ),
-                                      const SizedBox(width: 8),
                                       FilledButton.tonal(
                                         onPressed: busy ? null : () => onInstallOrDownload(rel),
                                         style: FilledButton.styleFrom(
