@@ -1073,12 +1073,12 @@ impl JarRuntime {
         prefix: &str,
     ) -> Result<(Vec<MediaItem>, i32, String), String> {
         let (html, final_url, fetch_diag) = fetch_rule_page(url, obj).await?;
-        let (mut items, pagecount, blocks) =
+        let (mut items, pagecount, _blocks, list_diag) =
             parse_rule_list_prefixed(obj, &html, &final_url, &site.key, page, prefix);
         for it in &mut items {
             it.cover = self.rewrite_cover(site, &it.cover);
         }
-        Ok((items, pagecount, format!("{fetch_diag}，数组块 {blocks} 个")))
+        Ok((items, pagecount, format!("{fetch_diag}，{list_diag}")))
     }
 
     async fn engine_category(
@@ -2294,7 +2294,7 @@ impl JarRuntime {
         page: i32,
     ) -> Result<(Vec<MediaItem>, i32, String), String> {
         let (html, final_url, fetch_diag) = fetch_rule_page(url, obj).await?;
-        let (mut items, pagecount, blocks) =
+        let (mut items, pagecount, _blocks, list_diag) =
             parse_rule_list(obj, &html, &final_url, &site.key, page);
         for it in &mut items {
             it.cover = self.rewrite_cover(site, &it.cover);
@@ -2302,7 +2302,7 @@ impl JarRuntime {
         Ok((
             items,
             pagecount,
-            format!("{fetch_diag}，数组块 {blocks} 个"),
+            format!("{fetch_diag}，{list_diag}"),
         ))
     }
 }
@@ -2473,13 +2473,153 @@ fn parse_rule_list(
     page_url: &str,
     site_key: &str,
     page: i32,
-) -> (Vec<MediaItem>, i32, usize) {
+) -> (Vec<MediaItem>, i32, usize, String) {
     parse_rule_list_prefixed(obj, html, page_url, site_key, page, "")
+}
+
+/// UI-safe shape of an 数组 rule: spelling kind + length only,
+/// never the rule text itself.
+fn array_rule_shape(rule: Option<&str>) -> String {
+    let Some(rule) = rule.map(str::trim).filter(|r| !r.is_empty()) else {
+        return "无数组规则".to_string();
+    };
+    let len = rule.chars().count();
+    let kind = if rule.contains("||") {
+        "备选规则"
+    } else if is_json_path_rule(rule) {
+        "JSON路径"
+    } else if rule.contains("&&") {
+        let before = rule.split("&&").next().unwrap_or("").trim();
+        if before.starts_with('<') {
+            "字面标签切分"
+        } else if is_selector_like(before) {
+            "选择器配对"
+        } else {
+            "字面切分"
+        }
+    } else if rule.starts_with('<') && rule.contains('(') {
+        "正则"
+    } else if rule.starts_with('<') {
+        "字面标签"
+    } else if rule.contains('(') && rule.contains(')') {
+        "正则/选择器伪类"
+    } else {
+        "选择器"
+    };
+    format!("数组规则{kind}（长度 {len}）")
+}
+
+/// Items from rule blocks (数组 blocks or inferred containers):
+/// field rules first, common attribute/key shapes as fallback,
+/// footer-logo junk filtered, duplicates by link dropped.
+#[allow(clippy::too_many_arguments)]
+fn items_from_blocks(
+    blocks: &[String],
+    title_rule: Option<&str>,
+    pic_rule: Option<&str>,
+    link_rule: Option<&str>,
+    remarks_rule: Option<&str>,
+    page_url: &str,
+    site_key: &str,
+) -> Vec<MediaItem> {
+    let mut items: Vec<MediaItem> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for block in blocks {
+        if items.len() >= RULE_LIST_MAX_ITEMS {
+            break;
+        }
+        let block_json = parse_json_page(block);
+        let field = |rule: Option<&str>, keys: &[&str]| -> Option<String> {
+            if let Some(json) = &block_json {
+                if let Some(r) = rule {
+                    if let Some(v) = json_field(json, r) {
+                        return Some(v);
+                    }
+                }
+                for key in keys {
+                    if let Some(v) = json_field(json, key) {
+                        return Some(v);
+                    }
+                }
+            }
+            rule.and_then(|r| extract_rule_first(block, r))
+                .filter(|s| !s.trim().is_empty())
+        };
+        let link_raw = field(link_rule, &["url", "link", "href", "vod_id", "id"])
+            .or_else(|| attr_value(block, "href"))
+            .or_else(|| attr_value(block, "data-href"))
+            .or_else(|| attr_value(block, "data-url"));
+        let Some(link) = link_raw.and_then(|l| resolve_item_link(page_url, &l, block)) else {
+            continue;
+        };
+        if seen.contains(&link) {
+            continue;
+        }
+        let title = field(title_rule, &["name", "title", "vod_name"])
+            .filter(|s| !clean_text(s).is_empty())
+            .or_else(|| attr_value(block, "title"))
+            .or_else(|| attr_value(block, "alt"))
+            .unwrap_or_default();
+        let title: String = clean_title(&title).chars().take(120).collect();
+        if title.is_empty() {
+            continue;
+        }
+        let rule_cover = field(pic_rule, &["pic", "img", "cover", "image", "vod_pic", "thumb"]);
+        let cover = pick_cover(block, pic_rule, rule_cover.as_deref())
+            .or_else(|| background_image_url(block))
+            .and_then(|c| resolve_page_url(page_url, first_srcset_url(&c)))
+            .unwrap_or_default();
+        let mut remarks: String = clean_text(
+            &field(remarks_rule, &["remarks", "note", "subtitle", "vod_remarks", "status"])
+                .unwrap_or_default(),
+        )
+        .chars()
+        .take(60)
+        .collect();
+        if remarks.is_empty() && block_json.is_none() {
+            // Inferred containers / missing 副标题 rule: leftover
+            // block text (status line) is the remarks.
+            let rest = clean_text(block).replacen(&title, "", 1);
+            let rest = clean_text(&rest);
+            if !rest.is_empty() && rest.chars().count() <= 60 {
+                remarks = rest;
+            }
+        }
+        if is_junk_item(&title, &link, &cover, &remarks, page_url) {
+            continue;
+        }
+        seen.push(link.clone());
+        items.push(MediaItem {
+            id: link,
+            plugin_id: site_key.to_string(),
+            title,
+            cover,
+            remarks,
+            kind: Some(PluginType::Video),
+            ..Default::default()
+        });
+    }
+    items
+}
+
+/// `background-image:url(…)` cover from an inline style.
+fn background_image_url(block: &str) -> Option<String> {
+    let lower = block.to_ascii_lowercase();
+    let pos = lower.find("background")?;
+    let tail = &block[pos..];
+    let url_pos = tail.to_ascii_lowercase().find("url(")?;
+    let rest = tail[url_pos + 4..].trim_start_matches(['"', '\'', ' ']);
+    let end = rest.find(['"', '\'', ')'])?;
+    let value = rest[..end].trim();
+    is_real_cover(value).then(|| value.to_string())
 }
 
 /// List parse with a field prefix （搜索/首页）: prefixed fields
 /// （搜索数组/搜索标题/…) win, unprefixed 数组/标题/… are the fallback,
-/// matching XBPQ/HBPQ rule conventions.
+/// matching XBPQ/HBPQ rule conventions. Returns items, page count,
+/// 数组 block count and a UI-safe diagnostic (rule shape, page
+/// a/img counts, inferred/heuristic candidate counts — never an
+/// address or the rule text).
 fn parse_rule_list_prefixed(
     obj: &serde_json::Map<String, Value>,
     html: &str,
@@ -2487,14 +2627,12 @@ fn parse_rule_list_prefixed(
     site_key: &str,
     page: i32,
     prefix: &str,
-) -> (Vec<MediaItem>, i32, usize) {
+) -> (Vec<MediaItem>, i32, usize, String) {
     let array_rule = rule_field_prefixed(
         obj,
         prefix,
         &["数组", "列表数组", "分类数组", "列表", "首页数组"],
     );
-    // A JSON category page (API-style 分类url): the 数组 rule is a
-    // JSON path and the field rules are keys/paths into each entry.
     let json_page = parse_json_page(html);
     let blocks: Vec<String> = match (array_rule, &json_page) {
         (Some(rule), Some(json)) if is_json_path_rule(rule) => json_path_blocks(json, rule),
@@ -2515,120 +2653,67 @@ fn parse_rule_list_prefixed(
         &["副标题", "备注", "remarks", "vod_remarks", "状态", "更新"],
     );
 
-    let mut items: Vec<MediaItem> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-    let mut push_item = |items: &mut Vec<MediaItem>,
-                         title: String,
-                         link: String,
-                         cover: String,
-                         remarks: String| {
-        let title: String = clean_title(&title).chars().take(120).collect();
-        let remarks: String = clean_text(&remarks).chars().take(60).collect();
-        if title.is_empty() || link.is_empty() || seen.contains(&link) {
-            return;
-        }
-        if is_junk_item(&title, &link, &cover, &remarks, page_url) {
-            return;
-        }
-        seen.push(link.clone());
-        items.push(MediaItem {
-            id: link,
-            plugin_id: site_key.to_string(),
-            title,
-            cover,
-            remarks,
-            kind: Some(PluginType::Video),
-            ..Default::default()
-        });
-    };
+    let mut items = items_from_blocks(
+        &blocks, title_rule, pic_rule, link_rule, remarks_rule, page_url, site_key,
+    );
+    let mut inferred_candidates = 0usize;
+    let mut heuristic_candidates = 0usize;
 
-    for block in &blocks {
-        if items.len() >= RULE_LIST_MAX_ITEMS {
-            break;
+    if items.is_empty() && (array_rule.is_none() || block_count == 0) {
+        // 数组 cut nothing on a page that plainly has content:
+        // degrade in steps instead of returning empty.
+        // 1) Ancestor inference: repeated containers around the
+        //    field rules' link/title/cover matches.
+        if json_page.is_none() {
+            let (inferred, candidates) = inferred_rule_blocks(html, page_url);
+            inferred_candidates = candidates;
+            if !inferred.is_empty() {
+                items = items_from_blocks(
+                    &inferred, title_rule, pic_rule, link_rule, remarks_rule, page_url, site_key,
+                );
+            }
         }
-        // Field extraction: JSON blocks read keys/paths first, HTML
-        // blocks read the extraction rule; both fall back to the
-        // common attribute/key shapes.
-        let block_json = parse_json_page(block);
-        let field = |rule: Option<&str>, keys: &[&str]| -> Option<String> {
-            if let Some(json) = &block_json {
-                if let Some(r) = rule {
-                    if let Some(v) = json_field(json, r) {
-                        return Some(v);
+        // 2) Generic heuristic (footer/nav/partner filtered).
+        if items.is_empty() {
+            if let Some(json) = &json_page {
+                let heuristic = json_heuristic_blocks(json);
+                heuristic_candidates = heuristic.len();
+                items = items_from_blocks(
+                    &heuristic, title_rule, pic_rule, link_rule, remarks_rule, page_url, site_key,
+                );
+            } else {
+                let (generic, candidates) = generic_anchor_items_diag(html, page_url);
+                heuristic_candidates = candidates;
+                let mut seen: Vec<String> = Vec::new();
+                for (title, link, cover, remarks) in generic {
+                    if items.len() >= RULE_LIST_MAX_ITEMS {
+                        break;
                     }
-                }
-                for key in keys {
-                    if let Some(v) = json_field(json, key) {
-                        return Some(v);
+                    let Some(link) = resolve_page_url(page_url, &link) else {
+                        continue;
+                    };
+                    if seen.contains(&link) {
+                        continue;
                     }
+                    let cover = resolve_page_url(page_url, &cover).unwrap_or_default();
+                    let title: String = clean_title(&title).chars().take(120).collect();
+                    let remarks: String = clean_text(&remarks).chars().take(60).collect();
+                    if title.is_empty()
+                        || is_junk_item(&title, &link, &cover, &remarks, page_url)
+                    {
+                        continue;
+                    }
+                    seen.push(link.clone());
+                    items.push(MediaItem {
+                        id: link,
+                        plugin_id: site_key.to_string(),
+                        title,
+                        cover,
+                        remarks,
+                        kind: Some(PluginType::Video),
+                        ..Default::default()
+                    });
                 }
-            }
-            rule.and_then(|r| extract_rule_first(block, r))
-                .filter(|s| !s.trim().is_empty())
-        };
-        let link_raw = field(link_rule, &["url", "link", "href", "vod_id", "id"])
-            .or_else(|| attr_value(block, "href"));
-        let Some(link) = link_raw.and_then(|l| resolve_item_link(page_url, &l, block)) else {
-            continue;
-        };
-        let title = field(title_rule, &["name", "title", "vod_name"])
-            .filter(|s| !clean_text(s).is_empty())
-            .or_else(|| attr_value(block, "title"))
-            .or_else(|| attr_value(block, "alt"))
-            .unwrap_or_default();
-        let rule_cover = field(pic_rule, &["pic", "img", "cover", "image", "vod_pic", "thumb"]);
-        let cover = pick_cover(block, pic_rule, rule_cover.as_deref())
-            .and_then(|c| resolve_page_url(page_url, first_srcset_url(&c)))
-            .unwrap_or_default();
-        let remarks = field(remarks_rule, &["remarks", "note", "subtitle", "vod_remarks", "status"])
-            .unwrap_or_default();
-        push_item(&mut items, title, link, cover, remarks);
-    }
-
-    if array_rule.is_none() || block_count == 0 {
-        // No 数组 rule, or it cut nothing: generic heuristic, with
-        // footer/nav/partner filtering. A JSON page heuristically
-        // reads its first array of objects; an HTML page reads
-        // scored anchor+image pairs. Better an empty wall (with the
-        // diagnostic error) than a wall of cooperation logos.
-        if let Some(json) = &json_page {
-            for block in json_heuristic_blocks(json) {
-                if items.len() >= RULE_LIST_MAX_ITEMS {
-                    break;
-                }
-                let Some(entry) = parse_json_page(&block) else { continue };
-                let title = ["name", "title", "vod_name"]
-                    .iter()
-                    .find_map(|k| json_field(&entry, k))
-                    .unwrap_or_default();
-                let link_raw = ["url", "link", "href", "vod_id", "id"]
-                    .iter()
-                    .find_map(|k| json_field(&entry, k));
-                let Some(link) = link_raw.and_then(|l| resolve_item_link(page_url, &l, &block))
-                else {
-                    continue;
-                };
-                let cover = ["pic", "img", "cover", "image", "vod_pic", "thumb"]
-                    .iter()
-                    .find_map(|k| json_field(&entry, k))
-                    .and_then(|c| resolve_page_url(page_url, first_srcset_url(&c)))
-                    .unwrap_or_default();
-                let remarks = ["remarks", "note", "subtitle", "vod_remarks", "status"]
-                    .iter()
-                    .find_map(|k| json_field(&entry, k))
-                    .unwrap_or_default();
-                push_item(&mut items, title, link, cover, remarks);
-            }
-        } else {
-            for (title, link, cover, remarks) in generic_anchor_items(html, page_url) {
-                if items.len() >= RULE_LIST_MAX_ITEMS {
-                    break;
-                }
-                let Some(link) = resolve_page_url(page_url, &link) else {
-                    continue;
-                };
-                let cover = resolve_page_url(page_url, &cover).unwrap_or_default();
-                push_item(&mut items, title, link, cover, remarks);
             }
         }
     }
@@ -2642,7 +2727,26 @@ fn parse_rule_list_prefixed(
             page.max(1)
         }
     });
-    (items, pagecount.max(page), block_count)
+    let (a_count, img_count) = page_anchor_img_counts(html);
+    let diag = format!(
+        "{}，数组块 {block_count} 个，页面 a {a_count} 个/img {img_count} 个，推断候选 {inferred_candidates} 个，启发式候选 {heuristic_candidates} 个",
+        array_rule_shape(array_rule)
+    );
+    (items, pagecount.max(page), block_count, diag)
+}
+
+/// Anchor/image counts for diagnostics (DOM count, capped scan).
+fn page_anchor_img_counts(html: &str) -> (usize, usize) {
+    if html.trim_start().starts_with('{') || html.trim_start().starts_with('[') {
+        return (0, 0);
+    }
+    let doc = scraper::Html::parse_document(html);
+    let count = |sel: &str| {
+        scraper::Selector::parse(sel)
+            .map(|s| doc.select(&s).count())
+            .unwrap_or(0)
+    };
+    (count("a[href]"), count("img"))
 }
 
 /// Detail page parse per XBPQ/HBPQ rule fields: 详情标题/二级标题，
@@ -3291,32 +3395,17 @@ fn first_srcset_url(raw: &str) -> &str {
     raw.split(',').next().unwrap_or(raw).split_whitespace().next().unwrap_or(raw)
 }
 
-/// Generic heuristic items: anchors wrapping an image, scored so
-/// footer/nav/partner-logo anchors stay out. Returns (title, href,
-/// cover, remarks) — remarks is any anchor text beyond the title
-/// (a subtitle/status line is a strong content signal; partner
-/// logos never carry one). Only used when the rule's 数组 field is
-/// missing or cut zero blocks.
-fn generic_anchor_items(html: &str, page_url: &str) -> Vec<(String, String, String, String)> {
-    let Ok(anchor_sel) = scraper::Selector::parse("a[href]") else {
-        return Vec::new();
-    };
-    let Ok(img_sel) = scraper::Selector::parse("img") else {
-        return Vec::new();
-    };
-    let doc = scraper::Html::parse_document(html);
-    let page_host = Url::parse(page_url)
-        .ok()
-        .and_then(|u| u.host_str().map(|h| h.to_string()));
-    // Region markers: an anchor inside one of these (by tag, class
-    // or id, on itself or any ancestor) is chrome, not content.
+/// Chrome region test shared by inference/heuristic: header/nav/
+/// footer/aside/form tags or chrome class/id markers on the element
+/// or any ancestor.
+fn is_chrome_element(el: &scraper::ElementRef) -> bool {
     const CHROME_MARKERS: &[&str] = &[
         "footer", "header", "nav", "menu", "sidebar", "partner", "copyright", "social",
         "share", "friendlink", "friend-link", "breadcrumb", "pagination", "toolbar",
         "topbar", "bottombar", "sponsor", "advert", "banner-ad",
     ];
-    let chrome = |el: &scraper::ElementRef| -> bool {
-        let value = el.value();
+    let check = |e: &scraper::ElementRef| -> bool {
+        let value = e.value();
         if matches!(value.name(), "footer" | "header" | "nav" | "aside" | "form") {
             return true;
         }
@@ -3328,6 +3417,156 @@ fn generic_anchor_items(html: &str, page_url: &str) -> Vec<(String, String, Stri
         .to_ascii_lowercase();
         CHROME_MARKERS.iter().any(|m| marker.contains(m))
     };
+    check(el)
+        || el
+            .ancestors()
+            .filter_map(scraper::ElementRef::wrap)
+            .any(|a| check(&a))
+}
+
+/// Ancestor inference for 数组块 0: repeated containers around
+/// same-site anchors are the list items the 数组 rule meant to cut.
+/// Groups anchors' ancestors (depth 0..=5) by tag+class signature,
+/// scores each repeated group by cover/title presence, and returns
+/// the best group's outer HTML plus the candidate count for
+/// diagnostics. Chrome regions never participate.
+fn inferred_rule_blocks(html: &str, page_url: &str) -> (Vec<String>, usize) {
+    let Ok(anchor_sel) = scraper::Selector::parse("a[href]") else {
+        return (Vec::new(), 0);
+    };
+    let doc = scraper::Html::parse_document(html);
+    let page_host = Url::parse(page_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()));
+    // (depth, signature) -> distinct container blocks in page order
+    let mut groups: HashMap<(usize, String), Vec<String>> = HashMap::new();
+    let mut seen_nodes: HashMap<(usize, String), Vec<String>> = HashMap::new();
+    for anchor in doc.select(&anchor_sel) {
+        let Some(href) = anchor.value().attr("href").map(|s| s.trim().to_string()) else {
+            continue;
+        };
+        if href.is_empty() || href == "#" || href == "/" {
+            continue;
+        }
+        let lower = href.to_ascii_lowercase();
+        if lower.starts_with("javascript:")
+            || lower.starts_with("mailto:")
+            || lower.contains("/login")
+            || lower.contains("/register")
+        {
+            continue;
+        }
+        let host = Url::parse(page_url)
+            .ok()
+            .and_then(|base| base.join(&href).ok())
+            .and_then(|u| u.host_str().map(|h| h.to_string()));
+        if host.is_some() && page_host.is_some() && host != page_host {
+            continue; // off-site: partner/ad, not a list item
+        }
+        if is_chrome_element(&anchor) {
+            continue;
+        }
+        let mut chain: Vec<scraper::ElementRef> = vec![anchor];
+        chain.extend(
+            anchor
+                .ancestors()
+                .filter_map(scraper::ElementRef::wrap)
+                .take(5),
+        );
+        for (depth, el) in chain.into_iter().enumerate() {
+            let name = el.value().name();
+            if matches!(name, "html" | "body" | "main" | "ul" | "ol" | "table" | "tbody") {
+                continue;
+            }
+            if is_chrome_element(&el) {
+                continue;
+            }
+            let classes: Vec<&str> = el
+                .value()
+                .attr("class")
+                .unwrap_or("")
+                .split_whitespace()
+                .filter(|t| t.len() <= 40 && !t.chars().filter(|c| c.is_ascii_digit()).count().gt(&4))
+                .take(4)
+                .collect();
+            let signature = format!("{name}.{}", classes.join("."));
+            let key = (depth, signature);
+            let nodes = seen_nodes.entry(key.clone()).or_default();
+            let node_key = format!("{:?}", el.id());
+            if nodes.contains(&node_key) {
+                continue;
+            }
+            nodes.push(node_key);
+            groups.entry(key).or_default().push(el.html());
+        }
+    }
+    let mut best: Option<(f64, Vec<String>)> = None;
+    let mut largest = 0usize;
+    for ((depth, _sig), blocks) in groups {
+        largest = largest.max(blocks.len());
+        if blocks.len() < 2 {
+            continue;
+        }
+        let sample = &blocks[..blocks.len().min(24)];
+        let with_cover = sample
+            .iter()
+            .filter(|b| {
+                b.to_ascii_lowercase().contains("<img")
+                    || background_image_url(b).is_some()
+            })
+            .count() as f64
+            / sample.len() as f64;
+        let with_title = sample
+            .iter()
+            .filter(|b| {
+                attr_value(b, "title").is_some_and(|t| !clean_text(&t).is_empty())
+                    || attr_value(b, "alt").is_some_and(|t| !clean_text(&t).is_empty())
+                    || clean_text(b).chars().count() >= 2
+            })
+            .count() as f64
+            / sample.len() as f64;
+        if with_cover < 0.34 && with_title < 0.5 {
+            continue;
+        }
+        // Repeated + cover/title-rich wins; shallower containers
+        // (the item itself) beat wrappers holding several items,
+        // which the distinct-count already penalizes.
+        let score = (blocks.len().min(80) as f64) * (0.4 + with_cover + with_title)
+            - depth as f64 * 1.5;
+        if best.as_ref().is_none_or(|(s, _)| score > *s) {
+            best = Some((score, blocks));
+        }
+    }
+    match best {
+        Some((_, blocks)) => {
+            let candidates = blocks.len();
+            (blocks, candidates)
+        }
+        None => (Vec::new(), largest),
+    }
+}
+
+/// Generic heuristic items: anchors wrapping an image, scored so
+/// footer/nav/partner-logo anchors stay out. Returns (title, href,
+/// cover, remarks) — remarks is any anchor text beyond the title
+/// (a subtitle/status line is a strong content signal; partner
+/// logos never carry one). Only used when the rule's 数组 field is
+/// missing or cut zero blocks.
+fn generic_anchor_items_diag(
+    html: &str,
+    page_url: &str,
+) -> (Vec<(String, String, String, String)>, usize) {
+    let Ok(anchor_sel) = scraper::Selector::parse("a[href]") else {
+        return (Vec::new(), 0);
+    };
+    let Ok(img_sel) = scraper::Selector::parse("img") else {
+        return (Vec::new(), 0);
+    };
+    let mut candidates = 0usize;
+    let doc = scraper::Html::parse_document(html);
+    let page_host = Url::parse(page_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()));
     let mut out = Vec::new();
     for anchor in doc.select(&anchor_sel) {
         if out.len() >= RULE_LIST_MAX_ITEMS {
@@ -3348,31 +3587,54 @@ fn generic_anchor_items(html: &str, page_url: &str) -> Vec<(String, String, Stri
         {
             continue;
         }
-        if chrome(&anchor)
-            || anchor
-                .ancestors()
-                .filter_map(scraper::ElementRef::wrap)
-                .any(|a| chrome(&a))
-        {
+        if is_chrome_element(&anchor) {
             continue;
         }
-        let Some(img) = anchor.select(&img_sel).next() else {
+        // Cover inside the anchor, else a sibling image / inline
+        // background / data-cover in the parent container (card
+        // layouts where the anchor only wraps the title).
+        let parent = anchor.parent().and_then(scraper::ElementRef::wrap);
+        let img = anchor
+            .select(&img_sel)
+            .next()
+            .or_else(|| parent.and_then(|par| par.select(&img_sel).next()));
+        let cover = img.and_then(|img| {
+            LAZY_COVER_ATTRS
+                .iter()
+                .find_map(|a| img.value().attr(a).filter(|s| is_real_cover(s)))
+                .or_else(|| img.value().attr("src").filter(|s| is_real_cover(s)))
+                .or_else(|| {
+                    img.value()
+                        .attr("data-srcset")
+                        .or_else(|| img.value().attr("srcset"))
+                        .map(first_srcset_url)
+                        .filter(|s| is_real_cover(s))
+                })
+                .map(|s| s.to_string())
+        })
+        .or_else(|| background_image_url(&anchor.html()))
+        .or_else(|| parent.and_then(|par| background_image_url(&par.html())))
+        .or_else(|| {
+            LAZY_COVER_ATTRS.iter().find_map(|a| {
+                anchor
+                    .value()
+                    .attr(a)
+                    .filter(|v| is_real_cover(v))
+                    .map(|v| v.to_string())
+                    .or_else(|| {
+                        parent.and_then(|par| {
+                            par.value()
+                                .attr(a)
+                                .filter(|v| is_real_cover(v))
+                                .map(|v| v.to_string())
+                        })
+                    })
+            })
+        });
+        let Some(cover) = cover else {
             continue;
         };
-        let cover = LAZY_COVER_ATTRS
-            .iter()
-            .find_map(|a| img.value().attr(a).filter(|s| is_real_cover(s)))
-            .or_else(|| img.value().attr("src").filter(|s| is_real_cover(s)))
-            .or_else(|| {
-                img.value()
-                    .attr("data-srcset")
-                    .or_else(|| img.value().attr("srcset"))
-                    .map(first_srcset_url)
-                    .filter(|s| is_real_cover(s))
-            });
-        let Some(cover) = cover.map(|s| s.to_string()) else {
-            continue;
-        };
+        candidates += 1;
         // Title: anchor title, img alt, else the anchor's first
         // text line; remaining text is the subtitle/remarks.
         let anchor_text = clean_text(&anchor.text().collect::<Vec<_>>().join(" "));
@@ -3382,16 +3644,20 @@ fn generic_anchor_items(html: &str, page_url: &str) -> Vec<(String, String, Stri
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .or_else(|| {
-                img.value()
-                    .attr("alt")
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
+                img.and_then(|img| {
+                    img.value()
+                        .attr("alt")
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })
             })
             .or_else(|| {
-                img.value()
-                    .attr("title")
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
+                img.and_then(|img| {
+                    img.value()
+                        .attr("title")
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })
             })
             .unwrap_or_else(|| anchor_text.clone());
         let title = clean_title(&title);
@@ -3434,7 +3700,7 @@ fn generic_anchor_items(html: &str, page_url: &str) -> Vec<(String, String, Stri
             title.to_ascii_lowercase(),
             cover.to_ascii_lowercase(),
             anchor.value().attr("class").unwrap_or("").to_ascii_lowercase(),
-            img.value().attr("class").unwrap_or("").to_ascii_lowercase()
+            img.and_then(|i| i.value().attr("class")).unwrap_or("").to_ascii_lowercase()
         );
         if ["logo", "partner", "sponsor", "badge", "icon-"]
             .iter()
@@ -3444,8 +3710,7 @@ fn generic_anchor_items(html: &str, page_url: &str) -> Vec<(String, String, Stri
         }
         // Declared tiny dimensions are icons/logos, not posters.
         let dim = |name: &str| {
-            img.value()
-                .attr(name)
+            img.and_then(|img| img.value().attr(name))
                 .and_then(|v| v.trim().trim_end_matches("px").parse::<i32>().ok())
         };
         if let (Some(w), Some(h)) = (dim("width"), dim("height")) {
@@ -3458,7 +3723,61 @@ fn generic_anchor_items(html: &str, page_url: &str) -> Vec<(String, String, Stri
         }
         out.push((title, href, cover, remarks));
     }
-    out
+    // Card layouts without anchors: data-href/data-url containers
+    // wrapping an image and a title.
+    if out.is_empty() {
+        if let Ok(sel) = scraper::Selector::parse("[data-href], [data-url]") {
+            for el in doc.select(&sel) {
+                if out.len() >= RULE_LIST_MAX_ITEMS {
+                    break;
+                }
+                if is_chrome_element(&el) {
+                    continue;
+                }
+                let Some(href) = el
+                    .value()
+                    .attr("data-href")
+                    .or_else(|| el.value().attr("data-url"))
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty() && s != "#")
+                else {
+                    continue;
+                };
+                let host = Url::parse(page_url)
+                    .ok()
+                    .and_then(|base| base.join(&href).ok())
+                    .and_then(|u| u.host_str().map(|h| h.to_string()));
+                if host.is_some() && page_host.is_some() && host != page_host {
+                    continue;
+                }
+                let cover = el
+                    .select(&img_sel)
+                    .next()
+                    .and_then(|img| {
+                        LAZY_COVER_ATTRS
+                            .iter()
+                            .find_map(|a| img.value().attr(a).filter(|v| is_real_cover(v)))
+                            .or_else(|| img.value().attr("src").filter(|v| is_real_cover(v)))
+                            .map(|v| v.to_string())
+                    })
+                    .or_else(|| background_image_url(&el.html()));
+                let Some(cover) = cover else { continue };
+                candidates += 1;
+                let title = el
+                    .value()
+                    .attr("title")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| clean_text(&el.text().collect::<Vec<_>>().join(" ")));
+                let title = clean_title(&title);
+                if title.is_empty() || is_slug_title(&title) {
+                    continue;
+                }
+                out.push((title, href, cover, String::new()));
+            }
+        }
+    }
+    (out, candidates)
 }
 
 /// First `name="…"` / `name='…'` / `name=…` attribute value in a
@@ -3583,6 +3902,112 @@ fn decode_entities(raw: &str) -> String {
 /// - a bare attribute name (`href`, `data-original`, …);
 /// - `Text` for the fragment's text.
 fn extract_rule_all(fragment: &str, rule: &str) -> Vec<String> {
+    // Double-escaped rules (rule JSON nested in another JSON string)
+    // arrive with literal \" / \' sequences; the page has plain quotes.
+    let unescaped;
+    let rule = if rule.contains("\\\"") || rule.contains("\\'") {
+        unescaped = rule.replace("\\\"", "\"").replace("\\'", "'");
+        unescaped.trim()
+    } else {
+        rule.trim()
+    };
+    if rule.is_empty() {
+        return Vec::new();
+    }
+    // `||` alternatives: first spelling that yields anything wins
+    // (XBPQ 备选规则). A regex alternation inside a capture group
+    // is not an alternative separator.
+    if let Some(alts) = split_rule_alternatives(rule) {
+        for alt in alts {
+            let out = extract_rule_all(fragment, alt);
+            if !out.is_empty() {
+                return out;
+            }
+        }
+        return Vec::new();
+    }
+    // Trailing replacement ops: `[替换:old#new]`, `[replace:old#new]`,
+    // `[old#new]`, `[old>>new]` (several may stack).
+    if let Some((base, ops)) = split_rule_replacements(rule) {
+        let mut out = extract_rule_all(fragment, &base);
+        for (from, to) in ops {
+            if from.is_empty() {
+                continue;
+            }
+            out = out.iter().map(|v| v.replace(&from, &to)).collect();
+        }
+        return out.into_iter().filter(|v| !v.trim().is_empty()).collect();
+    }
+    extract_rule_all_inner(fragment, rule)
+}
+
+/// Splits `a||b||c` alternatives; `None` when there is no top-level
+/// `||` (inside parentheses/brackets it is regex/selector syntax).
+fn split_rule_alternatives(rule: &str) -> Option<Vec<&str>> {
+    let bytes = rule.as_bytes();
+    let mut depth = 0i32;
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i + 1 < bytes.len() {
+        match bytes[i] {
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth -= 1,
+            b'|' if depth <= 0 && bytes[i + 1] == b'|' => {
+                parts.push(rule[start..i].trim());
+                start = i + 2;
+                i += 2;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    parts.push(rule[start..].trim());
+    let parts: Vec<&str> = parts.into_iter().filter(|p| !p.is_empty()).collect();
+    (parts.len() > 1).then_some(parts)
+}
+
+/// Peels trailing `[…#…]` / `[…>>…]` replacement ops off a rule.
+/// Attribute selectors (`a[href]`, `$.list[*]`) carry neither `#`
+/// nor `>>` in the bracket, so they are left alone.
+fn split_rule_replacements(rule: &str) -> Option<(String, Vec<(String, String)>)> {
+    let mut base = rule.trim().to_string();
+    let mut ops: Vec<(String, String)> = Vec::new();
+    loop {
+        if !base.ends_with(']') {
+            break;
+        }
+        let Some(open) = base.rfind('[') else { break };
+        if open == 0 {
+            break;
+        }
+        let inner = base[open + 1..base.len() - 1].trim();
+        let inner = inner
+            .strip_prefix("替换:")
+            .or_else(|| inner.strip_prefix("替换："))
+            .or_else(|| inner.strip_prefix("replace:"))
+            .unwrap_or(inner);
+        let pair = inner
+            .split_once('#')
+            .or_else(|| inner.split_once(">>"))
+            .map(|(a, b)| (a.trim().to_string(), b.trim().to_string()));
+        let Some(pair) = pair else { break };
+        ops.push(pair);
+        base.truncate(open);
+        base = base.trim_end().to_string();
+    }
+    if ops.is_empty() || base.is_empty() {
+        return None;
+    }
+    ops.reverse();
+    Some((base, ops))
+}
+
+fn extract_rule_all_inner(fragment: &str, rule: &str) -> Vec<String> {
     let rule = rule.trim();
     if rule.is_empty() {
         return Vec::new();
@@ -3613,6 +4038,14 @@ fn extract_rule_all(fragment: &str, rule: &str) -> Vec<String> {
         if !literal.is_empty() {
             return literal;
         }
+        // Tolerant tag match: the rule's opening tag spelled with a
+        // different attribute order, single/no quotes, or missing
+        // the extra attributes the page carries (the reported
+        // 数组块 0 shape: rule and page both fine, spelling apart).
+        let tolerant = extract_tolerant_tag_all(fragment, before, after);
+        if !tolerant.is_empty() {
+            return tolerant;
+        }
         // `before` may be a selector whose elements' inner HTML is
         // then cut by `after`; or a regex.
         let mut out = Vec::new();
@@ -3624,9 +4057,19 @@ fn extract_rule_all(fragment: &str, rule: &str) -> Vec<String> {
         }
         return extract_regex_all(fragment, rule);
     }
-    if rule.eq_ignore_ascii_case("text") {
+    if rule.eq_ignore_ascii_case("text") || rule == "*" {
         let text = clean_text(fragment);
         return if text.is_empty() { Vec::new() } else { vec![text] };
+    }
+    // A bare opening-tag 数组 rule (`<li class="item">`): blocks are
+    // the matching elements' inner HTML.
+    if rule.starts_with('<') && !rule.contains('(') {
+        if let Some(tag) = literal_tag_name(rule) {
+            let out = extract_tolerant_tag_all(fragment, rule, &format!("</{tag}>"));
+            if !out.is_empty() {
+                return out;
+            }
+        }
     }
     if let Some((selector, attr)) = rule.rsplit_once('@') {
         if !selector.trim().is_empty() && !attr.trim().is_empty() && !selector.contains('<') {
@@ -3660,6 +4103,295 @@ fn extract_rule_first(fragment: &str, rule: &str) -> Option<String> {
     extract_rule_all(fragment, rule)
         .into_iter()
         .find(|s| !s.trim().is_empty())
+}
+
+/// Tag name of a literal opening-tag rule side (`<li class=…>` → li).
+fn literal_tag_name(side: &str) -> Option<String> {
+    let s = side.trim_start().strip_prefix('<')?;
+    if s.starts_with('/') {
+        return None;
+    }
+    let tag: String = s
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    (!tag.is_empty()).then(|| tag.to_ascii_lowercase())
+}
+
+/// Attributes spelled in a literal opening tag, any quote style
+/// (`class="item"`, `class='item'`, `class=item`, bare `hidden`).
+/// Values may carry `*` wildcards.
+fn literal_tag_attrs(side: &str) -> Vec<(String, String)> {
+    let Some(tag) = literal_tag_name(side) else {
+        return Vec::new();
+    };
+    let rest = side.trim_start()[1 + tag.len()..].trim_end_matches('>').trim();
+    let mut out = Vec::new();
+    let bytes = rest.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+            i += 1;
+        }
+        let name_start = i;
+        while i < bytes.len()
+            && ((bytes[i] as char).is_ascii_alphanumeric() || matches!(bytes[i], b'-' | b'_' | b':'))
+        {
+            i += 1;
+        }
+        if i == name_start {
+            break;
+        }
+        let name = rest[name_start..i].to_ascii_lowercase();
+        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+            i += 1;
+        }
+        let mut value = String::new();
+        if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+                i += 1;
+            }
+            if i < bytes.len() && matches!(bytes[i], b'"' | b'\'') {
+                let quote = bytes[i];
+                i += 1;
+                let vstart = i;
+                while i < bytes.len() && bytes[i] != quote {
+                    i += 1;
+                }
+                value = rest[vstart..i].to_string();
+                i = (i + 1).min(bytes.len());
+            } else {
+                let vstart = i;
+                while i < bytes.len()
+                    && !(bytes[i] as char).is_whitespace()
+                    && bytes[i] != b'>'
+                {
+                    i += 1;
+                }
+                value = rest[vstart..i].to_string();
+            }
+        }
+        out.push((name, value));
+    }
+    out
+}
+
+/// Does a page attribute value satisfy a rule value? `*` is a
+/// wildcard; class values match by token subset (page may carry
+/// extra classes); other values match exactly or by containment
+/// when the rule value is a distinctive substring.
+fn attr_value_matches(name: &str, rule_value: &str, page_value: &str) -> bool {
+    if rule_value.is_empty() {
+        return true;
+    }
+    if rule_value.contains('*') {
+        // Wildcard segments must appear in order.
+        let mut pos = 0usize;
+        for part in rule_value.split('*').filter(|p| !p.is_empty()) {
+            match page_value[pos..].find(part) {
+                Some(found) => pos += found + part.len(),
+                None => return false,
+            }
+        }
+        return true;
+    }
+    if name == "class" {
+        let page_tokens: Vec<&str> = page_value.split_whitespace().collect();
+        return rule_value
+            .split_whitespace()
+            .all(|t| page_tokens.contains(&t));
+    }
+    page_value == rule_value || page_value.contains(rule_value)
+}
+
+/// Tolerant form of `<tag attrs…>&&after`: DOM elements with the
+/// rule's tag whose attributes satisfy the rule's (any order, any
+/// quote style, extra page attributes allowed). When `after` is
+/// the matching close tag the block is the element's inner HTML;
+/// otherwise the literal `after` cut runs inside the outer HTML.
+fn extract_tolerant_tag_all(fragment: &str, before: &str, after: &str) -> Vec<String> {
+    let Some(tag) = literal_tag_name(before) else {
+        return Vec::new();
+    };
+    if !before.trim_start().starts_with('<') {
+        return Vec::new();
+    }
+    let attrs = literal_tag_attrs(before);
+    let Ok(sel) = scraper::Selector::parse(&tag) else {
+        return Vec::new();
+    };
+    let doc = scraper::Html::parse_fragment(fragment);
+    let after_norm = after.trim().to_ascii_lowercase().replace(' ', "");
+    let is_close = after_norm == format!("</{tag}>");
+    let mut out = Vec::new();
+    for el in doc.select(&sel) {
+        if out.len() >= RULE_LIST_MAX_ITEMS * 2 {
+            break;
+        }
+        let matched = attrs.iter().all(|(name, value)| {
+            el.value()
+                .attr(name)
+                .is_some_and(|page| attr_value_matches(name, value, page))
+        });
+        if !matched {
+            continue;
+        }
+        if is_close || after.trim().is_empty() {
+            out.push(el.inner_html());
+        } else {
+            out.extend(extract_literal_all(&el.html(), "", after));
+        }
+    }
+    out
+}
+
+/// jsoup/drpy positional pseudo-classes scraper does not know:
+/// `:eq(n)`, `:lt(n)`, `:gt(n)`, `:first`, `:last`, `:even`,
+/// `:odd`, `:contains(text)`, `:containsOwn(text)`. Stripped from
+/// the selector and applied to the result list.
+#[derive(Debug, Clone, PartialEq)]
+enum SelectorFilter {
+    Eq(i32),
+    Lt(i32),
+    Gt(i32),
+    First,
+    Last,
+    Even,
+    Odd,
+    Contains(String),
+}
+
+fn split_selector_pseudo(selector: &str) -> Option<(String, SelectorFilter, String)> {
+    let s = selector.trim();
+    for name in [":eq(", ":lt(", ":gt(", ":containsOwn(", ":contains("] {
+        if let Some(pos) = s.find(name) {
+            let arg_start = pos + name.len();
+            let close = s[arg_start..].find(')').map(|i| arg_start + i)?;
+            let arg = s[arg_start..close].trim().trim_matches(['"', '\'']);
+            let filter = match name {
+                ":eq(" => arg.parse().ok().map(SelectorFilter::Eq)?,
+                ":lt(" => arg.parse().ok().map(SelectorFilter::Lt)?,
+                ":gt(" => arg.parse().ok().map(SelectorFilter::Gt)?,
+                _ => SelectorFilter::Contains(arg.to_string()),
+            };
+            return Some((
+                s[..pos].trim().to_string(),
+                filter,
+                s[close + 1..].trim().to_string(),
+            ));
+        }
+    }
+    for (name, filter) in [
+        (":first", SelectorFilter::First),
+        (":last", SelectorFilter::Last),
+        (":even", SelectorFilter::Even),
+        (":odd", SelectorFilter::Odd),
+    ] {
+        if let Some(pos) = s.find(name) {
+            let rest = s[pos + name.len()..].trim();
+            // `:first-child` etc. are real CSS, not jsoup `:first`.
+            if rest.starts_with('-') {
+                continue;
+            }
+            return Some((s[..pos].trim().to_string(), filter, rest.to_string()));
+        }
+    }
+    None
+}
+
+/// Elements matching a selector that may carry a jsoup
+/// pseudo-class in the middle, as outer HTML + text pairs is not
+/// enough for pair extraction, so this returns element HTML and
+/// callers re-parse. Used by selector extraction; pair extraction
+fn select_elements<'a>(
+    doc: &'a scraper::Html,
+    selector: &str,
+) -> Vec<scraper::ElementRef<'a>> {
+    if let Some((head, filter, rest)) = split_selector_pseudo(selector) {
+        if head.is_empty() {
+            return Vec::new();
+        }
+        let Ok(sel) = scraper::Selector::parse(&head) else {
+            return Vec::new();
+        };
+        let heads: Vec<scraper::ElementRef> = doc.select(&sel).collect();
+        let heads = apply_selector_filter(heads, &Some(filter), |el| {
+            clean_text(&el.text().collect::<Vec<_>>().join(" "))
+        });
+        if rest.is_empty() {
+            return heads;
+        }
+        // Rest may itself carry a pseudo-class or a combinator.
+        let rest = rest.trim_start_matches(['>', '+', '~']).trim();
+        if rest.is_empty() {
+            return heads;
+        }
+        let mut out = Vec::new();
+        for head_el in heads {
+            out.extend(select_descendants(head_el, rest));
+        }
+        return out;
+    }
+    match scraper::Selector::parse(selector.trim()) {
+        Ok(sel) => doc.select(&sel).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn select_descendants<'a>(
+    parent: scraper::ElementRef<'a>,
+    selector: &str,
+) -> Vec<scraper::ElementRef<'a>> {
+    if let Some((head, filter, rest)) = split_selector_pseudo(selector) {
+        if head.is_empty() {
+            return Vec::new();
+        }
+        let Ok(sel) = scraper::Selector::parse(&head) else {
+            return Vec::new();
+        };
+        let heads: Vec<scraper::ElementRef> = parent.select(&sel).collect();
+        let heads = apply_selector_filter(heads, &Some(filter), |el| {
+            clean_text(&el.text().collect::<Vec<_>>().join(" "))
+        });
+        if rest.is_empty() {
+            return heads;
+        }
+        let rest = rest.trim_start_matches(['>', '+', '~']).trim();
+        let mut out = Vec::new();
+        for head_el in heads {
+            out.extend(select_descendants(head_el, rest));
+        }
+        return out;
+    }
+    match scraper::Selector::parse(selector.trim()) {
+        Ok(sel) => parent.select(&sel).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn apply_selector_filter<T>(items: Vec<T>, filter: &Option<SelectorFilter>, text_of: impl Fn(&T) -> String) -> Vec<T> {
+    let Some(filter) = filter else { return items };
+    let len = items.len() as i32;
+    let idx = |n: i32| if n < 0 { len + n } else { n };
+    items
+        .into_iter()
+        .enumerate()
+        .filter(|(i, item)| {
+            let i = *i as i32;
+            match filter {
+                SelectorFilter::Eq(n) => i == idx(*n),
+                SelectorFilter::Lt(n) => i < idx(*n),
+                SelectorFilter::Gt(n) => i > idx(*n),
+                SelectorFilter::First => i == 0,
+                SelectorFilter::Last => i == len - 1,
+                SelectorFilter::Even => i % 2 == 0,
+                SelectorFilter::Odd => i % 2 == 1,
+                SelectorFilter::Contains(text) => text_of(item).contains(text.as_str()),
+            }
+        })
+        .map(|(_, item)| item)
+        .collect()
 }
 
 /// Literal `before … after` cuts, non-overlapping. An empty
@@ -3831,9 +4563,16 @@ fn extract_regex_all(fragment: &str, rule: &str) -> Vec<String> {
     let looks_regex = rule.contains("(.*")
         || rule.contains("(.+")
         || rule.contains("([")
+        || rule.contains("(?")
+        || rule.contains("[^")
         || rule.contains("\\d")
         || rule.contains("\\s")
-        || rule.contains("\\w");
+        || rule.contains("\\w")
+        || rule.contains("\\.")
+        || rule.contains(".*")
+        || rule.contains(".+")
+        || rule.contains(".*?")
+        || (rule.contains('(') && rule.contains('|') && rule.contains(')'));
     if !looks_regex {
         return Vec::new();
     }
@@ -3842,7 +4581,9 @@ fn extract_regex_all(fragment: &str, rule: &str) -> Vec<String> {
     };
     re.captures_iter(fragment)
         .filter_map(|cap| {
-            cap.get(1)
+            // First non-empty capture group, else the whole match.
+            (1..cap.len())
+                .find_map(|i| cap.get(i).filter(|m| !m.as_str().is_empty()))
                 .or_else(|| cap.get(0))
                 .map(|m| m.as_str().to_string())
         })
@@ -3858,19 +4599,18 @@ fn extract_selector_all(fragment: &str, selector: &str, attr: Option<&str>) -> V
     if selector.is_empty() || selector.contains('<') || selector.contains("&&") {
         return Vec::new();
     }
-    let Ok(sel) = scraper::Selector::parse(selector) else {
-        return Vec::new();
-    };
     let doc = scraper::Html::parse_fragment(fragment);
-    doc.select(&sel)
+    let elements = select_elements(&doc, selector);
+    elements
+        .into_iter()
         .filter_map(|el| match attr {
             None | Some("text") | Some("Text") => {
                 let text = el.text().collect::<Vec<_>>().join(" ");
                 let text = clean_text(&text);
                 (!text.is_empty()).then_some(text)
             }
-            Some("html") => Some(el.inner_html()),
-            Some("outer") => Some(el.html()),
+            Some("html") | Some("Html") => Some(el.inner_html()),
+            Some("outer") | Some("outerHtml") => Some(el.html()),
             Some(name) => el.value().attr(name).map(|s| s.to_string()),
         })
         .take(RULE_LIST_MAX_ITEMS * 2)
@@ -3912,6 +4652,11 @@ fn is_selector_like(side: &str) -> bool {
     if s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && is_attr_name(s) {
         return false;
     }
+    if let Some((head, _, rest)) = split_selector_pseudo(s) {
+        return !head.is_empty()
+            && scraper::Selector::parse(&head).is_ok()
+            && (rest.is_empty() || is_selector_like(rest.trim_start_matches(['>', '+', '~']).trim()));
+    }
     scraper::Selector::parse(s).is_ok()
 }
 
@@ -3920,13 +4665,11 @@ fn is_selector_like(side: &str) -> bool {
 /// (`Text`), or the outer HTML of descendants matching `after` as
 /// a selector (the 数组 form, e.g. `.list&&li`).
 fn extract_selector_pair_all(fragment: &str, before: &str, after: &str) -> Vec<String> {
-    let Ok(sel) = scraper::Selector::parse(before.trim()) else {
-        return Vec::new();
-    };
     let doc = scraper::Html::parse_fragment(fragment);
     let after = after.trim();
     let mut out = Vec::new();
-    for el in doc.select(&sel) {
+    let elements = select_elements(&doc, before.trim());
+    for el in elements {
         if out.len() >= RULE_LIST_MAX_ITEMS * 2 {
             break;
         }
@@ -3949,9 +4692,12 @@ fn extract_selector_pair_all(fragment: &str, before: &str, after: &str) -> Vec<S
                     out.push(value);
                 }
             }
+        } else if after.eq_ignore_ascii_case("html") {
+            out.push(el.inner_html());
         } else if is_selector_like(after) {
-            if let Ok(inner_sel) = scraper::Selector::parse(after) {
-                for inner in el.select(&inner_sel) {
+            {
+                let inners = select_descendants(el, after);
+                for inner in inners {
                     out.push(inner.html());
                     if out.len() >= RULE_LIST_MAX_ITEMS * 2 {
                         break;
@@ -4924,7 +5670,7 @@ mod tests {
             <li class="item"><a href="room/102.html" title="主播丙"><img data-original="pic/b.jpg"><span class="rm">回放</span></a></li>
             <li class="item"><a href="/room/101.html" title="重复"><img data-original="/x.jpg"></a></li>
         </ul><div>共12页</div>"#;
-        let (items, pagecount, blocks) =
+        let (items, pagecount, blocks, _diag) =
             parse_rule_list(&obj, html, "https://live.example.com/list/nv-1.html", "tv_x", 1);
         assert_eq!(blocks, 3);
         assert_eq!(pagecount, 12);
@@ -4958,7 +5704,7 @@ mod tests {
         );
         let html = r#"<div class="vod-item"><a href="/v/1"><img data-src="/p1.jpg"><span class="name">片一</span><span class="note">更新至9集</span></a></div>
                       <div class="vod-item"><a href="/v/2"><img data-src="/p2.jpg"><span class="name">片二</span></a></div>"#;
-        let (items, pagecount, _) =
+        let (items, pagecount, _, _diag) =
             parse_rule_list(&obj, html, "https://x.example.com/list/1/1", "tv_x", 1);
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].title, "片一");
@@ -4972,7 +5718,7 @@ mod tests {
             "数组":"<li>(.*?)</li>","标题":"alt","图片":"src","链接":"href"}"#;
         let obj = rule_object(rule).unwrap();
         let html = r#"<li><a href="/v/9"><img src="/p9.jpg" alt="片九"></a></li>"#;
-        let (items, pagecount, _) =
+        let (items, pagecount, _, _diag) =
             parse_rule_list(&obj, html, "https://x.example.com/c/1.html", "tv_x", 1);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "片九");
@@ -4985,7 +5731,7 @@ mod tests {
         let obj = rule_object(r#"{"主页url":"https://x.example.com","分类url":"/c/{cateId}-{catePg}"}"#).unwrap();
         let html = r#"<nav><a href="/">首页</a></nav>
             <a href="/room/7" title="房间七"><img data-original="/c7.jpg"></a>"#;
-        let (items, _, blocks) =
+        let (items, _, blocks, _diag) =
             parse_rule_list(&obj, html, "https://x.example.com/c/nv-1", "tv_x", 1);
         assert_eq!(blocks, 0);
         assert_eq!(items.len(), 1);
@@ -5068,7 +5814,7 @@ mod tests {
             "数组":"<li class=\"item\">&&</li>","标题":"title=\"&&\"",
             "图片":"src=\"&&\"","链接":"href=\"&&\"","副标题":"<span class=\"rm\">&&</span>"}"#;
         let obj = rule_object(rule).unwrap();
-        let (items, _, blocks) = parse_rule_list(
+        let (items, _, blocks, _diag) = parse_rule_list(
             &obj,
             DEMO_PAGE_WITH_FOOTER_LOGOS,
             "https://live.example.com/cate/nv-1.html",
@@ -5090,7 +5836,7 @@ mod tests {
         let rule = r#"{"主页url":"https://live.example.com","分类url":"/cate/{cateId}-{catePg}.html",
             "数组":"<span class=\"rm\">&&</span>","标题":"data-nope=\"&&\"","链接":"data-nope2=\"&&\""}"#;
         let obj = rule_object(rule).unwrap();
-        let (items, _, blocks) = parse_rule_list(
+        let (items, _, blocks, _diag) = parse_rule_list(
             &obj,
             DEMO_PAGE_WITH_FOOTER_LOGOS,
             "https://live.example.com/cate/nv-1.html",
@@ -5110,7 +5856,7 @@ mod tests {
             r#"{"主页url":"https://live.example.com","分类url":"/cate/{cateId}-{catePg}.html"}"#,
         )
         .unwrap();
-        let (items, _, blocks) = parse_rule_list(
+        let (items, _, blocks, _diag) = parse_rule_list(
             &obj,
             DEMO_PAGE_WITH_FOOTER_LOGOS,
             "https://live.example.com/cate/nv-1.html",
@@ -5129,7 +5875,7 @@ mod tests {
                 "数组":"<li class=\"no-such-class\">&&</li>"}"#,
         )
         .unwrap();
-        let (items, _, blocks) = parse_rule_list(
+        let (items, _, blocks, _diag) = parse_rule_list(
             &obj,
             DEMO_PAGE_WITH_FOOTER_LOGOS,
             "https://live.example.com/cate/nv-1.html",
@@ -5144,7 +5890,7 @@ mod tests {
         let only_logos = r#"<div class="bottom"><a href="https://rta.example.org/"><img src="/rta-logo.png" alt="rta-logo.png"></a>
             <a href="https://asacp.example.org/"><img src="/asacp.png" alt="asacp"></a></div>"#;
         let obj = rule_object(r#"{"主页url":"https://live.example.com"}"#).unwrap();
-        let (items, _, _) =
+        let (items, _, _, _diag) =
             parse_rule_list(&obj, only_logos, "https://live.example.com/cate/nv-1.html", "tv_x", 1);
         assert!(items.is_empty(), "{items:?}");
     }
@@ -5158,7 +5904,7 @@ mod tests {
         let page = r#"{"code":0,"data":{"list":[
             {"name":"主播甲","cover":"//img.example.com/1.jpg","url":"/room/1","status":"直播中"},
             {"name":"主播乙","cover":"/img/2.jpg","url":"/room/2","status":"回放"}]}}"#;
-        let (items, _, blocks) =
+        let (items, _, blocks, _diag) =
             parse_rule_list(&obj, page, "https://api.example.com/api/list?cate=nv&pg=1", "tv_x", 1);
         assert_eq!(blocks, 2);
         assert_eq!(items.len(), 2);
@@ -5172,7 +5918,7 @@ mod tests {
             "标题":"title","图片":"pic","链接":"id"}"#;
         let obj = rule_object(rule).unwrap();
         let page = r#"{"data":{"items":[{"title":"片一","pic":"/p1.jpg","id":12345}]}}"#;
-        let (items, _, _) =
+        let (items, _, _, _diag) =
             parse_rule_list(&obj, page, "https://api.example.com/list", "tv_x", 1);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, "12345");
@@ -5185,7 +5931,7 @@ mod tests {
             "数组":".rooms&&li","标题":"a&&title","图片":"img&&data-src","链接":"a&&href",
             "副标题":".rm&&Text"}"#;
         let obj = rule_object(rule).unwrap();
-        let (items, _, blocks) = parse_rule_list(
+        let (items, _, blocks, _diag) = parse_rule_list(
             &obj,
             DEMO_PAGE_WITH_FOOTER_LOGOS,
             "https://x.example.com/c/nv-1",
@@ -5208,7 +5954,7 @@ mod tests {
             <a href="/v/1" title="片一"><img data-src="/p1.jpg"></a></div>
             <div class="card"><div class="thumb"></div>
             <a href="/v/2" title="片二"><img data-src="/p2.jpg"></a></div>"#;
-        let (items, _, blocks) =
+        let (items, _, blocks, _diag) =
             parse_rule_list(&obj, html, "https://x.example.com/c/1-1", "tv_x", 1);
         assert_eq!(blocks, 2);
         assert_eq!(items.len(), 2, "{items:?}");
@@ -5293,6 +6039,129 @@ mod tests {
         assert_eq!(items[0].cover, "https://img.example.com/1.jpg");
         assert_eq!(items[1].title, "主播乙");
         assert!(salvage_spider_items(&json!({"list": []}), "tv_x").is_empty());
+    }
+
+
+    #[test]
+    fn extract_rule_spelling_variants() {
+        // Attribute order / extra attrs / single quotes / no quotes:
+        // rule spelled one way, page another.
+        let page = r#"<ul>
+            <li data-id="1" class='item hot'><a title='主播甲' href=/room/1><img data-src='/c1.jpg'></a></li>
+            <li class="hot item" data-id="2"><a href="/room/2" title="主播乙"><img src="/c2.jpg"></a></li>
+        </ul>"#;
+        assert_eq!(extract_rule_all(page, r#"<li class="item">&&</li>"#).len(), 2);
+        assert_eq!(extract_rule_all(page, "<li class='item'>&&</li>").len(), 2);
+        assert_eq!(extract_rule_all(page, "<li class=item>&&</li>").len(), 2);
+        // Bare opening-tag 数组.
+        assert_eq!(extract_rule_all(page, r#"<li class="item">"#).len(), 2);
+        // Double-escaped quotes in the rule.
+        assert_eq!(
+            extract_rule_all(page, r#"<li class=\"item\">&&</li>"#).len(),
+            2
+        );
+        // Wildcard attribute middle.
+        assert_eq!(
+            extract_rule_all(page, r#"<li *class="item*">&&</li>"#).len(),
+            2
+        );
+        // || alternatives: first spelling that yields wins.
+        assert_eq!(
+            extract_rule_all(page, r#"<li class="nope">&&</li>||<li class="item">&&</li>"#).len(),
+            2
+        );
+        // Replacement ops, stacked.
+        assert_eq!(
+            extract_rule_first(page, r#"title="&&"[替换:主播#房间]"#).as_deref(),
+            Some("房间乙")
+        );
+        assert_eq!(
+            extract_rule_first(page, r#"title='&&'[主播>>房间][甲#乙]"#).as_deref(),
+            Some("房间乙")
+        );
+        // drpy/jsoup positional pseudo-classes.
+        assert_eq!(extract_rule_first(page, "li.item:eq(1) a&&title").as_deref(), Some("主播乙"));
+        assert_eq!(extract_rule_first(page, "li.item:first a@title").as_deref(), Some("主播甲"));
+        assert_eq!(extract_rule_first(page, "li.item:last a@title").as_deref(), Some("主播乙"));
+        assert_eq!(extract_rule_all(page, "li.item:gt(0)").len(), 1);
+        assert_eq!(extract_rule_all(page, "li.item:lt(1)").len(), 1);
+        assert_eq!(extract_rule_all(page, "li.item:even").len(), 1);
+        assert_eq!(extract_rule_all(page, "li.item:odd").len(), 1);
+        // Selector && selector with pseudo on the inner side.
+        assert_eq!(extract_rule_all(page, "ul&&li:eq(0)").len(), 1);
+        // Regex with alternation group / named-ish shapes.
+        let html = r#"<div class="vod"><a href="/v/1">片一</a></div><div class="other"><a href="/v/2">片二</a></div>"#;
+        assert_eq!(
+            extract_rule_all(html, r#"<div class="(?:vod|other)">(.*?)</div>"#).len(),
+            2
+        );
+        assert_eq!(
+            extract_rule_first(html, r#"href="(/v/\d+)""#).as_deref(),
+            Some("/v/1")
+        );
+        // * placeholder field = fragment text.
+        assert_eq!(
+            extract_rule_first("<span>直播中</span>", "*").as_deref(),
+            Some("直播中")
+        );
+    }
+
+    #[test]
+    fn array_zero_degrades_to_ancestor_inference_and_heuristic() {
+        // 数组 rule matches nothing (site renamed its classes), but
+        // the page has repeated cards: ancestor inference recovers
+        // them, footer logos stay out, diagnostic carries counts
+        // without the rule text or any address.
+        let rule = r#"{"主页url":"https://live.example.com","分类url":"/cate/{cateId}-{catePg}.html",
+            "数组":"<section class=\"old-list\">&&</section>","标题":"title=\"&&\"",
+            "图片":"data-src=\"&&\"","链接":"href=\"&&\""}"#;
+        let obj = rule_object(rule).unwrap();
+        let page = r#"<html><body><main>
+            <article class="room-card"><a href="/room/1" title="主播甲"><img data-src="/c1.jpg"></a><p>直播中</p></article>
+            <article class="room-card"><a href="/room/2" title="主播乙"><img data-src="/c2.jpg"></a><p>回放</p></article>
+            <article class="room-card"><a href="/room/3" title="主播丙"><img data-src="/c3.jpg"></a><p>直播中</p></article>
+            </main><footer><a href="https://rta.example.org/"><img src="/rta-logo.png" alt="rta-logo"></a></footer>
+            </body></html>"#;
+        let (items, _, blocks, diag) =
+            parse_rule_list(&obj, page, "https://live.example.com/cate/nv-1.html", "tv_x", 1);
+        assert_eq!(blocks, 0);
+        assert_eq!(items.len(), 3, "{items:?} diag={diag}");
+        assert_eq!(items[0].title, "主播甲");
+        assert_eq!(items[0].cover, "https://live.example.com/c1.jpg");
+        assert!(diag.contains("数组规则字面标签切分"), "{diag}");
+        assert!(diag.contains("数组块 0 个"), "{diag}");
+        assert!(diag.contains("页面 a 4 个/img 4 个"), "{diag}");
+        assert!(diag.contains("推断候选"), "{diag}");
+        assert!(!diag.contains("live.example.com"), "{diag}");
+        assert!(!diag.contains("old-list"), "{diag}");
+
+        // Sibling-image / background-image cards + data-href cards:
+        // heuristic territory when inference cannot group.
+        let obj = rule_object(r#"{"主页url":"https://x.example.com"}"#).unwrap();
+        let page = r#"<div class="wrap">
+            <div class="cell"><img data-src="/p1.jpg"><a href="/v/1" title="片一">片一</a><span>更新至9集</span></div>
+            <div class="cell"><span style="background-image:url(/p2.jpg)"></span><a href="/v/2" title="片二">片二</a></div>
+            </div>"#;
+        let (items, _, _, diag) =
+            parse_rule_list(&obj, page, "https://x.example.com/c/1", "tv_x", 1);
+        assert_eq!(items.len(), 2, "{items:?} diag={diag}");
+        assert_eq!(items[1].cover, "https://x.example.com/p2.jpg");
+
+        let page = r#"<div data-href="/room/9" title="房间九"><img data-src="/c9.jpg"><span>房间九</span></div>
+                      <div data-url="/room/10" title="房间十"><img src="/c10.jpg"><span>房间十</span></div>"#;
+        let (items, _, _, _) =
+            parse_rule_list(&obj, page, "https://x.example.com/c/1", "tv_x", 1);
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert_eq!(items[0].id, "https://x.example.com/room/9");
+    }
+
+    #[test]
+    fn array_rule_shape_diag_kinds() {
+        assert_eq!(array_rule_shape(None), "无数组规则");
+        assert!(array_rule_shape(Some(".list&&li")).starts_with("数组规则选择器配对"));
+        assert!(array_rule_shape(Some("$.data.list[*]")).starts_with("数组规则JSON路径"));
+        assert!(array_rule_shape(Some(".a||.b")).starts_with("数组规则备选规则"));
+        assert!(array_rule_shape(Some("<li>(.*?)</li>")).starts_with("数组规则正则"));
     }
 
     #[tokio::test]
@@ -5415,6 +6284,29 @@ mod tests {
             .expect("engine play sniff");
         assert_eq!(url, "https://cdn.example.com/live/1.m3u8?token=abc");
         assert!(headers.contains_key("Referer"));
+
+        // Same mock site, other 数组 spellings: selector pair,
+        // tolerant tag (extra class on the page side is the item
+        // class itself), || alternative, regex.
+        for array_rule in [
+            "body&&div.item",
+            "<div class='item'>&&</div>",
+            "<div class=\"nope\">&&</div>||<div class=\"item\">&&</div>",
+            "<div class=\"item\">(.*?)</div>",
+            "div.item:eq(0)||div.item",
+        ] {
+            let mut variant = site.clone();
+            let mut rule_obj: Value = serde_json::from_str(&variant.ext).unwrap();
+            rule_obj["数组"] = json!(array_rule);
+            variant.ext = rule_obj.to_string();
+            variant.key = format!("tv_xbpq_{}", array_rule.len());
+            let category = runtime
+                .category(&variant, "nv", 1)
+                .await
+                .unwrap_or_else(|e| panic!("array spelling {array_rule}: {e}"));
+            assert!(!category.items.is_empty(), "array spelling {array_rule}");
+            assert_eq!(category.items[0].title, "主播甲", "array spelling {array_rule}");
+        }
 
         // Empty category carries diagnostics, never generic copy.
         let err = runtime
