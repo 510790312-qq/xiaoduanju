@@ -693,206 +693,350 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
   /// shown), and the 测速 button probes every currently displayed
   /// entry's domain via the Rust core (5s timeout, 8 at a time) —
   /// picking a site stays possible while a probe run is in flight.
-  Future<void> _openSitePicker(
-    IdjColors c,
-    AppController ctrl,
-    List<MacCmsSite> sites,
-    List<LivePlaylistSource> liveSources,
-  ) async {
-    final configId = _selectedConfigId(ctrl);
-    final currentSiteKey = _currentVodSite(ctrl)?.key;
-    final currentLiveIdx = liveSources.isEmpty
-        ? -1
-        : _selectedSourceIdx.clamp(0, liveSources.length - 1);
+  Future<void> _openSitePicker(IdjColors c, AppController ctrl) async {
     var query = '';
     var dialogOpen = true;
     final hidden = {...ctrl.settings.tvboxHiddenKinds};
     final searchCtrl = TextEditingController();
-    // Categories actually present in this config, with total counts.
-    final kindCounts = <String, int>{};
-    for (final s in sites) {
-      kindCounts.update(_pickerKindOf(s), (v) => v + 1, ifAbsent: () => 1);
-    }
-    if (liveSources.isNotEmpty) kindCounts['live'] = liveSources.length;
-    final categories = [
-      for (final (kind, label) in _kPickerKinds)
-        if ((kindCounts[kind] ?? 0) > 0) (kind, label, kindCounts[kind]!),
-    ];
 
     await showDialog<void>(
       context: context,
       builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (dialogContext, setDialogState) {
-            void refresh() {
-              if (dialogOpen) setDialogState(() {});
-            }
-
-            void toggleKind(String kind) {
-              setDialogState(() {
-                if (hidden.contains(kind)) {
-                  hidden.remove(kind);
-                } else {
-                  hidden.add(kind);
+        return ListenableBuilder(
+          listenable: ctrl,
+          builder: (dialogContext, _) {
+            return StatefulBuilder(
+              builder: (dialogContext, setDialogState) {
+                void refresh() {
+                  if (dialogOpen) setDialogState(() {});
                 }
-              });
-              final ordered = [
-                for (final (k, _) in _kPickerKinds)
-                  if (hidden.contains(k)) k,
-              ];
-              unawaited(
-                ctrl.updateSettings(
-                  ctrl.settings.copyWith(tvboxHiddenKinds: ordered),
-                ),
-              );
-            }
 
-            final q = query.trim().toLowerCase();
-            final shownSites = sites
-                .where(
-                  (s) =>
-                      !hidden.contains(_pickerKindOf(s)) &&
-                      (q.isEmpty || s.name.toLowerCase().contains(q)),
-                )
-                .toList();
-            final shownLives = <(int, LivePlaylistSource)>[
-              for (int i = 0; i < liveSources.length; i++)
-                if (!hidden.contains('live') &&
-                    (q.isEmpty || liveSources[i].name.toLowerCase().contains(q)))
-                  (i, liveSources[i]),
-            ];
-            final grouped = <String, List<MacCmsSite>>{};
-            for (final s in shownSites) {
-              grouped.putIfAbsent(_pickerKindOf(s), () => []).add(s);
-            }
-            final hiddenPresent = categories.where((e) => hidden.contains(e.$1)).length;
-            final probeTargets = <(String, Map<String, dynamic>)>[
-              for (final s in shownSites) (s.key, {'key': s.key}),
-              for (final (_, src) in shownLives) ('live:${src.id}', {'liveId': src.id}),
-            ];
+                // Recomputed on every rebuild (the dialog listens to the
+                // controller below) so switching / refreshing / deleting
+                // an imported config inside the menu updates the site
+                // list in place.
+                final sites = _vodSites(ctrl);
+                final liveSources = _liveSources(ctrl);
+                final configId = _selectedConfigId(ctrl);
+                final currentSiteKey = _currentVodSite(ctrl)?.key;
+                final currentLiveIdx = liveSources.isEmpty
+                    ? -1
+                    : _selectedSourceIdx.clamp(0, liveSources.length - 1);
+                // Categories actually present in this config, with counts.
+                final kindCounts = <String, int>{};
+                for (final s in sites) {
+                  kindCounts.update(_pickerKindOf(s), (v) => v + 1, ifAbsent: () => 1);
+                }
+                if (liveSources.isNotEmpty) kindCounts['live'] = liveSources.length;
+                final categories = [
+                  for (final (kind, label) in _kPickerKinds)
+                    if ((kindCounts[kind] ?? 0) > 0) (kind, label, kindCounts[kind]!),
+                ];
 
-            return Dialog(
-              backgroundColor: Colors.transparent,
-              child: YMDockSurface(
-                radius: 24,
-                padding: const EdgeInsets.all(24),
-                child: SizedBox(
-                  width: 560,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
+                void toggleKind(String kind) {
+                  setDialogState(() {
+                    if (hidden.contains(kind)) {
+                      hidden.remove(kind);
+                    } else {
+                      hidden.add(kind);
+                    }
+                  });
+                  final ordered = [
+                    for (final (k, _) in _kPickerKinds)
+                      if (hidden.contains(k)) k,
+                  ];
+                  unawaited(
+                    ctrl.updateSettings(
+                      ctrl.settings.copyWith(tvboxHiddenKinds: ordered),
+                    ),
+                  );
+                }
+
+                final q = query.trim().toLowerCase();
+                final shownSites = sites
+                    .where(
+                      (s) =>
+                          !hidden.contains(_pickerKindOf(s)) &&
+                          (q.isEmpty || s.name.toLowerCase().contains(q)),
+                    )
+                    .toList();
+                final shownLives = <(int, LivePlaylistSource)>[
+                  for (int i = 0; i < liveSources.length; i++)
+                    if (!hidden.contains('live') &&
+                        (q.isEmpty || liveSources[i].name.toLowerCase().contains(q)))
+                      (i, liveSources[i]),
+                ];
+                final grouped = <String, List<MacCmsSite>>{};
+                for (final s in shownSites) {
+                  grouped.putIfAbsent(_pickerKindOf(s), () => []).add(s);
+                }
+                final hiddenPresent = categories.where((e) => hidden.contains(e.$1)).length;
+                final probeTargets = <(String, Map<String, dynamic>)>[
+                  for (final s in shownSites) (s.key, {'key': s.key}),
+                  for (final (_, src) in shownLives) ('live:${src.id}', {'liveId': src.id}),
+                ];
+
+                return Dialog(
+                  backgroundColor: Colors.transparent,
+                  child: YMDockSurface(
+                    radius: 24,
+                    padding: const EdgeInsets.all(24),
+                    child: SizedBox(
+                      width: 560,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Container(
-                            width: 36,
-                            height: 36,
-                            decoration: BoxDecoration(
-                              color: c.accentSoft,
-                              borderRadius: BorderRadius.circular(11),
-                            ),
-                            child: Icon(Icons.menu_rounded, color: c.accent, size: 20),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '选择要观看的网站',
-                                  style: TextStyle(
-                                    color: c.text,
-                                    fontSize: 17,
-                                    fontWeight: FontWeight.w800,
-                                  ),
+                          Row(
+                            children: [
+                              Container(
+                                width: 36,
+                                height: 36,
+                                decoration: BoxDecoration(
+                                  color: c.accentSoft,
+                                  borderRadius: BorderRadius.circular(11),
                                 ),
-                                Text(
-                                  configId == null
-                                      ? '尚未导入配置'
-                                      : '当前配置「${_configName(ctrl, configId)}」· ${sites.length} 个站点 · ${liveSources.length} 个直播列表${hiddenPresent > 0 ? ' · 已隐藏 $hiddenPresent 类' : ''}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(color: c.secondary, fontSize: 11.5),
-                                ),
-                              ],
-                            ),
-                          ),
-                          IconButton(
-                            visualDensity: VisualDensity.compact,
-                            onPressed: () => Navigator.of(dialogContext).pop(),
-                            icon: Icon(Icons.close_rounded, color: c.secondary, size: 20),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 14),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: YMTextField(
-                              controller: searchCtrl,
-                              placeholder: '搜索网站 / 直播列表…',
-                              leadingIcon: Icons.search_rounded,
-                              onChanged: (v) => setDialogState(() => query = v),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          _probeButton(
-                            c,
-                            enabled: _probeRunning || probeTargets.isNotEmpty,
-                            onTap: () {
-                              if (_probeRunning) {
-                                _stopSiteProbe(refresh);
-                              } else {
-                                unawaited(_runSiteProbe(probeTargets, refresh));
-                              }
-                            },
-                          ),
-                        ],
-                      ),
-                      if (categories.isNotEmpty) ...[
-                        const SizedBox(height: 12),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            for (final (kind, label, count) in categories)
-                              _kindChip(
-                                c,
-                                label: label,
-                                count: count,
-                                shown: !hidden.contains(kind),
-                                onTap: () => toggleKind(kind),
+                                child: Icon(Icons.menu_rounded, color: c.accent, size: 20),
                               ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '选择要观看的网站',
+                                      style: TextStyle(
+                                        color: c.text,
+                                        fontSize: 17,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    Text(
+                                      configId == null
+                                          ? '尚未导入配置'
+                                          : '当前配置「${_configName(ctrl, configId)}」· ${sites.length} 个站点 · ${liveSources.length} 个直播列表${hiddenPresent > 0 ? ' · 已隐藏 $hiddenPresent 类' : ''}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(color: c.secondary, fontSize: 11.5),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                onPressed: () => Navigator.of(dialogContext).pop(),
+                                icon: Icon(Icons.close_rounded, color: c.secondary, size: 20),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 14),
+                          // 已导入配置移到菜单内、搜索框上方：点卡片
+                          // 切换配置（只显示该配置内容），刷新/删除
+                          // 仍在卡片上；切换后下方站点列表即时更新。
+                          Text(
+                            '已导入配置（点击切换，只显示该配置的内容）',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: c.secondary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          if (ctrl.tvboxConfigs.isEmpty && !_hasLegacy(ctrl))
+                            Text(
+                              '尚未导入配置，请用页面上的导入入口添加',
+                              style: TextStyle(color: c.tertiary, fontSize: 12),
+                            )
+                          else
+                            HorizontalWheelScrollView(
+                              height: 52,
+                              child: Row(
+                                children: [
+                                  for (final cfg in ctrl.tvboxConfigs)
+                                    Padding(
+                                      padding: const EdgeInsets.only(right: 8),
+                                      child: _buildConfigCard(
+                                        c,
+                                        ctrl,
+                                        id: cfg.id,
+                                        name: cfg.name.isEmpty ? '未命名配置' : cfg.name,
+                                        summary: cfg.summary,
+                                        selected: configId == cfg.id,
+                                        onRefresh: cfg.hasUrl
+                                            ? () => ctrl.refreshTvboxConfig(cfg.id)
+                                            : null,
+                                      ),
+                                    ),
+                                  if (_hasLegacy(ctrl))
+                                    Padding(
+                                      padding: const EdgeInsets.only(right: 8),
+                                      child: _buildConfigCard(
+                                        c,
+                                        ctrl,
+                                        id: kTvboxLegacyConfigId,
+                                        name: '旧数据（未归属）',
+                                        summary:
+                                            '${ctrl.maccmsSites.where((s) => s.belongsToConfig(kTvboxLegacyConfigId)).length} 个站点 · ${ctrl.liveSources.where((l) => l.belongsToConfig(kTvboxLegacyConfigId)).length} 个直播源 · 刷新各配置可自动归属',
+                                        selected: configId == kTvboxLegacyConfigId,
+                                        onRefresh: null,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: YMTextField(
+                                  controller: searchCtrl,
+                                  placeholder: '搜索网站 / 直播列表…',
+                                  leadingIcon: Icons.search_rounded,
+                                  onChanged: (v) => setDialogState(() => query = v),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              _probeButton(
+                                c,
+                                enabled: _probeRunning || probeTargets.isNotEmpty,
+                                onTap: () {
+                                  if (_probeRunning) {
+                                    _stopSiteProbe(refresh);
+                                  } else {
+                                    unawaited(_runSiteProbe(probeTargets, refresh));
+                                  }
+                              },
+                            ),
                           ],
                         ),
-                      ],
-                      const SizedBox(height: 10),
-                      if (shownSites.isEmpty && shownLives.isEmpty)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 28),
-                          child: Center(
-                            child: Text(
-                              sites.isEmpty && liveSources.isEmpty
-                                  ? '当前配置暂无可选择的网站，请先导入 TVBox 配置'
-                                  : q.isEmpty
-                                      ? '已隐藏全部类型，勾选上方分类即可显示'
-                                      : '没有匹配「$query」的网站${hiddenPresent > 0 ? '（部分类型已隐藏）' : ''}',
-                              style: TextStyle(color: c.secondary, fontSize: 13),
-                            ),
-                          ),
-                        )
-                      else
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxHeight: 420),
-                          child: ListView(
-                            shrinkWrap: true,
+                        if (categories.isNotEmpty) ...[
+                          const SizedBox(height: 12),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
                             children: [
-                              for (final (kind, label) in _kPickerKinds)
-                                if (kind != 'live' && (grouped[kind]?.isNotEmpty ?? false)) ...[
+                              for (final (kind, label, count) in categories)
+                                _kindChip(
+                                  c,
+                                  label: label,
+                                  count: count,
+                                  shown: !hidden.contains(kind),
+                                  onTap: () => toggleKind(kind),
+                                ),
+                            ],
+                          ),
+                        ],
+                        const SizedBox(height: 10),
+                        if (shownSites.isEmpty && shownLives.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 28),
+                            child: Center(
+                              child: Text(
+                                sites.isEmpty && liveSources.isEmpty
+                                    ? '当前配置暂无可选择的网站，请先导入 TVBox 配置'
+                                    : q.isEmpty
+                                        ? '已隐藏全部类型，勾选上方分类即可显示'
+                                        : '没有匹配「$query」的网站${hiddenPresent > 0 ? '（部分类型已隐藏）' : ''}',
+                                style: TextStyle(color: c.secondary, fontSize: 13),
+                              ),
+                            ),
+                          )
+                        else
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxHeight: 420),
+                            child: ListView(
+                              shrinkWrap: true,
+                              children: [
+                                for (final (kind, label) in _kPickerKinds)
+                                  if (kind != 'live' && (grouped[kind]?.isNotEmpty ?? false)) ...[
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 6, bottom: 6),
+                                      child: Text(
+                                        '$label · ${grouped[kind]!.length}',
+                                        style: TextStyle(
+                                          color: c.secondary,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                                    for (final site in grouped[kind]!)
+                                      ListTile(
+                                        dense: true,
+                                        contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                                        leading: Icon(
+                                          site.key == currentSiteKey
+                                              ? Icons.check_circle_rounded
+                                              : Icons.language_rounded,
+                                          size: 17,
+                                          color: site.key == currentSiteKey
+                                              ? c.accent
+                                              : site.supported
+                                                  ? c.secondary
+                                                  : c.tertiary,
+                                        ),
+                                        title: Row(
+                                          children: [
+                                            Flexible(
+                                              child: Text(
+                                                site.name,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  color: !site.supported
+                                                      ? c.tertiary
+                                                      : site.key == currentSiteKey
+                                                          ? c.accent
+                                                          : c.text,
+                                                  fontSize: 13.5,
+                                                  fontWeight: site.key == currentSiteKey
+                                                      ? FontWeight.w800
+                                                      : FontWeight.w500,
+                                                ),
+                                              ),
+                                            ),
+                                            _probeLabel(c, site.key),
+                                          ],
+                                        ),
+                                        trailing: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 5,
+                                            vertical: 1,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: (site.supported ? c.accent : c.danger)
+                                                .withValues(alpha: 0.14),
+                                            borderRadius: BorderRadius.circular(4),
+                                          ),
+                                          child: Text(
+                                            site.kindBadge,
+                                            style: TextStyle(
+                                              color: site.supported ? c.accent : c.danger,
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                        ),
+                                        onTap: () {
+                                          if (!site.supported) {
+                                            ctrl.showToast(
+                                              site.unsupportedReason ?? '该站点类型桌面端暂不支持',
+                                            );
+                                            return;
+                                          }
+                                          Navigator.of(dialogContext).pop();
+                                          _setMode(0);
+                                          _selectVodSite(site);
+                                        },
+                                      ),
+                                  ],
+                                if (shownLives.isNotEmpty) ...[
                                   Padding(
-                                    padding: const EdgeInsets.only(top: 6, bottom: 6),
+                                    padding: const EdgeInsets.only(top: 10, bottom: 6),
                                     child: Text(
-                                      '$label · ${grouped[kind]!.length}',
+                                      '直播 · ${shownLives.length}',
                                       style: TextStyle(
                                         color: c.secondary,
                                         fontSize: 12,
@@ -900,42 +1044,36 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                                       ),
                                     ),
                                   ),
-                                  for (final site in grouped[kind]!)
+                                  for (final (idx, src) in shownLives)
                                     ListTile(
                                       dense: true,
                                       contentPadding: const EdgeInsets.symmetric(horizontal: 8),
                                       leading: Icon(
-                                        site.key == currentSiteKey
+                                        idx == currentLiveIdx
                                             ? Icons.check_circle_rounded
-                                            : Icons.language_rounded,
+                                            : Icons.live_tv_rounded,
                                         size: 17,
-                                        color: site.key == currentSiteKey
-                                            ? c.accent
-                                            : site.supported
-                                                ? c.secondary
-                                                : c.tertiary,
+                                        color: idx == currentLiveIdx ? c.accent : c.secondary,
                                       ),
                                       title: Row(
                                         children: [
                                           Flexible(
                                             child: Text(
-                                              site.name,
+                                              src.channels.isNotEmpty
+                                                  ? '${src.name} (${src.channels.length})'
+                                                  : src.name,
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
-                                                color: !site.supported
-                                                    ? c.tertiary
-                                                    : site.key == currentSiteKey
-                                                        ? c.accent
-                                                        : c.text,
+                                                color: idx == currentLiveIdx ? c.accent : c.text,
                                                 fontSize: 13.5,
-                                                fontWeight: site.key == currentSiteKey
+                                                fontWeight: idx == currentLiveIdx
                                                     ? FontWeight.w800
                                                     : FontWeight.w500,
                                               ),
                                             ),
                                           ),
-                                          _probeLabel(c, site.key),
+                                          _probeLabel(c, 'live:${src.id}'),
                                         ],
                                       ),
                                       trailing: Container(
@@ -944,108 +1082,34 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                                           vertical: 1,
                                         ),
                                         decoration: BoxDecoration(
-                                          color: (site.supported ? c.accent : c.danger)
-                                              .withValues(alpha: 0.14),
+                                          color: c.accent.withValues(alpha: 0.14),
                                           borderRadius: BorderRadius.circular(4),
                                         ),
                                         child: Text(
-                                          site.kindBadge,
+                                          '直播',
                                           style: TextStyle(
-                                            color: site.supported ? c.accent : c.danger,
+                                            color: c.accent,
                                             fontSize: 10,
                                             fontWeight: FontWeight.w800,
                                           ),
                                         ),
                                       ),
                                       onTap: () {
-                                        if (!site.supported) {
-                                          ctrl.showToast(
-                                            site.unsupportedReason ?? '该站点类型桌面端暂不支持',
-                                          );
-                                          return;
-                                        }
                                         Navigator.of(dialogContext).pop();
-                                        _setMode(0);
-                                        _selectVodSite(site);
+                                        _setMode(1);
+                                        _selectLiveSource(idx, src);
                                       },
                                     ),
                                 ],
-                              if (shownLives.isNotEmpty) ...[
-                                Padding(
-                                  padding: const EdgeInsets.only(top: 10, bottom: 6),
-                                  child: Text(
-                                    '直播 · ${shownLives.length}',
-                                    style: TextStyle(
-                                      color: c.secondary,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w800,
-                                    ),
-                                  ),
-                                ),
-                                for (final (idx, src) in shownLives)
-                                  ListTile(
-                                    dense: true,
-                                    contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                                    leading: Icon(
-                                      idx == currentLiveIdx
-                                          ? Icons.check_circle_rounded
-                                          : Icons.live_tv_rounded,
-                                      size: 17,
-                                      color: idx == currentLiveIdx ? c.accent : c.secondary,
-                                    ),
-                                    title: Row(
-                                      children: [
-                                        Flexible(
-                                          child: Text(
-                                            src.channels.isNotEmpty
-                                                ? '${src.name} (${src.channels.length})'
-                                                : src.name,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              color: idx == currentLiveIdx ? c.accent : c.text,
-                                              fontSize: 13.5,
-                                              fontWeight: idx == currentLiveIdx
-                                                  ? FontWeight.w800
-                                                  : FontWeight.w500,
-                                            ),
-                                          ),
-                                        ),
-                                        _probeLabel(c, 'live:${src.id}'),
-                                      ],
-                                    ),
-                                    trailing: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 5,
-                                        vertical: 1,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: c.accent.withValues(alpha: 0.14),
-                                        borderRadius: BorderRadius.circular(4),
-                                      ),
-                                      child: Text(
-                                        '直播',
-                                        style: TextStyle(
-                                          color: c.accent,
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
-                                    ),
-                                    onTap: () {
-                                      Navigator.of(dialogContext).pop();
-                                      _setMode(1);
-                                      _selectLiveSource(idx, src);
-                                    },
-                                  ),
                               ],
-                            ],
+                            ),
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
-              ),
+              );
+              },
             );
           },
         );
@@ -1289,7 +1353,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                   ? '当前配置的点播站点均为成人站点，已按成人内容开关隐藏'
                   : configId == null
                       ? '暂无点播站点，点击下方按钮导入 TVBox 配置，或直接拖入 .json 文件'
-                      : '当前配置「${_configName(ctrl, configId)}」没有点播站点，可切换上方其他配置，或再导入带 sites 的 TVBox 配置',
+                      : '当前配置「${_configName(ctrl, configId)}」没有点播站点，可打开菜单切换其他配置，或再导入带 sites 的 TVBox 配置',
               style: TextStyle(color: c.secondary, fontSize: 14),
               textAlign: TextAlign.center,
             ),
@@ -1743,7 +1807,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                           Text(
                             _selectedConfigId(ctrl) == null
                                 ? '暂无直播列表，点击下方按钮导入 M3U / TVBox 配置，或直接拖入 .m3u / .json 文件'
-                                : '当前配置「${_configName(ctrl, _selectedConfigId(ctrl))}」没有直播列表，可切换上方其他配置，或再导入 M3U / TVBox 直播配置',
+                                : '当前配置「${_configName(ctrl, _selectedConfigId(ctrl))}」没有直播列表，可打开菜单切换其他配置，或再导入 M3U / TVBox 直播配置',
                             style: TextStyle(color: c.secondary, fontSize: 14),
                           ),
                           const SizedBox(height: 14),
@@ -2376,14 +2440,10 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     );
 
     // Standard Split Channel-List + Preview Monitor Mode.
-    // TVBox 页顶栏已去掉全局搜索栏、点播/直播按钮移到顶栏 logo 旁，内容
-    // 整体上挪填补原按钮行：顶部只留与首页文件夹条相同的 2px 间距（按
-    // 自适应顶栏高度算，小窗口也同步上挪）；原按钮行的当前配置计数并入
-    // 「已导入配置」标签行、☰ 选站与导入按钮并入配置卡片行，不再单独
-    // 占一行。无任何配置时两行一起省略，站点条/空状态（含导入按钮）
-    // 直接顶到顶栏下。
+    // 已导入配置列表已移入 ☰ 菜单弹窗（搜索框上方）；页面上只剩
+    // 当前配置计数 + ☰ 菜单入口 + 导入入口一行，整体上挪贴近顶栏
+    // （顶部只留 2px 间距），站点条/分类/海报墙随之上移。
     final metrics = IdjLayout.of(context);
-    final hasConfigs = ctrl.tvboxConfigs.isNotEmpty || _hasLegacy(ctrl);
     return Focus(
       focusNode: _focusNode,
       onKeyEvent: (n, e) => _handleKey(n, e, filtered),
@@ -2392,102 +2452,44 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (hasConfigs) ...[
-              Row(
-                children: [
-                  // Small windows: the label shortens first and the
-                  // count ellipsizes; nothing overlaps.
-                  Flexible(
-                    child: Text(
-                      metrics.compact ? '已导入配置' : '已导入配置（点击切换，只显示该配置的内容）',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: c.secondary, fontSize: 12, fontWeight: FontWeight.w800),
-                    ),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    selectedConfigId == null
+                        ? 'TVBox 与直播'
+                        : '当前「${_configName(ctrl, selectedConfigId)}」· ${vodSites.length} 个点播站点 · ${liveSources.length} 个直播列表',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: c.secondary, fontSize: 12.5, fontWeight: FontWeight.w600),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    flex: 2,
-                    child: Text(
-                      selectedConfigId == null
-                          ? 'TVBox 与直播'
-                          : '当前「${_configName(ctrl, selectedConfigId)}」· ${vodSites.length} 个点播站点 · ${liveSources.length} 个直播列表',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: c.secondary, fontSize: 12.5, fontWeight: FontWeight.w600),
-                    ),
+                ),
+                const SizedBox(width: 12),
+                YMControlSurface(
+                  radius: 999,
+                  width: 36,
+                  height: 34,
+                  tooltip: '选择要观看的网站',
+                  onTap: () => _openSitePicker(c, ctrl),
+                  child: Center(
+                    child: Icon(Icons.menu_rounded, size: 18, color: c.text),
                   ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              // ☰ 选站 / 导入与配置卡片同一行（卡片区横向滚动让位），
-              // 不再单独占高，站点条/分类/海报墙整段上挪填满原按钮行。
-              Row(
-                children: [
-                  Expanded(
-                    child: HorizontalWheelScrollView(
-                      height: 52,
-                      child: Row(
-                        children: [
-                          for (final cfg in ctrl.tvboxConfigs)
-                            Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: _buildConfigCard(
-                                c,
-                                ctrl,
-                                id: cfg.id,
-                                name: cfg.name.isEmpty ? '未命名配置' : cfg.name,
-                                summary: cfg.summary,
-                                selected: selectedConfigId == cfg.id,
-                                onRefresh: cfg.hasUrl ? () => ctrl.refreshTvboxConfig(cfg.id) : null,
-                              ),
-                            ),
-                          if (_hasLegacy(ctrl))
-                            Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: _buildConfigCard(
-                                c,
-                                ctrl,
-                                id: kTvboxLegacyConfigId,
-                                name: '旧数据（未归属）',
-                                summary:
-                                    '${ctrl.maccmsSites.where((s) => s.belongsToConfig(kTvboxLegacyConfigId)).length} 个站点 · ${ctrl.liveSources.where((l) => l.belongsToConfig(kTvboxLegacyConfigId)).length} 个直播源 · 刷新各配置可自动归属',
-                                selected: selectedConfigId == kTvboxLegacyConfigId,
-                                onRefresh: null,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  YMControlSurface(
-                    radius: 999,
-                    width: 36,
-                    height: 34,
-                    tooltip: '选择要观看的网站',
-                    onTap: () => _openSitePicker(c, ctrl, vodSites, liveSources),
-                    child: Center(
-                      child: Icon(Icons.menu_rounded, size: 18, color: c.text),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  // Small windows: import drops to 「导入」 (full text in
-                  // the tooltip); ☰/导入 stay fixed-size and tappable,
-                  // the config cards scroll in the remaining width.
-                  YMAsyncButton(
-                    label: metrics.veryCompact ? '导入' : '导入直播源 / TVBox',
-                    tooltip: '导入直播源 / TVBox',
-                    icon: Icons.add_rounded,
-                    filled: true,
-                    height: 34,
-                    loading: ctrl.importingSource,
-                    onPressed: _openAddLiveDialog,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-            ],
+                ),
+                const SizedBox(width: 8),
+                // Small windows: import drops to 「导入」 (full text in
+                // the tooltip); ☰/导入 stay fixed-size and tappable.
+                YMAsyncButton(
+                  label: metrics.veryCompact ? '导入' : '导入直播源 / TVBox',
+                  tooltip: '导入直播源 / TVBox',
+                  icon: Icons.add_rounded,
+                  filled: true,
+                  height: 34,
+                  loading: ctrl.importingSource,
+                  onPressed: _openAddLiveDialog,
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
             Expanded(
               child: mode == 0
                   ? _buildVodPane(c, ctrl, vodSites)

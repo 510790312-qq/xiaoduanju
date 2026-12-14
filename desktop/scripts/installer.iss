@@ -35,7 +35,8 @@ UsePreviousAppDir=yes
 CloseApplications=force
 CloseApplicationsFilter=Xduanju.exe
 RestartApplications=yes
-UninstallDisplayIcon={app}\Xduanju.exe
+SetupIconFile=..\windows\runner\resources\app_icon.ico
+UninstallDisplayIcon={app}\Xduanju.exe,0
 VersionInfoVersion={#AppVersion}.0
 ; Allow seamless downgrade / rollback over a newer version
 DisableWelcomePage=no
@@ -50,8 +51,8 @@ Name: "desktopicon"; Description: "创建桌面快捷方式 (Create a desktop sh
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\X短剧"; Filename: "{app}\Xduanju.exe"
-Name: "{autodesktop}\X短剧"; Filename: "{app}\Xduanju.exe"; Tasks: desktopicon
+Name: "{autoprograms}\X短剧"; Filename: "{app}\Xduanju.exe"; IconFilename: "{app}\Xduanju.exe"; IconIndex: 0
+Name: "{autodesktop}\X短剧"; Filename: "{app}\Xduanju.exe"; IconFilename: "{app}\Xduanju.exe"; IconIndex: 0; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Xduanju.exe"; Description: "立即启动 X短剧"; Flags: nowait postinstall skipifsilent
