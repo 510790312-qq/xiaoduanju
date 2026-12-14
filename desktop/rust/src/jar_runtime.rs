@@ -1075,6 +1075,18 @@ impl JarRuntime {
         let (html, final_url, fetch_diag) = fetch_rule_page(url, obj).await?;
         let (mut items, pagecount, _blocks, list_diag) =
             parse_rule_list_prefixed(obj, &html, &final_url, &site.key, page, prefix);
+        let mut list_diag = list_diag;
+        if items.is_empty() {
+            // SPA shell: the list loads from a JSON API the page
+            // script calls. Discover same-site list endpoints and
+            // try them (GET, rule headers) before giving up.
+            let (api_items, api_diag) =
+                self.api_discovery_items(site, obj, &html, &final_url).await;
+            if !api_diag.is_empty() {
+                list_diag = format!("{list_diag}，{api_diag}");
+            }
+            items = api_items;
+        }
         for it in &mut items {
             it.cover = self.rewrite_cover(site, &it.cover);
         }
@@ -2251,6 +2263,44 @@ impl JarRuntime {
     /// page+1 while a {catePg} template keeps yielding items, else
     /// 1) and a UI-safe fetch diagnostic (status / bytes / block
     /// count — never the address). `Err` carries the diagnostic.
+    /// API discovery for SPA-shell category pages: same-site list
+    /// endpoints named in the page scripts, fetched GET with the
+    /// rule headers and mined for a JSON item list. Failures are
+    /// silent (diagnostic counts only, never an address).
+    async fn api_discovery_items(
+        &self,
+        site: &MacCmsSite,
+        obj: &serde_json::Map<String, Value>,
+        html: &str,
+        page_url: &str,
+    ) -> (Vec<MediaItem>, String) {
+        let urls = discover_api_urls(html, page_url);
+        if urls.is_empty() {
+            return (Vec::new(), String::new());
+        }
+        let mut tried = 0usize;
+        for url in &urls {
+            tried += 1;
+            let Ok((body, final_url, _)) = fetch_rule_page(url, obj).await else {
+                continue;
+            };
+            let (mut items, _) = match parse_json_page(&body) {
+                Some(json) => json_items_from_value(&json, &final_url, &site.key, Some(obj)),
+                None => embedded_json_items(&body, &final_url, &site.key, Some(obj)),
+            };
+            if !items.is_empty() {
+                for it in &mut items {
+                    it.cover = self.rewrite_cover(site, &it.cover);
+                }
+                return (
+                    items,
+                    format!("接口发现尝试 {tried} 个，命中列表"),
+                );
+            }
+        }
+        (Vec::new(), format!("接口发现尝试 {tried} 个，未命中"))
+    }
+
     async fn host_rule_category(
         &self,
         site: &MacCmsSite,
@@ -2296,6 +2346,15 @@ impl JarRuntime {
         let (html, final_url, fetch_diag) = fetch_rule_page(url, obj).await?;
         let (mut items, pagecount, _blocks, list_diag) =
             parse_rule_list(obj, &html, &final_url, &site.key, page);
+        let mut list_diag = list_diag;
+        if items.is_empty() {
+            let (api_items, api_diag) =
+                self.api_discovery_items(site, obj, &html, &final_url).await;
+            if !api_diag.is_empty() {
+                list_diag = format!("{list_diag}，{api_diag}");
+            }
+            items = api_items;
+        }
         for it in &mut items {
             it.cover = self.rewrite_cover(site, &it.cover);
         }
@@ -2658,6 +2717,7 @@ fn parse_rule_list_prefixed(
     );
     let mut inferred_candidates = 0usize;
     let mut heuristic_candidates = 0usize;
+    let mut embedded_candidates = 0usize;
 
     if items.is_empty() && (array_rule.is_none() || block_count == 0) {
         // 数组 cut nothing on a page that plainly has content:
@@ -2718,6 +2778,15 @@ fn parse_rule_list_prefixed(
         }
     }
 
+    if items.is_empty() && (array_rule.is_none() || block_count == 0) && json_page.is_none() {
+        // 3) Embedded JSON mining: a big page with few <img> keeps
+        //    its list in SSR state (window.__NUXT__/__NEXT_DATA__,
+        //    var list = [...]) instead of DOM cards.
+        let (embedded, candidates) = embedded_json_items(html, page_url, site_key, Some(obj));
+        embedded_candidates = candidates;
+        items = embedded;
+    }
+
     let pagecount = rule_pagecount(obj, html).unwrap_or_else(|| {
         let has_pg = rule_cate_url_template(obj)
             .is_some_and(|t| t.contains("{catePg}") || t.contains("{page}") || t.contains("{pg}"));
@@ -2729,7 +2798,7 @@ fn parse_rule_list_prefixed(
     });
     let (a_count, img_count) = page_anchor_img_counts(html);
     let diag = format!(
-        "{}，数组块 {block_count} 个，页面 a {a_count} 个/img {img_count} 个，推断候选 {inferred_candidates} 个，启发式候选 {heuristic_candidates} 个",
+        "{}，数组块 {block_count} 个，页面 a {a_count} 个/img {img_count} 个，推断候选 {inferred_candidates} 个，启发式候选 {heuristic_candidates} 个，内嵌JSON候选 {embedded_candidates} 个",
         array_rule_shape(array_rule)
     );
     (items, pagecount.max(page), block_count, diag)
@@ -3313,6 +3382,428 @@ fn json_heuristic_blocks(root: &Value) -> Vec<String> {
     find(root, 0).unwrap_or_default()
 }
 
+/// Script bodies of a page (SSR state lives here), capped so a
+/// pathological page cannot blow the scan budget.
+fn script_texts(html: &str) -> Vec<String> {
+    let Ok(sel) = scraper::Selector::parse("script") else {
+        return Vec::new();
+    };
+    let doc = scraper::Html::parse_document(html);
+    let mut out = Vec::new();
+    let mut total = 0usize;
+    for el in doc.select(&sel) {
+        let text: String = el.text().collect();
+        if text.trim().len() < 20 {
+            continue;
+        }
+        total += text.len();
+        if total > 4 * 1024 * 1024 {
+            break;
+        }
+        out.push(text);
+        if out.len() >= 64 {
+            break;
+        }
+    }
+    out
+}
+
+/// End offset (exclusive) of the balanced `{…}`/`[…]` starting at
+/// `start`, string- and escape-aware (both quote kinds, so JS
+/// object literals with single-quoted strings scan correctly).
+fn balanced_json_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut i = start;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            }
+        } else {
+            match b {
+                b'"' | b'\'' => quote = Some(b),
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(i + 1);
+                    }
+                    if depth < 0 {
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// JSON values embedded in page scripts: `window.__NUXT__ = {…}`,
+/// `__NEXT_DATA__`, `var list = […]`, `return {…}` (Nuxt factory),
+/// stringified JSON. Balanced-bracket extraction at assignment /
+/// argument positions, leniently parsed (unquoted keys, single
+/// quotes), attempts and values capped.
+fn embedded_json_values(html: &str) -> Vec<Value> {
+    let mut values: Vec<Value> = Vec::new();
+    for script in script_texts(html) {
+        let variants: Vec<String> = if script.contains("\\\"") {
+            vec![
+                script.clone(),
+                script.replace("\\\"", "\"").replace("\\/", "/"),
+            ]
+        } else {
+            vec![script]
+        };
+        for text in variants {
+            let trimmed = text.trim();
+            if (trimmed.starts_with('{') || trimmed.starts_with('[')) && trimmed.len() > 20 {
+                if let Some(v) = parse_json_page(trimmed) {
+                    values.push(v);
+                    continue;
+                }
+            }
+            let bytes = text.as_bytes();
+            let mut i = 0usize;
+            let mut attempts = 0usize;
+            while i < bytes.len() && attempts < 300 && values.len() < 64 {
+                let b = bytes[i];
+                if b != b'{' && b != b'[' {
+                    i += 1;
+                    continue;
+                }
+                // Only value positions: after = : ( , [ ! & | ? or
+                // the `return` keyword — not block braces.
+                let mut j = i;
+                while j > 0 && (bytes[j - 1] as char).is_whitespace() {
+                    j -= 1;
+                }
+                let prev_ok = j == 0
+                    || matches!(bytes[j - 1], b'=' | b':' | b'(' | b',' | b'[' | b'!' | b'&' | b'|' | b'?')
+                    || text[..j].trim_end().ends_with("return");
+                if !prev_ok {
+                    i += 1;
+                    continue;
+                }
+                attempts += 1;
+                let Some(end) = balanced_json_end(bytes, i) else {
+                    break;
+                };
+                let slice = &text[i..end];
+                if slice.len() > 30 && slice.contains(':') {
+                    if let Ok(v) = parse_lenient_json(slice) {
+                        if v.is_object() || v.is_array() {
+                            values.push(v);
+                            i = end;
+                            continue;
+                        }
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+    values
+}
+
+const JSON_TITLE_KEYS: &[&str] = &[
+    "title", "name", "vod_name", "room_name", "roomname", "nickname", "anchor_name",
+    "anchorname", "username", "user_name", "主播", "标题", "名称", "房间名",
+];
+const JSON_COVER_KEYS: &[&str] = &[
+    "pic", "cover", "img", "image", "vod_pic", "thumb", "thumbnail", "poster", "avatar",
+    "head", "room_pic", "cover_url", "coverurl", "pic_url", "picurl", "img_url", "imgurl",
+    "image_url", "imageurl", "snapshot", "screenshot", "preview", "封面", "图片", "头像",
+];
+const JSON_LINK_KEYS: &[&str] = &[
+    "url", "link", "href", "detail_url", "detailurl", "room_url", "roomurl", "path", "链接",
+    "地址",
+];
+const JSON_ID_KEYS: &[&str] = &[
+    "id", "room_id", "roomid", "vod_id", "anchor_id", "anchorid", "uid",
+];
+const JSON_REMARKS_KEYS: &[&str] = &[
+    "remarks", "note", "subtitle", "vod_remarks", "status", "副标题", "备注", "状态", "online",
+    "viewers", "heat", "hot", "popularity", "观众", "热度", "category", "type_name", "area",
+];
+
+fn normalize_json_key(key: &str) -> String {
+    key.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || !c.is_ascii())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+/// One entry field by variant names (key match ignores case and
+/// `_`/`-`), looking into one level of nested objects
+/// (`{room: {title: …}}`, `{vod: {…}}`).
+fn json_entry_field(obj: &serde_json::Map<String, Value>, names: &[&str]) -> Option<String> {
+    let wanted: Vec<String> = names.iter().map(|n| normalize_json_key(n)).collect();
+    let lookup = |map: &serde_json::Map<String, Value>| -> Option<String> {
+        for (k, v) in map {
+            if wanted.contains(&normalize_json_key(k)) {
+                if let Some(s) = json_scalar(v) {
+                    return Some(s);
+                }
+            }
+        }
+        None
+    };
+    lookup(obj).or_else(|| {
+        obj.values()
+            .filter_map(|v| v.as_object())
+            .find_map(|nested| lookup(nested))
+    })
+}
+
+/// Poster-wall items from the best item array inside a JSON value:
+/// every array of objects is scored by titled-entry count and
+/// field completeness (cover/link/id/remarks), the winner becomes
+/// items. Returns items plus the candidate-array count.
+fn json_items_from_value(
+    root: &Value,
+    page_url: &str,
+    site_key: &str,
+    obj: Option<&serde_json::Map<String, Value>>,
+) -> (Vec<MediaItem>, usize) {
+    fn entry_item(
+        entry: &Value,
+        page_url: &str,
+        site_key: &str,
+        obj: Option<&serde_json::Map<String, Value>>,
+    ) -> Option<(MediaItem, i32)> {
+        let map = entry.as_object()?;
+        let title = clean_title(&json_entry_field(map, JSON_TITLE_KEYS)?);
+        let title: String = title.chars().take(120).collect();
+        if title.is_empty() || is_slug_title(&title) {
+            return None;
+        }
+        let cover = json_entry_field(map, JSON_COVER_KEYS)
+            .filter(|c| is_usable_cover(c))
+            .and_then(|c| resolve_page_url(page_url, first_srcset_url(&c)))
+            .unwrap_or_default();
+        let link = json_entry_field(map, JSON_LINK_KEYS)
+            .and_then(|l| resolve_page_url(page_url, &l));
+        let id_value = json_entry_field(map, JSON_ID_KEYS);
+        let id = match (link, id_value) {
+            (Some(link), _) => link,
+            (None, Some(id_value)) => {
+                // Rule 详情url template wins; else the bare id token
+                // (the jar detail path knows ids, and engine detail
+                // failure falls back to it).
+                let template = obj.and_then(|o| {
+                    rule_field(o, &["详情url", "详情URL", "detailUrl", "详情地址"])
+                });
+                match template {
+                    Some(t) if t.contains("{id}") => {
+                        let joined = join_rule_url(
+                            obj.and_then(|o| rule_home_url(o)).as_deref(),
+                            &t.replace("{id}", &id_value),
+                        );
+                        joined.unwrap_or(id_value)
+                    }
+                    _ => id_value,
+                }
+            }
+            (None, None) => return None,
+        };
+        if cover.is_empty() && !id.starts_with("http") {
+            // Title + bare id with no cover is too weak to trust
+            // (config/menu arrays look exactly like that).
+            return None;
+        }
+        let remarks: String = clean_text(
+            &json_entry_field(map, JSON_REMARKS_KEYS).unwrap_or_default(),
+        )
+        .chars()
+        .take(60)
+        .collect();
+        if is_junk_item(&title, &id, &cover, &remarks, page_url) {
+            return None;
+        }
+        let mut completeness = 1;
+        if !cover.is_empty() {
+            completeness += 2;
+        }
+        if id.starts_with("http") {
+            completeness += 2;
+        } else {
+            completeness += 1;
+        }
+        if !remarks.is_empty() {
+            completeness += 1;
+        }
+        Some((
+            MediaItem {
+                id,
+                plugin_id: site_key.to_string(),
+                title,
+                cover,
+                remarks,
+                kind: Some(PluginType::Video),
+                ..Default::default()
+            },
+            completeness,
+        ))
+    }
+
+    fn walk(
+        value: &Value,
+        depth: usize,
+        budget: &mut usize,
+        page_url: &str,
+        site_key: &str,
+        obj: Option<&serde_json::Map<String, Value>>,
+        best: &mut Option<(i32, Vec<MediaItem>)>,
+        candidates: &mut usize,
+    ) {
+        if depth > 12 || *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        match value {
+            Value::Array(arr) => {
+                if arr.iter().filter(|v| v.is_object()).count() >= 2 {
+                    let mut items: Vec<MediaItem> = Vec::new();
+                    let mut seen: Vec<String> = Vec::new();
+                    let mut completeness = 0i32;
+                    for entry in arr.iter().take(RULE_LIST_MAX_ITEMS * 2) {
+                        if let Some((item, score)) = entry_item(entry, page_url, site_key, obj) {
+                            if seen.contains(&item.id) {
+                                continue;
+                            }
+                            seen.push(item.id.clone());
+                            completeness += score;
+                            items.push(item);
+                            if items.len() >= RULE_LIST_MAX_ITEMS {
+                                break;
+                            }
+                        }
+                    }
+                    if items.len() >= 2 {
+                        *candidates += 1;
+                        // Count first (a real list is long), then
+                        // completeness; a short rich array must not
+                        // beat the actual category list.
+                        let score = (items.len().min(60) as i32) * 10 + completeness;
+                        if best.as_ref().is_none_or(|(s, _)| score > *s) {
+                            *best = Some((score, items));
+                        }
+                    }
+                }
+                for entry in arr {
+                    walk(entry, depth + 1, budget, page_url, site_key, obj, best, candidates);
+                }
+            }
+            Value::Object(map) => {
+                for inner in map.values() {
+                    walk(inner, depth + 1, budget, page_url, site_key, obj, best, candidates);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut best: Option<(i32, Vec<MediaItem>)> = None;
+    let mut candidates = 0usize;
+    let mut budget = 200_000usize;
+    walk(root, 0, &mut budget, page_url, site_key, obj, &mut best, &mut candidates);
+    (best.map(|(_, items)| items).unwrap_or_default(), candidates)
+}
+
+/// Embedded-JSON mining over a whole page: best item array across
+/// all script-embedded JSON values.
+fn embedded_json_items(
+    html: &str,
+    page_url: &str,
+    site_key: &str,
+    obj: Option<&serde_json::Map<String, Value>>,
+) -> (Vec<MediaItem>, usize) {
+    let mut best: Vec<MediaItem> = Vec::new();
+    let mut candidates = 0usize;
+    for value in embedded_json_values(html) {
+        let (items, found) = json_items_from_value(&value, page_url, site_key, obj);
+        candidates += found;
+        if items.len() > best.len() {
+            best = items;
+        }
+    }
+    (best, candidates)
+}
+
+/// Same-site list API endpoints named in page scripts
+/// (`fetch("/api/room/list?…")`, `url: '/api/live/list'`, …),
+/// best first, capped. Template placeholders and off-site hosts
+/// are dropped; addresses never reach diagnostics.
+fn discover_api_urls(html: &str, page_url: &str) -> Vec<String> {
+    let page_host = Url::parse(page_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()));
+    let mut scored: Vec<(i32, String)> = Vec::new();
+    for script in script_texts(html) {
+        let text = script.replace("\\/", "/");
+        for quote in ['"', '\'', '`'] {
+            let mut rest = text.as_str();
+            while let Some(start) = rest.find(quote) {
+                let tail = &rest[start + 1..];
+                let Some(end) = tail.find(quote) else { break };
+                let candidate = &tail[..end];
+                rest = &tail[end + 1..];
+                let lower = candidate.to_ascii_lowercase();
+                if candidate.len() > 300
+                    || candidate.contains("${")
+                    || candidate.contains('{')
+                    || candidate.contains(' ')
+                    || !lower.contains("/api/")
+                {
+                    continue;
+                }
+                let mut score = 0i32;
+                for (word, points) in [
+                    ("list", 4),
+                    ("room", 3),
+                    ("live", 3),
+                    ("video", 2),
+                    ("vod", 2),
+                    ("cate", 2),
+                    ("home", 1),
+                    ("recommend", 2),
+                    ("anchor", 3),
+                ] {
+                    if lower.contains(word) {
+                        score += points;
+                    }
+                }
+                if score == 0 {
+                    continue;
+                }
+                let Some(resolved) = resolve_page_url(page_url, candidate) else {
+                    continue;
+                };
+                let host = Url::parse(&resolved)
+                    .ok()
+                    .and_then(|u| u.host_str().map(|h| h.to_string()));
+                if host.is_none() || host != page_host {
+                    continue;
+                }
+                if !scored.iter().any(|(_, u)| u == &resolved) {
+                    scored.push((score, resolved));
+                }
+            }
+        }
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.into_iter().take(4).map(|(_, u)| u).collect()
+}
+
 /// One field from a JSON block by key/path rule. Non-string scalars
 /// stringify (numeric ids); objects/arrays yield nothing.
 fn json_field(block: &Value, rule: &str) -> Option<String> {
@@ -3722,6 +4213,108 @@ fn generic_anchor_items_diag(
             continue;
         }
         out.push((title, href, cover, remarks));
+    }
+    // Text anchors without any cover (a many, img few — the list
+    // is text rows, covers lazy-loaded by JS): repeated same-site
+    // detail-shaped links with real titles become items, cover
+    // from background/data attributes when present, else empty.
+    if out.is_empty() {
+        const NAV_WORDS: &[&str] = &[
+            "首页", "登录", "注册", "搜索", "分类", "排行", "我的", "更多", "上一页", "下一页",
+            "home", "login", "register", "search", "more",
+        ];
+        let mut rows: Vec<(String, String, String, String, String)> = Vec::new();
+        for anchor in doc.select(&anchor_sel) {
+            let Some(href) = anchor.value().attr("href").map(|s| s.trim().to_string()) else {
+                continue;
+            };
+            if href.is_empty() || href == "#" || href == "/" {
+                continue;
+            }
+            let href_lower = href.to_ascii_lowercase();
+            if href_lower.starts_with("javascript:")
+                || href_lower.starts_with("mailto:")
+                || ["/login", "/register", "/search", "/user", "/member"]
+                    .iter()
+                    .any(|w| href_lower.contains(w))
+            {
+                continue;
+            }
+            if is_chrome_element(&anchor) {
+                continue;
+            }
+            let resolved_host = Url::parse(page_url)
+                .ok()
+                .and_then(|base| base.join(&href).ok())
+                .and_then(|u| u.host_str().map(|h| h.to_string()));
+            if resolved_host.is_none() || resolved_host != page_host {
+                continue;
+            }
+            let title = anchor
+                .value()
+                .attr("title")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| clean_text(&anchor.text().collect::<Vec<_>>().join(" ")));
+            let title = clean_title(&title);
+            if title.chars().count() < 2
+                || title.chars().count() > 60
+                || is_slug_title(&title)
+                || NAV_WORDS.iter().any(|w| title.eq_ignore_ascii_case(w))
+            {
+                continue;
+            }
+            // Detail-shaped: a digit in the path or a known detail
+            // segment; group key is the first path segment so only
+            // repeated patterns (a real list) survive below.
+            let path = href.split(['?', '#']).next().unwrap_or("");
+            let detail_shaped = path.chars().any(|c| c.is_ascii_digit())
+                || ["room", "live", "detail", "vod", "video", "play", "anchor", "show"]
+                    .iter()
+                    .any(|w| href_lower.contains(w));
+            if !detail_shaped {
+                continue;
+            }
+            let group = path
+                .trim_start_matches('/')
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let parent = anchor.parent().and_then(scraper::ElementRef::wrap);
+            let cover = background_image_url(&anchor.html())
+                .or_else(|| parent.and_then(|par| background_image_url(&par.html())))
+                .or_else(|| {
+                    LAZY_COVER_ATTRS.iter().find_map(|a| {
+                        anchor
+                            .value()
+                            .attr(a)
+                            .filter(|v| is_real_cover(v))
+                            .map(|v| v.to_string())
+                    })
+                })
+                .unwrap_or_default();
+            rows.push((title, href, cover, String::new(), group));
+        }
+        let mut group_counts: HashMap<String, usize> = HashMap::new();
+        for (_, _, _, _, group) in &rows {
+            *group_counts.entry(group.clone()).or_default() += 1;
+        }
+        let mut seen: Vec<String> = Vec::new();
+        for (title, href, cover, remarks, group) in rows {
+            if out.len() >= RULE_LIST_MAX_ITEMS {
+                break;
+            }
+            if group_counts.get(&group).copied().unwrap_or(0) < 3 {
+                continue;
+            }
+            if seen.contains(&href) {
+                continue;
+            }
+            seen.push(href.clone());
+            candidates += 1;
+            out.push((title, href, cover, remarks));
+        }
     }
     // Card layouts without anchors: data-href/data-url containers
     // wrapping an image and a title.
@@ -6162,6 +6755,126 @@ mod tests {
         assert!(array_rule_shape(Some("$.data.list[*]")).starts_with("数组规则JSON路径"));
         assert!(array_rule_shape(Some(".a||.b")).starts_with("数组规则备选规则"));
         assert!(array_rule_shape(Some("<li>(.*?)</li>")).starts_with("数组规则正则"));
+    }
+
+    #[test]
+    fn embedded_json_mining_ssr_state_and_text_anchors() {
+        // Big page, few img, short 数组 selector matches nothing:
+        // the list lives in SSR state. Nav/config arrays and footer
+        // logos must not win over the real room list.
+        let rule = r#"{"主页url":"https://live.example.com","分类url":"/cate/{cateId}-{catePg}.html",
+            "数组":".room-it","标题":"title=\"&&\"","图片":"data-src=\"&&\"","链接":"href=\"&&\""}"#;
+        let obj = rule_object(rule).unwrap();
+        let page = r#"<html><head><script>window.__NUXT__=(function(a){return {state:{nav:[{title:"首页",url:"/"},{title:"分类",url:"/cate"}],rooms:[{room_id:101,nickname:"主播甲",avatar:"/a1.jpg",online:1234},{room_id:102,nickname:"主播乙",cover:"https://img.example.com/b2.jpg",status:"直播中"},{roomId:103,roomName:"主播丙",pic:"//img.example.com/c3.jpg",remarks:"回放"}]}}})("x")</script>
+            <script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"list":[{"title":"片一","vod_pic":"/p1.jpg","url":"/detail/1"},{"title":"片二","vod_pic":"/p2.jpg","url":"/detail/2"}]}}}</script></head>
+            <body><nav><a href="/">首页</a><a href="/cate">分类</a></nav>
+            <footer><a href="https://rta.example.org/"><img src="/rta-logo.png" alt="rta-logo"></a></footer>
+            </body></html>"#;
+        let (items, _, blocks, diag) =
+            parse_rule_list(&obj, page, "https://live.example.com/cate/nv-1.html", "tv_x", 1);
+        assert_eq!(blocks, 0);
+        assert_eq!(items.len(), 3, "{items:?} diag={diag}");
+        assert_eq!(items[0].title, "主播甲");
+        assert_eq!(items[0].cover, "https://live.example.com/a1.jpg");
+        assert_eq!(items[0].id, "101");
+        assert_eq!(items[2].cover, "https://img.example.com/c3.jpg");
+        assert!(diag.contains("数组规则选择器（长度 8）"), "{diag}");
+        assert!(diag.contains("内嵌JSON候选"), "{diag}");
+        assert!(!diag.contains("live.example.com"), "{diag}");
+
+        // JS object literal (unquoted keys, single quotes) + var list.
+        let page = r#"<html><body><script>var list=[{title:'房间一',img:'/r1.jpg',url:'/room/1',note:'直播中'},{title:'房间二',img:'/r2.jpg',url:'/room/2'}];</script></body></html>"#;
+        let (items, _, _, diag) =
+            parse_rule_list(&obj, page, "https://live.example.com/cate/nv-1.html", "tv_x", 1);
+        assert_eq!(items.len(), 2, "{items:?} diag={diag}");
+        assert_eq!(items[0].id, "https://live.example.com/room/1");
+
+        // Text rows, no covers at all: repeated detail-shaped
+        // anchors become items; nav words stay out.
+        let page = r#"<html><body><nav><a href="/">首页</a><a href="/login">登录</a></nav><main>
+            <a href="/room/11">主播甲的房间</a><a href="/room/12">主播乙的房间</a>
+            <a href="/room/13">主播丙的房间</a><a href="/about">关于我们</a>
+            </main></body></html>"#;
+        let (items, _, _, diag) =
+            parse_rule_list(&obj, page, "https://live.example.com/cate/nv-1.html", "tv_x", 1);
+        assert_eq!(items.len(), 3, "{items:?} diag={diag}");
+        assert_eq!(items[0].title, "主播甲的房间");
+    }
+
+    #[tokio::test]
+    async fn api_discovery_mock_spa_shell() {
+        std::env::set_var("IDJ_TVBOX_ALLOW_PRIVATE", "1");
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let base = format!("http://127.0.0.1:{port}");
+        let shell = "<html><head><script>fetch('/api/room/list?page=1').then(r=>r.json());\
+            var other='/api/config/version';</script></head><body><div id=\"app\"></div></body></html>";
+        let api = r#"{"code":0,"data":{"list":[
+            {"room_id":201,"nickname":"接口主播甲","avatar":"/i1.jpg","online":88},
+            {"room_id":202,"nickname":"接口主播乙","avatar":"/i2.jpg","status":"直播中"}]}}"#;
+        let pages: std::collections::HashMap<String, String> = [
+            ("/".to_string(), shell.to_string()),
+            ("/cate/nv-1.html".to_string(), shell.to_string()),
+            ("/api/room/list".to_string(), api.to_string()),
+        ]
+        .into_iter()
+        .collect();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = req
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .split('?')
+                    .next()
+                    .unwrap_or("/")
+                    .to_string();
+                let (status, body) = match pages.get(&path) {
+                    Some(body) => ("200 OK", body.clone()),
+                    None => ("404 Not Found", "nope".to_string()),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        let rule = json!({
+            "主页url": base,
+            "分类": "女主播$nv",
+            "分类url": "/cate/{cateId}-{catePg}.html",
+            "数组": ".room-it",
+            "标题": "title=\"&&\"",
+            "图片": "data-src=\"&&\"",
+            "链接": "href=\"&&\""
+        })
+        .to_string();
+        let site = MacCmsSite {
+            key: "tv_xbpq_api".to_string(),
+            name: "Chat直播(XBPQ)".to_string(),
+            api: "csp_XBPQ".to_string(),
+            kind: "jar".to_string(),
+            ext: rule,
+            ..Default::default()
+        };
+        let runtime = Arc::new(JarRuntime::new(
+            std::env::temp_dir().join("idj-xbpq-api-test"),
+            0,
+            None,
+        ));
+        let category = runtime
+            .category(&site, "nv", 1)
+            .await
+            .expect("api discovery category");
+        assert_eq!(category.items.len(), 2, "{:?}", category.items);
+        assert_eq!(category.items[0].title, "接口主播甲");
+        assert!(category.items[0].cover.ends_with("/i1.jpg"));
     }
 
     #[tokio::test]
