@@ -46,6 +46,8 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
     final startIdx = safeGroup * _groupSize;
     final endIdx = (startIdx + _groupSize).clamp(0, eps.length);
     final historyItem = ctrl.history.where((h) => h.sid == detail.sid).firstOrNull;
+    // 同分类其他影片（TVBox 网格进入时传入当前分类列表），排除当前条目。
+    final relatedItems = ctrl.detailRelatedItems.where((e) => e.sid != detail.sid).toList();
     final isFav = ctrl.isFavorited(detail.sid);
 
     return Container(
@@ -616,6 +618,112 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
                                   },
                                 ),
                               ],
+                            ],
+
+                            // 同分类其他影片：选集播放模块下方，海报横滑行，
+                            // 点击进对应详情（同分类列表随之保留）。无数据不显示。
+                            if (relatedItems.isNotEmpty) ...[
+                              const SizedBox(height: 28),
+                              YMDoodleSectionHeader(
+                                title: '同分类其他影片',
+                                note: ctrl.detailRelatedNote.isNotEmpty
+                                    ? '${ctrl.detailRelatedNote} · ${relatedItems.length} 部'
+                                    : '${relatedItems.length} 部',
+                              ),
+                              const SizedBox(height: 12),
+                              HorizontalWheelScrollView(
+                                height: 196,
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    for (final rel in relatedItems)
+                                      Padding(
+                                        padding: const EdgeInsets.only(right: 12),
+                                        child: MouseRegion(
+                                          cursor: SystemMouseCursors.click,
+                                          child: GestureDetector(
+                                            onTap: () => ctrl.openDetail(
+                                              rel,
+                                              relatedItems: ctrl.detailRelatedItems,
+                                              relatedNote: ctrl.detailRelatedNote,
+                                            ),
+                                            child: SizedBox(
+                                              width: 118,
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  ClipRRect(
+                                                    borderRadius: BorderRadius.circular(12),
+                                                    child: Stack(
+                                                      children: [
+                                                        Container(width: 118, height: 158, color: c.surface),
+                                                        if (rel.cover.isNotEmpty)
+                                                          Image.network(
+                                                            rel.cover,
+                                                            width: 118,
+                                                            height: 158,
+                                                            fit: BoxFit.cover,
+                                                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                                                          )
+                                                        else
+                                                          SizedBox(
+                                                            width: 118,
+                                                            height: 158,
+                                                            child: Center(
+                                                              child: Icon(
+                                                                Icons.movie_outlined,
+                                                                color: c.tertiary,
+                                                                size: 28,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                        if (rel.remarks.isNotEmpty)
+                                                          Positioned(
+                                                            left: 6,
+                                                            bottom: 6,
+                                                            child: Container(
+                                                              padding: const EdgeInsets.symmetric(
+                                                                horizontal: 6,
+                                                                vertical: 2,
+                                                              ),
+                                                              decoration: BoxDecoration(
+                                                                color: Colors.black.withValues(alpha: 0.55),
+                                                                borderRadius: BorderRadius.circular(6),
+                                                              ),
+                                                              child: Text(
+                                                                rel.remarks,
+                                                                maxLines: 1,
+                                                                overflow: TextOverflow.ellipsis,
+                                                                style: const TextStyle(
+                                                                  color: Colors.white,
+                                                                  fontSize: 10.5,
+                                                                ),
+                                                              ),
+                                                            ),
+                                                          ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 6),
+                                                  Text(
+                                                    rel.title,
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      color: c.text,
+                                                      fontSize: 12.5,
+                                                      fontWeight: FontWeight.w600,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
                             ],
                           ],
                         ),

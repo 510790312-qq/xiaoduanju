@@ -83,6 +83,33 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                     ),
                   ),
                   SizedBox(width: metrics.navGap + 4),
+                  // 站点搜索框：移到点播/直播切换旁边同行（原在点播
+                  // 面板内）。状态/回调经 tvBoxSearchController 桥与
+                  // TVBox 页共享；小窗收窄（260→200→132）且 Flexible
+                  // 可再压缩，不与右侧主题/窗口按钮重叠。直播模式下
+                  // 仅直播源多于 8 个时显示（筛选框），点播无站点时
+                  // 不显示。
+                  Flexible(
+                    child: AnimatedBuilder(
+                      animation: tvBoxSearchController,
+                      builder: (_, _) {
+                        if (!tvBoxSearchController.visible) return const SizedBox.shrink();
+                        return ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: veryCompact ? 132 : (compact ? 200 : 260),
+                          ),
+                          child: YMTextField(
+                            controller: tvBoxSearchController.textController,
+                            placeholder: tvBoxSearchController.placeholder,
+                            leadingIcon: Icons.search_rounded,
+                            onSubmitted: tvBoxSearchController.submit,
+                            onChanged: tvBoxSearchController.changed,
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  SizedBox(width: metrics.navGap + 4),
                 ],
                 // Source channels on Home (direct mouse-wheel horizontal scroll + left/right arrows + Manage modal!)
                 if (showHomeSourceBar) ...[

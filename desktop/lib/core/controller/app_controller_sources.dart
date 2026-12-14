@@ -788,6 +788,8 @@ extension AppControllerSourcesExt on AppController {
     }
     if (inspectingDetail != null || loadingDetail) {
       inspectingDetail = null;
+      detailRelatedItems = const [];
+      detailRelatedNote = '';
       loadingDetail = false;
       detailError = null;
       notifyListeners();

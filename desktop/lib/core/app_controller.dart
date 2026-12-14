@@ -78,6 +78,13 @@ class AppController extends ChangeNotifier {
 
   // Overlay Detail & Actor Profile pages (preserves underlying tab scroll position)
   MediaDetail? inspectingDetail;
+
+  /// Same-category items shown under the episode picker on the
+  /// detail page (TVBox grid passes its current category list;
+  /// empty for other entry points). [detailRelatedNote] is the
+  /// category name shown as the section note.
+  List<MediaItem> detailRelatedItems = const [];
+  String detailRelatedNote = '';
   bool loadingDetail = false;
   String? detailError;
   ActorProfileResult? inspectingActor;

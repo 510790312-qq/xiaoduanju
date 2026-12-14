@@ -32,8 +32,14 @@ extension AppControllerPlaybackExt on AppController {
     return out;
   }
 
-  Future<void> openDetail(MediaItem item) async {
+  Future<void> openDetail(
+    MediaItem item, {
+    List<MediaItem> relatedItems = const [],
+    String relatedNote = '',
+  }) async {
     if (core == null) return;
+    detailRelatedItems = relatedItems;
+    detailRelatedNote = relatedNote;
     final isComic = item.kind == 'comic' || plugins.any((p) => p.id == item.pluginId && p.type == 'comic');
     if (isComic) {
       await openComic(item);

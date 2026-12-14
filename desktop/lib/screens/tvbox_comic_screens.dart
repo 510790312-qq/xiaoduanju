@@ -142,8 +142,53 @@ int tvBoxEffectiveMode(
 /// update notifies the controller, so shell and screen both rebuild.
 void tvBoxSetMode(AppController ctrl, int mode) {
   tvBoxModeController.setManualMode(mode);
+  tvBoxSearchController.clearText();
   unawaited(ctrl.updateSettings(ctrl.settings.copyWith(tvboxMode: mode)));
 }
+
+/// Site search box shared with the shell titlebar: the search field
+/// sits next to the 点播/直播 toggle (titlebar), while the panes it
+/// drives live in [TvBoxScreen]. The screen reconfigures placeholder
+/// and callbacks on every build; the titlebar renders the field when
+/// [visible]. Notifications are deferred to after the frame because
+/// configure() runs during the screen's build.
+class TvBoxSearchController extends ChangeNotifier {
+  final TextEditingController textController = TextEditingController();
+  bool _visible = false;
+  String _placeholder = '搜索…';
+  void Function(String)? _onSubmitted;
+  void Function(String)? _onChanged;
+  bool _notifyScheduled = false;
+
+  bool get visible => _visible;
+  String get placeholder => _placeholder;
+
+  void configure({
+    required bool visible,
+    required String placeholder,
+    void Function(String)? onSubmitted,
+    void Function(String)? onChanged,
+  }) {
+    _onSubmitted = onSubmitted;
+    _onChanged = onChanged;
+    if (_visible == visible && _placeholder == placeholder) return;
+    _visible = visible;
+    _placeholder = placeholder;
+    if (_notifyScheduled) return;
+    _notifyScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _notifyScheduled = false;
+      notifyListeners();
+    });
+  }
+
+  void submit(String value) => _onSubmitted?.call(value);
+  void changed(String value) => _onChanged?.call(value);
+  void clearText() => textController.clear();
+}
+
+/// Singleton bridge between the titlebar search box and [TvBoxScreen].
+final tvBoxSearchController = TvBoxSearchController();
 
 class TvBoxScreen extends StatefulWidget {
   final AppController ctrl;
@@ -155,7 +200,6 @@ class TvBoxScreen extends StatefulWidget {
 
 class _TvBoxScreenState extends State<TvBoxScreen> {
   final _focusNode = FocusNode();
-  final _sourceSearchCtrl = TextEditingController();
   int _selectedSourceIdx = 0;
   String? _selectedGroup;
   String _sourceQuery = '';
@@ -164,7 +208,6 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
   // 点播 / 直播 mode lives in [tvBoxModeController]: the toggle sits in
   // the shell titlebar, outside this screen's state.
   String? _vodSiteKey;
-  final _vodSearchCtrl = TextEditingController();
   final _vodScrollCtrl = ScrollController();
   List<CategoryDef> _vodCategories = const [];
   List<MediaItem> _vodItems = const [];
@@ -215,8 +258,6 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
   @override
   void dispose() {
     _hudTimer?.cancel();
-    _sourceSearchCtrl.dispose();
-    _vodSearchCtrl.dispose();
     _vodScrollCtrl.dispose();
     _focusNode.dispose();
     super.dispose();
@@ -282,7 +323,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
         _vodCatId = null;
         _vodError = null;
         _vodQuery = '';
-        _vodSearchCtrl.clear();
+        tvBoxSearchController.clearText();
       }
     });
     unawaited(ctrl.updateSettings(ctrl.settings.copyWith(tvboxConfigId: configId)));
@@ -324,7 +365,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     setState(() {
       _vodSiteKey = site.key;
       _vodQuery = '';
-      _vodSearchCtrl.clear();
+      tvBoxSearchController.clearText();
     });
     unawaited(widget.ctrl.updateSettings(widget.ctrl.settings.copyWith(tvboxSiteKey: site.key)));
     unawaited(_loadVodHome(site));
@@ -1335,6 +1376,62 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     refresh();
   }
 
+  /// 点播网站条：与 ☰ 菜单图标同一行（页面顶部），横滑选站。
+  Widget _buildVodSiteStrip(IdjColors c, AppController ctrl, List<MacCmsSite> sites) {
+    final site = _currentVodSite(ctrl);
+    return HorizontalWheelScrollView(
+      height: 34,
+      child: Row(
+        children: [
+          for (final s in sites)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: YMControlSurface(
+                radius: 999,
+                height: 32,
+                focused: site?.key == s.key,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                onTap: () => _selectVodSite(s),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      s.name,
+                      style: TextStyle(
+                        color: !s.supported
+                            ? c.tertiary
+                            : site?.key == s.key
+                                ? c.accent
+                                : c.text,
+                        fontSize: 12.5,
+                        fontWeight: site?.key == s.key ? FontWeight.w700 : FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: (s.supported ? c.accent : c.danger).withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        s.kindBadge,
+                        style: TextStyle(
+                          color: s.supported ? c.accent : c.danger,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildVodPane(IdjColors c, AppController ctrl, List<MacCmsSite> sites) {
     if (sites.isEmpty) {
       final configId = _selectedConfigId(ctrl);
@@ -1382,58 +1479,6 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        HorizontalWheelScrollView(
-          height: 34,
-          child: Row(
-            children: [
-              for (final s in sites)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: YMControlSurface(
-                    radius: 999,
-                    height: 32,
-                    focused: site?.key == s.key,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    onTap: () => _selectVodSite(s),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          s.name,
-                          style: TextStyle(
-                            color: !s.supported
-                                ? c.tertiary
-                                : site?.key == s.key
-                                    ? c.accent
-                                    : c.text,
-                            fontSize: 12.5,
-                            fontWeight: site?.key == s.key ? FontWeight.w700 : FontWeight.w500,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                          decoration: BoxDecoration(
-                            color: (s.supported ? c.accent : c.danger).withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            s.kindBadge,
-                            style: TextStyle(
-                              color: s.supported ? c.accent : c.danger,
-                              fontSize: 10,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 10),
         if (site == null)
           Expanded(
             child: Center(
@@ -1447,13 +1492,14 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
         else ...[
           Row(
             children: [
-              SizedBox(
-                width: 320,
-                child: YMTextField(
-                  controller: _vodSearchCtrl,
-                  placeholder: site.searchable ? '搜索 ${site.name}…' : '「${site.name}」不参与搜索',
-                  leadingIcon: Icons.search_rounded,
-                  onSubmitted: (v) => _searchVod(site, v),
+              Expanded(
+                child: Text(
+                  _vodQuery.isNotEmpty
+                      ? '「$_vodQuery」在 ${site.name} 的搜索结果'
+                      : '${site.name} · ${site.kindBadge}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: c.tertiary, fontSize: 12.5),
                 ),
               ),
               const SizedBox(width: 10),
@@ -1463,7 +1509,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                   height: 32,
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   onTap: () {
-                    _vodSearchCtrl.clear();
+                    tvBoxSearchController.clearText();
                     unawaited(_loadVodHome(site));
                   },
                   child: Text('清除搜索', style: TextStyle(color: c.secondary, fontSize: 12.5)),
@@ -1483,17 +1529,6 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                     ],
                   ),
                 ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  _vodQuery.isNotEmpty
-                      ? '「$_vodQuery」在 ${site.name} 的搜索结果'
-                      : '${site.name} · ${site.kindBadge}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: c.tertiary, fontSize: 12.5),
-                ),
-              ),
             ],
           ),
           if (_vodQuery.isEmpty && _vodCategories.isNotEmpty) ...[
@@ -1648,7 +1683,15 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
             return MouseRegion(
               cursor: SystemMouseCursors.click,
               child: GestureDetector(
-                onTap: () => ctrl.openDetail(item),
+                // 详情选集下方展示同分类其他影片：把当前分类列表
+                // 一并传入（搜索结果时为搜索列表），详情页排除当前条目。
+                onTap: () => ctrl.openDetail(
+                  item,
+                  relatedItems: _vodItems,
+                  relatedNote: _vodQuery.isNotEmpty
+                      ? '搜索结果'
+                      : _vodCategories.where((cat) => cat.id == _vodCatId).firstOrNull?.name ?? '',
+                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1715,6 +1758,65 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     );
   }
 
+  /// 直播源条：与 ☰ 菜单图标同一行（页面顶部），横滑选源。
+  Widget _buildLiveSourceStrip(IdjColors c, AppController ctrl, List<LivePlaylistSource> sources) {
+    return HorizontalWheelScrollView(
+      height: 34,
+      child: Row(
+        children: [
+          for (int i = 0; i < sources.length; i++)
+            if (_sourceQuery.isEmpty ||
+                sources[i].name.toLowerCase().contains(_sourceQuery))
+              Builder(
+                builder: (_) {
+                  final src = sources[i];
+                  final on = i == _selectedSourceIdx.clamp(0, sources.length - 1);
+                  final label = src.channels.isNotEmpty
+                      ? '${src.name} (${src.channels.length})'
+                      : src.name;
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: YMControlSurface(
+                      radius: 999,
+                      height: 32,
+                      focused: on,
+                      padding: const EdgeInsets.only(left: 12, right: 6),
+                      onTap: () => _selectLiveSource(i, src),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            label,
+                            style: TextStyle(
+                              color: on ? c.accent : c.text,
+                              fontSize: 12.5,
+                              fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          GestureDetector(
+                            onTap: () async {
+                              await ctrl.removeLiveSource(src.id);
+                              if (mounted) {
+                                setState(() {
+                                  _selectedSourceIdx = 0;
+                                  _selectedGroup = null;
+                                });
+                              }
+                            },
+                            child: Icon(Icons.close_rounded, size: 14, color: c.tertiary),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildLivePane(
     IdjColors c,
     AppController ctrl,
@@ -1727,77 +1829,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-            if (sources.isNotEmpty) ...[
-              if (sources.length > 8) ...[
-                const SizedBox(height: 10),
-                SizedBox(
-                  width: 300,
-                  child: YMTextField(
-                    controller: _sourceSearchCtrl,
-                    placeholder: '筛选 ${sources.length} 个直播源…',
-                    leadingIcon: Icons.search_rounded,
-                    onChanged: (v) => setState(() => _sourceQuery = v.trim().toLowerCase()),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 10),
-              HorizontalWheelScrollView(
-                height: 34,
-                child: Row(
-                  children: [
-                    for (int i = 0; i < sources.length; i++)
-                      if (_sourceQuery.isEmpty ||
-                          sources[i].name.toLowerCase().contains(_sourceQuery))
-                        Builder(
-                          builder: (_) {
-                            final src = sources[i];
-                            final on = i == _selectedSourceIdx.clamp(0, sources.length - 1);
-                            final label = src.channels.isNotEmpty
-                                ? '${src.name} (${src.channels.length})'
-                                : src.name;
-                            return Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: YMControlSurface(
-                                radius: 999,
-                                height: 32,
-                                focused: on,
-                                padding: const EdgeInsets.only(left: 12, right: 6),
-                                onTap: () => _selectLiveSource(i, src),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      label,
-                                      style: TextStyle(
-                                        color: on ? c.accent : c.text,
-                                        fontSize: 12.5,
-                                        fontWeight: on ? FontWeight.w700 : FontWeight.w500,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    GestureDetector(
-                                      onTap: () async {
-                                        await ctrl.removeLiveSource(src.id);
-                                        if (mounted) {
-                                          setState(() {
-                                            _selectedSourceIdx = 0;
-                                            _selectedGroup = null;
-                                          });
-                                        }
-                                      },
-                                      child: Icon(Icons.close_rounded, size: 14, color: c.tertiary),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                  ],
-                ),
-              ),
-            ],
-            const SizedBox(height: 14),
+            const SizedBox(height: 2),
             Expanded(
               child: liveSrc == null
                   ? Center(
@@ -2432,7 +2464,6 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     // The toggle itself sits in the shell titlebar next to the logo
     // (TVBox page only) and shares this state via [tvBoxModeController].
     final vodSites = _vodSites(ctrl);
-    final selectedConfigId = _selectedConfigId(ctrl);
     final mode = tvBoxEffectiveMode(
       ctrl,
       vodSiteCount: vodSites.length,
@@ -2440,9 +2471,27 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     );
 
     // Standard Split Channel-List + Preview Monitor Mode.
-    // 已导入配置列表已移入 ☰ 菜单弹窗（搜索框上方）；页面上只剩
-    // 当前配置计数 + ☰ 菜单入口 + 导入入口一行，整体上挪贴近顶栏
-    // （顶部只留 2px 间距），站点条/分类/海报墙随之上移。
+    // 已导入配置列表在 ☰ 菜单弹窗内（搜索框上方）；页面顶部一行是
+    // 网站条（点播站点/直播源，横滑）+ ☰ 菜单入口 + 导入入口，
+    // 当前源计数不再显示。站点搜索框在顶栏点播/直播切换旁
+    // （tvBoxSearchController 桥），这里按模式配置其占位与回调。
+    final vodSite = mode == 0 ? _currentVodSite(ctrl) : null;
+    tvBoxSearchController.configure(
+      visible: mode == 0 ? vodSite != null : liveSources.length > 8,
+      placeholder: mode == 0
+          ? (vodSite == null
+                ? '搜索…'
+                : vodSite.searchable
+                    ? '搜索 ${vodSite.name}…'
+                    : '「${vodSite.name}」不参与搜索')
+          : '筛选 ${liveSources.length} 个直播源…',
+      onSubmitted: mode == 0 && vodSite != null ? (v) => _searchVod(vodSite, v) : null,
+      onChanged: mode == 1
+          ? (v) {
+              if (mounted) setState(() => _sourceQuery = v.trim().toLowerCase());
+            }
+          : null,
+    );
     final metrics = IdjLayout.of(context);
     return Focus(
       focusNode: _focusNode,
@@ -2455,14 +2504,13 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
             Row(
               children: [
                 Expanded(
-                  child: Text(
-                    selectedConfigId == null
-                        ? 'TVBox 与直播'
-                        : '当前「${_configName(ctrl, selectedConfigId)}」· ${vodSites.length} 个点播站点 · ${liveSources.length} 个直播列表',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: c.secondary, fontSize: 12.5, fontWeight: FontWeight.w600),
-                  ),
+                  child: mode == 0
+                      ? (vodSites.isEmpty
+                            ? const SizedBox(height: 34)
+                            : _buildVodSiteStrip(c, ctrl, vodSites))
+                      : (liveSources.isEmpty
+                            ? const SizedBox(height: 34)
+                            : _buildLiveSourceStrip(c, ctrl, liveSources)),
                 ),
                 const SizedBox(width: 12),
                 YMControlSurface(
