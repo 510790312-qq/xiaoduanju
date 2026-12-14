@@ -2179,7 +2179,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
               Text('TVBox 与直播模块默认关闭', style: TextStyle(color: c.text, fontSize: 19, fontWeight: FontWeight.w800)),
               const SizedBox(height: 8),
               Text(
-                '与移动端 v1.0.0 保持一致，启用后可导入用户自己的 M3U 直播列表或 TVBox HTTPS 采集配置。',
+                '与移动端 v1.0.3 保持一致，启用后可导入用户自己的 M3U 直播列表或 TVBox HTTPS 采集配置。',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: c.secondary, fontSize: 13.5, height: 1.5),
               ),

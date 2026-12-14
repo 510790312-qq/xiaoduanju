@@ -1889,6 +1889,10 @@ class AppReleaseInfo {
   final String publishedAt;
   final bool isInstaller;
 
+  /// False when the release has no package for this platform yet (e.g. only an
+  /// Android APK). The update is still shown; its action opens the release page.
+  final bool hasPlatformAsset;
+
   const AppReleaseInfo({
     required this.tag,
     required this.version,
@@ -1902,6 +1906,7 @@ class AppReleaseInfo {
     required this.htmlUrl,
     this.publishedAt = '',
     this.isInstaller = false,
+    this.hasPlatformAsset = true,
   });
 
   factory AppReleaseInfo.fromJson(Map<String, dynamic> j) => AppReleaseInfo(
@@ -1917,6 +1922,7 @@ class AppReleaseInfo {
     htmlUrl: (j['htmlUrl'] ?? '').toString(),
     publishedAt: (j['publishedAt'] ?? '').toString(),
     isInstaller: j['isInstaller'] == true || (j['assetName'] ?? '').toString().toLowerCase().endsWith('.exe'),
+    hasPlatformAsset: j['hasPlatformAsset'] != false && (j['assetUrl'] ?? '').toString().isNotEmpty,
   );
 }
 

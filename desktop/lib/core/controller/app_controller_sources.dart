@@ -1110,6 +1110,12 @@ extension AppControllerSourcesExt on AppController {
   }
 
   Future<void> installOrDownloadRelease(AppReleaseInfo release) async {
+    // Release exists but has no package for this platform yet: open its page
+    // instead of trying to download an empty/other-platform asset.
+    if (!release.hasPlatformAsset || release.downloadUrl.isEmpty) {
+      await openExternalUrl(release.htmlUrl);
+      return;
+    }
     if (Platform.isWindows && release.isInstaller && core != null) {
       if (installingReleaseTag != null) return;
       installingReleaseTag = release.tag;

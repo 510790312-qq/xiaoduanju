@@ -951,6 +951,7 @@ class _UpdateAvailableModal extends StatelessWidget {
                               '当前 v$currentVersion',
                               if (release.assetName.isNotEmpty) release.assetName,
                               if (sizeMb.isNotEmpty) sizeMb,
+                              if (!release.hasPlatformAsset) '本平台安装包待发布，可先到发布页查看',
                             ].join(' · '),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -999,7 +1000,9 @@ class _UpdateAvailableModal extends StatelessWidget {
                             child: CircularProgressIndicator(strokeWidth: 2, color: c.onAccent),
                           )
                         : Icon(
-                            (Platform.isWindows && release.isInstaller)
+                            !release.hasPlatformAsset
+                                ? Icons.open_in_new_rounded
+                                : (Platform.isWindows && release.isInstaller)
                                 ? Icons.system_update_alt_rounded
                                 : Icons.download_rounded,
                             size: 18,
@@ -1007,6 +1010,8 @@ class _UpdateAvailableModal extends StatelessWidget {
                     label: Text(
                       installing
                           ? '正在下载并校验安装包…'
+                          : !release.hasPlatformAsset
+                          ? '打开 GitHub 发布页下载'
                           : (Platform.isWindows && release.isInstaller)
                           ? '立即下载并自动更新 (.exe)'
                           : (Platform.isMacOS ? '下载 macOS 安装包 (.dmg)' : '下载 Windows 安装包 (.zip)'),

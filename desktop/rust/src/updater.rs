@@ -38,6 +38,15 @@ pub struct DesktopRelease {
     pub published_at: String,
     #[serde(default)]
     pub is_installer: bool,
+    /// False when the release exists but carries no package for this platform yet
+    /// (e.g. an Android-only release). Such a release must still be reported as an
+    /// available update; the UI then opens the release page instead of downloading.
+    #[serde(default = "default_true")]
+    pub has_platform_asset: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -264,13 +273,93 @@ fn select_platform_asset_for_arch<'a>(
     }
 }
 
-/// Lists all non-draft GitHub releases carrying an installer/package for `target_os`,
-/// sorted by version descending (newest first).
-pub fn list_desktop_releases(
+/// Builds a `DesktopRelease` from one GitHub release object. `asset` is the selected
+/// platform package, or `None` when the release carries none for this platform yet
+/// (then download fields stay empty and `download_url` points at the release page).
+fn release_from_json(
+    r: &Value,
+    ver: &[u64],
+    asset: Option<&Value>,
+    mirror_prefix: &str,
+) -> DesktopRelease {
+    let tag = r.get("tag_name").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let html_url = r
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("https://github.com/{}/releases/tag/{}", GITHUB_REPO, tag));
+    let asset_url = asset
+        .and_then(|a| a.get("browser_download_url"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let has_platform_asset = asset.is_some() && !asset_url.is_empty();
+    let asset_name = if has_platform_asset {
+        asset
+            .and_then(|a| a.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    } else {
+        String::new()
+    };
+    let name = r
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(tag)
+        .to_string();
+    DesktopRelease {
+        tag: tag.to_string(),
+        version: ver.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("."),
+        name,
+        notes: plain_notes(r.get("body").and_then(|v| v.as_str()).unwrap_or("")),
+        download_url: if has_platform_asset {
+            apply_mirror(&asset_url, mirror_prefix)
+        } else {
+            html_url.clone()
+        },
+        asset_url: if has_platform_asset { asset_url } else { String::new() },
+        asset_size: if has_platform_asset {
+            asset.and_then(|a| a.get("size")).and_then(|v| v.as_u64()).unwrap_or(0)
+        } else {
+            0
+        },
+        sha256: if has_platform_asset {
+            asset
+                .and_then(|a| a.get("digest"))
+                .and_then(|v| v.as_str())
+                .and_then(|d| d.strip_prefix("sha256:"))
+                .map(|s| s.to_ascii_lowercase())
+        } else {
+            None
+        },
+        is_installer: asset_name.to_ascii_lowercase().ends_with(".exe"),
+        asset_name,
+        html_url,
+        published_at: r
+            .get("published_at")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+        has_platform_asset,
+    }
+}
+
+/// Parses `(version, release)` for every non-draft, non-`-android` release.
+/// With `require_platform_asset`, releases without a package for `target_os` are
+/// dropped (version list / rollback); without it they are kept with
+/// `has_platform_asset = false` so update checks can still report them.
+fn parse_releases(
     json_str: &str,
     target_os: &str,
     mirror_prefix: &str,
-) -> Result<Vec<DesktopRelease>, String> {
+    require_platform_asset: bool,
+) -> Result<Vec<(Vec<u64>, DesktopRelease)>, String> {
     let arr: Vec<Value> = serde_json::from_str(json_str).map_err(|e| format!("解析发布列表失败：{}", e))?;
     let mut items: Vec<(Vec<u64>, DesktopRelease)> = Vec::new();
     for r in &arr {
@@ -284,75 +373,37 @@ pub fn list_desktop_releases(
         let Some(ver) = parse_version(tag) else {
             continue;
         };
-        let Some(assets) = r.get("assets").and_then(|v| v.as_array()) else {
-            continue;
-        };
-        let Some(asset) = select_platform_asset_for_arch(assets, target_os, std::env::consts::ARCH) else {
-            continue;
-        };
-        let asset_url = asset
-            .get("browser_download_url")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        if asset_url.is_empty() {
+        let empty: Vec<Value> = Vec::new();
+        let assets = r.get("assets").and_then(|v| v.as_array()).unwrap_or(&empty);
+        let asset = select_platform_asset_for_arch(assets, target_os, std::env::consts::ARCH)
+            .filter(|a| {
+                a.get("browser_download_url")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|u| !u.trim().is_empty())
+            });
+        if require_platform_asset && asset.is_none() {
             continue;
         }
-        let asset_name = asset
-            .get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let asset_size = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-        let sha256 = asset
-            .get("digest")
-            .and_then(|v| v.as_str())
-            .and_then(|d| d.strip_prefix("sha256:"))
-            .map(|s| s.to_ascii_lowercase());
-        let name = r
-            .get("name")
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(tag)
-            .to_string();
-        let notes = plain_notes(r.get("body").and_then(|v| v.as_str()).unwrap_or(""));
-        let html_url = r
-            .get("html_url")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| format!("https://github.com/{}/releases/tag/{}", GITHUB_REPO, tag));
-        let published_at = r
-            .get("published_at")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let is_installer = asset_name.to_ascii_lowercase().ends_with(".exe");
-        let version_str = ver.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(".");
-        let download_url = apply_mirror(&asset_url, mirror_prefix);
-        items.push((
-            ver,
-            DesktopRelease {
-                tag: tag.to_string(),
-                version: version_str,
-                name,
-                notes,
-                asset_url,
-                download_url,
-                asset_name,
-                asset_size,
-                sha256,
-                html_url,
-                published_at,
-                is_installer,
-            },
-        ));
+        let release = release_from_json(r, &ver, asset, mirror_prefix);
+        items.push((ver, release));
     }
-    items.sort_by(|(va, _), (vb, _)| compare_versions(vb, va));
-    Ok(items.into_iter().map(|(_, r)| r).collect())
+    items.sort_by(|(va, ra), (vb, rb)| {
+        compare_versions(vb, va).then(rb.has_platform_asset.cmp(&ra.has_platform_asset))
+    });
+    Ok(items)
+}
+
+/// Lists all non-draft GitHub releases carrying an installer/package for `target_os`,
+/// sorted by version descending (newest first).
+pub fn list_desktop_releases(
+    json_str: &str,
+    target_os: &str,
+    mirror_prefix: &str,
+) -> Result<Vec<DesktopRelease>, String> {
+    Ok(parse_releases(json_str, target_os, mirror_prefix, true)?
+        .into_iter()
+        .map(|(_, r)| r)
+        .collect())
 }
 
 /// Picks the newest non-draft, non-`-android` GitHub release carrying an installer for `target_os`.
@@ -364,6 +415,38 @@ pub fn newest_desktop_release(
     Ok(list_desktop_releases(json_str, target_os, mirror_prefix)?
         .into_iter()
         .next())
+}
+
+/// Picks the newest release for update detection, even when it has no package for
+/// `target_os` yet (e.g. only an Android APK was uploaded). Filtering those out made
+/// the desktop app report "already latest" while a newer version existed.
+pub fn newest_release_for_update(
+    json_str: &str,
+    target_os: &str,
+    mirror_prefix: &str,
+) -> Result<Option<DesktopRelease>, String> {
+    Ok(parse_releases(json_str, target_os, mirror_prefix, false)?
+        .into_iter()
+        .next()
+        .map(|(_, r)| r))
+}
+
+/// Pure update decision: newest release (platform package or not) vs `current_version`.
+pub fn pick_newer_release(
+    json_str: &str,
+    current_version: &str,
+    target_os: &str,
+    mirror_prefix: &str,
+) -> Result<Option<DesktopRelease>, String> {
+    let cur_ver = parse_version(current_version).unwrap_or_default();
+    if let Some(rel) = newest_release_for_update(json_str, target_os, mirror_prefix)? {
+        if let Some(rel_ver) = parse_version(&rel.tag) {
+            if compare_versions(&rel_ver, &cur_ver) == Ordering::Greater {
+                return Ok(Some(rel));
+            }
+        }
+    }
+    Ok(None)
 }
 
 async fn fetch_releases_json(mirror_prefix: &str) -> Result<(String, String), String> {
@@ -439,17 +522,8 @@ pub async fn fetch_newer_release(
     target_os: &str,
     mirror_prefix: &str,
 ) -> Result<Option<DesktopRelease>, String> {
-    let cur_ver = parse_version(current_version).unwrap_or_default();
     let (body, norm_mirror) = fetch_releases_json(mirror_prefix).await?;
-    let latest = newest_desktop_release(&body, target_os, &norm_mirror)?;
-    if let Some(rel) = latest {
-        if let Some(rel_ver) = parse_version(&rel.tag) {
-            if compare_versions(&rel_ver, &cur_ver) == Ordering::Greater {
-                return Ok(Some(rel));
-            }
-        }
-    }
-    Ok(None)
+    pick_newer_release(&body, current_version, target_os, &norm_mirror)
 }
 
 /// Detects whether the current Windows executable is running from an Inno Setup installation.
@@ -762,6 +836,49 @@ mod tests {
         assert_eq!(list[1].tag, "v1.0.19-release");
         assert_eq!(list[1].asset_name, "iDuanJu-1.0.19-windows-x64.zip");
         assert!(!list[1].is_installer);
+    }
+
+    #[test]
+    fn test_update_detected_when_newest_release_has_only_android_apk() {
+        // Regression: v1.0.3 shipped with only an Android APK (Windows package was
+        // still in Actions artifacts), so the 1.0.0 desktop build said "已是最新".
+        let json = r####"[
+            {
+                "tag_name": "v1.0.3",
+                "name": "X短剧 1.0.3",
+                "draft": false,
+                "body": "- 音乐模块重构",
+                "html_url": "https://github.com/510790312-qq/xiaoduanju/releases/tag/v1.0.3",
+                "assets": [
+                    {"name": "xduanju-1.0.3-android.apk", "size": 63764719, "browser_download_url": "https://github.com/510790312-qq/xiaoduanju/releases/download/v1.0.3/xduanju-1.0.3-android.apk"}
+                ]
+            },
+            {
+                "tag_name": "v1.0.2",
+                "name": "X短剧 1.0.2",
+                "draft": false,
+                "body": "old",
+                "html_url": "https://github.com/510790312-qq/xiaoduanju/releases/tag/v1.0.2",
+                "assets": [
+                    {"name": "xduanju-1.0.2-android.apk", "size": 100, "browser_download_url": "https://github.com/510790312-qq/xiaoduanju/releases/download/v1.0.2/a.apk"}
+                ]
+            }
+        ]"####;
+        let rel = pick_newer_release(json, "1.0.0", "windows", "")
+            .unwrap()
+            .expect("1.0.3 must be detected from a 1.0.0 desktop build");
+        assert_eq!(rel.tag, "v1.0.3");
+        assert_eq!(rel.version, "1.0.3");
+        assert!(!rel.has_platform_asset);
+        assert!(!rel.is_installer);
+        assert!(rel.asset_name.is_empty());
+        assert!(rel.asset_url.is_empty());
+        // No Windows package yet: the update action opens the release page.
+        assert_eq!(rel.download_url, rel.html_url);
+        // Same version installed: no prompt.
+        assert!(pick_newer_release(json, "1.0.3", "windows", "").unwrap().is_none());
+        // Version list / rollback still only lists downloadable platform packages.
+        assert!(list_desktop_releases(json, "windows", "").unwrap().is_empty());
     }
 
     #[test]
