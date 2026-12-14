@@ -1243,8 +1243,7 @@ impl JarRuntime {
         let (obj, diag) = self.engine_rule(site).await?;
         // 直接播放 rules: the list link already is the stream
         // address — no detail page exists to fetch.
-        let direct = rule_field(&obj, &["直接播放", "directPlay"])
-            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
+        let direct = rule_direct_play(&obj);
         if direct || is_direct_media_url(vod_id) {
             let home = rule_home_url(&obj);
             let Some(url) = join_rule_url(home.as_deref(), vod_id) else {
@@ -1878,8 +1877,21 @@ impl JarRuntime {
             || lower.contains(".mkv")
             || is_local_proxy_url(&url, self.proxy_port);
         if needs_parse && !direct {
+            // parse=1: the spider handed back a play page, not a
+            // stream. Host sniffing (the desktop stand-in for the
+            // Android WebView sniffer): fetch the page with the
+            // spider's headers and extract the direct media URL.
+            if lower.starts_with("http://") || lower.starts_with("https://") {
+                if let Some(found) = sniff_play_page(&url, &headers).await {
+                    headers
+                        .entry("Referer".to_string())
+                        .or_insert_with(|| url.clone());
+                    return Ok((found, headers));
+                }
+            }
             return Err(
-                "该线路需要网页嗅探解析，桌面端暂不支持；可换一条线路或在安卓端播放".to_string(),
+                "该线路需要网页嗅探解析，宿主嗅探未找到直链；可换一条线路或在安卓端播放"
+                    .to_string(),
             );
         }
         Ok((url, headers))
@@ -2015,6 +2027,12 @@ fn rule_is_json_api(obj: &serde_json::Map<String, Value>) -> bool {
     rule_field(obj, &["数组", "列表数组", "分类数组"])
         .is_some_and(is_json_path_rule)
         && rule_cate_url_template(obj).is_some()
+}
+
+/// 直接播放 rule: the list link already is the stream address.
+fn rule_direct_play(obj: &serde_json::Map<String, Value>) -> bool {
+    rule_field(obj, &["直接播放", "directPlay"])
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"))
 }
 
 /// Category value serving the 推荐/home list: the rule's own 推荐
@@ -2209,6 +2227,23 @@ fn build_category_url(
         let replacement = if page <= 1 { String::new() } else { segment.to_string() };
         url = format!("{}{}{}", &url[..open], replacement, &url[close + 1..]);
     }
+    let url = substitute_category_placeholders(obj, tid, page, &url);
+    // A template that is only the placeholder, with tid already a
+    // full address (spider-provided type_id), is that address.
+    join_rule_url(home.as_deref(), &url)
+}
+
+/// Substitutes {cateId}/{catePg}/筛选 placeholders in a category
+/// address template, including the `{class|default}` spelling
+/// （特殊分类链接） where the part after `|` is the value used when
+/// no filter default exists.
+fn substitute_category_placeholders(
+    obj: &serde_json::Map<String, Value>,
+    tid: &str,
+    page: i32,
+    template: &str,
+) -> String {
+    let mut url = template.to_string();
     let cate_value = encode_cate_value(tid);
     let page_value = rule_page_value(obj, page).to_string();
     for (placeholder, value) in [
@@ -2235,15 +2270,62 @@ fn build_category_url(
     // than fetched literally (a literal `{area}` in the address
     // makes many sites answer with their homepage, footer logos
     // and all).
-    for (key, value) in rule_filter_defaults(obj, tid) {
+    let defaults = rule_filter_defaults(obj, tid);
+    for (key, value) in &defaults {
         if let Some(v) = value.as_str() {
             url = url.replace(&format!("{{{key}}}"), &encode_cate_value(v));
         }
     }
-    url = strip_placeholders(&url);
-    // A template that is only the placeholder, with tid already a
-    // full address (spider-provided type_id), is that address.
-    join_rule_url(home.as_deref(), &url)
+    // `{key|default}`: filter default when present, else default.
+    loop {
+        let Some(open) = url.find('{') else { break };
+        let Some(close) = url[open..].find('}').map(|i| open + i) else { break };
+        let inner = url[open + 1..close].to_string();
+        let Some((key, fallback)) = inner.split_once('|') else { break };
+        if key.is_empty()
+            || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            break;
+        }
+        let value = defaults
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(|v| encode_cate_value(v))
+            .unwrap_or_else(|| encode_cate_value(fallback));
+        url = format!("{}{}{}", &url[..open], value, &url[close + 1..]);
+    }
+    strip_placeholders(&url)
+}
+
+/// 特殊分类链接 entry for this category: `名称$url#名称$url`, keyed
+/// by category display name. Some categories are not expressible
+/// through 分类url at all (the value is a sort key, not a tag, and
+/// the generic template answers HTTP 400); the rule carries a
+/// bespoke address for them.
+fn build_special_category_url(
+    obj: &serde_json::Map<String, Value>,
+    tid: &str,
+    page: i32,
+) -> Option<String> {
+    let raw = rule_field(obj, &["特殊分类链接", "特殊分类url", "特殊分类"])?;
+    let cat_name = parse_rule_categories(&Value::Object(obj.clone()).to_string())
+        .into_iter()
+        .find(|c| c.id == tid)
+        .map(|c| c.name);
+    for entry in raw.split('#') {
+        let Some((name, template)) = entry.split_once('$') else {
+            continue;
+        };
+        let name = name.trim();
+        if name != tid && Some(name) != cat_name.as_deref() {
+            continue;
+        }
+        let expanded = expand_rule_field_refs(obj, template.trim());
+        let url = substitute_category_placeholders(obj, tid, page, &expanded);
+        let home = rule_home_url(obj);
+        return join_rule_url(home.as_deref(), &url);
+    }
+    None
 }
 
 /// Alternate `tid` shapes worth one spider retry each when the
@@ -2676,10 +2758,48 @@ impl JarRuntime {
             return Err("规则无分类url/主页url，无法抓取".to_string());
         };
         let shape = category_url_shape(obj, tid, &url);
-        let (items, pagecount, diag) = self.host_rule_scrape(site, obj, &url, page).await?;
-        let diag = format!("{shape}，{diag}");
+        let scrape = self.host_rule_scrape(site, obj, &url, page).await;
+        let (items, pagecount, diag) = match scrape {
+            Ok((items, pagecount, diag)) => (items, pagecount, format!("{shape}，{diag}")),
+            Err(err) => {
+                // 分类url cannot express this category (HTTP 400
+                // shape): the rule's 特殊分类链接 may carry a
+                // bespoke address for it.
+                if let Some(special) = build_special_category_url(obj, tid, page) {
+                    if special != url {
+                        if let Ok((items, pagecount, diag)) =
+                            self.host_rule_scrape(site, obj, &special, page).await
+                        {
+                            if !items.is_empty() {
+                                return Ok((
+                                    items,
+                                    pagecount,
+                                    format!("{shape}，特殊分类链接命中，{diag}"),
+                                ));
+                            }
+                        }
+                    }
+                }
+                return Err(err);
+            }
+        };
         if !items.is_empty() || page != 1 {
             return Ok((items, pagecount, diag));
+        }
+        if let Some(special) = build_special_category_url(obj, tid, page) {
+            if special != url {
+                if let Ok((items, pagecount, diag)) =
+                    self.host_rule_scrape(site, obj, &special, page).await
+                {
+                    if !items.is_empty() {
+                        return Ok((
+                            items,
+                            pagecount,
+                            format!("{shape}，特殊分类链接命中，{diag}"),
+                        ));
+                    }
+                }
+            }
         }
         // Some 分类url templates are 0-based ({catePg} starts at 0);
         // page 1 of those is an error/empty page. One retry with
@@ -2842,9 +2962,15 @@ fn rule_headers_from(
     let mut out: Vec<(String, String)> = Vec::new();
     let mut push = |name: &str, value: &str| {
         let name = name.trim();
-        let value = value.trim();
+        // `Origin${{主页url}}#Referer${{主页url}}`: field refs in
+        // header values expand like they do in URL templates; an
+        // unresolved placeholder must never reach the player as a
+        // literal Referer (non-ASCII, and the CDN answers 403).
+        let expanded = expand_rule_field_refs(obj, value.trim());
+        let value = expanded.trim();
         if name.is_empty()
             || value.is_empty()
+            || value.contains("{{")
             || matches!(
                 name.to_ascii_lowercase().as_str(),
                 "host" | "cookie" | "content-length" | "connection"
@@ -2980,6 +3106,7 @@ fn items_from_blocks(
     remarks_rule: Option<&str>,
     page_url: &str,
     site_key: &str,
+    direct_play: bool,
 ) -> Vec<MediaItem> {
     let mut items: Vec<MediaItem> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
@@ -3007,7 +3134,40 @@ fn items_from_blocks(
             rule.and_then(|r| extract_rule_first(block, r))
                 .filter(|s| !s.trim().is_empty())
         };
-        let link_raw = field(link_rule, &["url", "link", "href", "vod_id", "id"])
+        // 直接播放 JSON-API rules often synthesize the stream
+        // address from a `+j:id+` template on a stale/protected
+        // CDN host while the API item itself carries the playable
+        // playlist (`hlsPlaylist`). Prefer the API-provided
+        // playlist over the synthesized template; an explicit
+        // `j:` link rule still wins.
+        let api_playlist = if direct_play
+            && link_rule.is_none_or(|r| r.contains("+j:") || r.contains("+J:"))
+        {
+            block_json.as_ref().and_then(|json| {
+                [
+                    "hlsPlaylist",
+                    "hls_playlist",
+                    "hlsUrl",
+                    "playUrl",
+                    "play_url",
+                    "streamUrl",
+                    "stream_url",
+                    "playlist",
+                    "m3u8",
+                ]
+                .iter()
+                .find_map(|key| json_field(json, key))
+                .filter(|v| {
+                    let l = v.to_ascii_lowercase();
+                    (l.starts_with("http://") || l.starts_with("https://"))
+                        && l.contains(".m3u8")
+                })
+            })
+        } else {
+            None
+        };
+        let link_raw = api_playlist
+            .or_else(|| field(link_rule, &["url", "link", "href", "vod_id", "id"]))
             .or_else(|| attr_value(block, "href"))
             .or_else(|| attr_value(block, "data-href"))
             .or_else(|| attr_value(block, "data-url"));
@@ -3117,6 +3277,7 @@ fn parse_rule_list_prefixed(
 
     let mut items = items_from_blocks(
         &blocks, title_rule, pic_rule, link_rule, remarks_rule, page_url, site_key,
+        rule_direct_play(obj),
     );
     let mut inferred_candidates = 0usize;
     let mut heuristic_candidates = 0usize;
@@ -3133,6 +3294,7 @@ fn parse_rule_list_prefixed(
             if !inferred.is_empty() {
                 items = items_from_blocks(
                     &inferred, title_rule, pic_rule, link_rule, remarks_rule, page_url, site_key,
+                    rule_direct_play(obj),
                 );
             }
         }
@@ -3143,6 +3305,7 @@ fn parse_rule_list_prefixed(
                 heuristic_candidates = heuristic.len();
                 items = items_from_blocks(
                     &heuristic, title_rule, pic_rule, link_rule, remarks_rule, page_url, site_key,
+                    rule_direct_play(obj),
                 );
             } else {
                 let (generic, candidates) = generic_anchor_items_diag(html, page_url);
@@ -3349,6 +3512,56 @@ fn is_direct_media_url(url: &str) -> bool {
         && [".m3u8", ".mp4", ".flv", ".mkv", ".mpd"]
             .iter()
             .any(|ext| lower.contains(ext))
+}
+
+/// Host sniffing for a spider `parse: 1` play page: fetch it with
+/// the spider's headers under the app proxy policy and extract the
+/// direct media URL from the page source.
+async fn sniff_play_page(
+    url: &str,
+    headers: &HashMap<String, String>,
+) -> Option<String> {
+    let parsed = Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if !allow_private_tvbox() && is_blocked_private_host(parsed.host_str().unwrap_or("")) {
+        return None;
+    }
+    let builder = crate::net_proxy::apply_proxy_policy(
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .user_agent("Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"),
+    );
+    let client = builder.build().ok()?;
+    let mut req = client.get(url);
+    for (name, value) in headers {
+        if let (Ok(n), Ok(v)) = (
+            reqwest::header::HeaderName::from_bytes(name.as_bytes()),
+            reqwest::header::HeaderValue::from_str(value),
+        ) {
+            req = req.header(n, v);
+        }
+    }
+    let resp = req.send().await.ok()?;
+    let final_url = resp.url().to_string();
+    if !allow_private_tvbox() && is_blocked_private_host(resp.url().host_str().unwrap_or("")) {
+        return None;
+    }
+    if !resp.status().is_success() {
+        return None;
+    }
+    let mut body: Vec<u8> = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.ok()?;
+        if body.len() + chunk.len() > RULE_PAGE_MAX_BYTES {
+            break;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let html = String::from_utf8_lossy(&body);
+    sniff_media_url(&serde_json::Map::new(), &html, &final_url)
 }
 
 /// Play-page sniffing: the rule's 播放链接/嗅探词 extraction first,
@@ -3617,7 +3830,17 @@ fn parse_json_page(text: &str) -> Option<Value> {
 /// the HTML forms (literal `&&`, selector, regex, attribute name).
 fn is_json_path_rule(rule: &str) -> bool {
     let r = rule.trim();
-    if r.is_empty() || r.contains("&&") || r.contains('<') || r.contains('@') {
+    if r.is_empty() {
+        return false;
+    }
+    // `j:models||分类1二级--…`: any untagged alternative written
+    // as a JSON path makes the rule a JSON-API rule.
+    if split_rule_alternatives(r).is_some() {
+        return ordered_rule_alternatives(r)
+            .iter()
+            .any(|alt| is_json_path_rule(alt));
+    }
+    if r.contains("&&") || r.contains('<') || r.contains('@') {
         return false;
     }
     // XBPQ JSON-API spelling: `j:models`, `j:username`,
@@ -3753,6 +3976,17 @@ fn json_path_values<'a>(root: &'a Value, rule: &str) -> Vec<&'a Value> {
 /// Blocks for a JSON-path 数组 rule: the array elements at the path
 /// (or the single object there), serialized for field extraction.
 fn json_path_blocks(root: &Value, rule: &str) -> Vec<String> {
+    if split_rule_alternatives(rule).is_some() {
+        for alt in ordered_rule_alternatives(rule) {
+            if is_json_path_rule(&alt) {
+                let blocks = json_path_blocks(root, &alt);
+                if !blocks.is_empty() {
+                    return blocks;
+                }
+            }
+        }
+        return Vec::new();
+    }
     let mut out = Vec::new();
     for value in json_path_values(root, rule) {
         match value {
@@ -4730,6 +4964,11 @@ fn fold_string_concat(text: &str, vars: &HashMap<String, String>) -> String {
 /// One field from a JSON block by key/path rule. Non-string scalars
 /// stringify (numeric ids); objects/arrays yield nothing.
 fn json_field(block: &Value, rule: &str) -> Option<String> {
+    if split_rule_alternatives(rule).is_some() {
+        return ordered_rule_alternatives(rule)
+            .iter()
+            .find_map(|alt| json_field(block, alt));
+    }
     if !is_json_path_rule(rule) && !rule.trim().starts_with('$') {
         // A bare key with characters is_json_path_rule rejects
         // (e.g. Chinese keys) still reads directly.
@@ -4752,6 +4991,14 @@ fn json_field(block: &Value, rule: &str) -> Option<String> {
 /// （副标题）. Returns None when the rule is not such a template.
 fn eval_json_field_template(block: &Value, rule: &str) -> Option<String> {
     let rule = rule.trim();
+    if split_rule_alternatives(rule).is_some() {
+        // `<m3u8 template>||分类1二级--<folder api>`: the untagged
+        // template is the playable link; the tagged alternative is
+        // only a folder listing address.
+        return ordered_rule_alternatives(rule)
+            .iter()
+            .find_map(|alt| eval_json_field_template(block, alt));
+    }
     if !rule.contains("j:") && !rule.contains("J:") {
         return None;
     }
@@ -5485,9 +5732,9 @@ fn extract_rule_all(fragment: &str, rule: &str) -> Vec<String> {
     // `||` alternatives: first spelling that yields anything wins
     // (XBPQ 备选规则). A regex alternation inside a capture group
     // is not an alternative separator.
-    if let Some(alts) = split_rule_alternatives(rule) {
-        for alt in alts {
-            let out = extract_rule_all(fragment, alt);
+    if split_rule_alternatives(rule).is_some() {
+        for alt in ordered_rule_alternatives(rule) {
+            let out = extract_rule_all(fragment, &alt);
             if !out.is_empty() {
                 return out;
             }
@@ -5507,6 +5754,43 @@ fn extract_rule_all(fragment: &str, rule: &str) -> Vec<String> {
         return out.into_iter().filter(|v| !v.trim().is_empty()).collect();
     }
     extract_rule_all_inner(fragment, rule)
+}
+
+/// One `||` alternative tagged for the folder （二级） listing:
+/// `分类1二级--ageCategories:&&,preModeration`. Returns the rule
+/// with the tag stripped when the alternative carries one.
+fn strip_second_level_marker(alt: &str) -> Option<&str> {
+    let alt = alt.trim();
+    let (head, rest) = alt.split_once("二级--")?;
+    let head = head.trim();
+    let tagged = head.is_empty()
+        || head == "分类"
+        || (head.starts_with("分类")
+            && head["分类".len()..].chars().all(|c| c.is_ascii_digit()));
+    tagged.then(|| rest.trim()).filter(|r| !r.is_empty())
+}
+
+/// `||` alternatives in evaluation order: untagged spellings first
+/// (the normal category listing), then 二级-tagged ones with the
+/// tag stripped (folder listings). A rule without alternatives
+/// yields itself. Real XBPQ JSON-API rules pair every field this
+/// way (`j:models||分类1二级--…`, `j:username||分类1二级--'…'`,
+/// `<m3u8 template>||分类1二级--<folder api>`), so evaluating the
+/// raw string as one rule cuts nothing.
+fn ordered_rule_alternatives(rule: &str) -> Vec<String> {
+    let Some(alts) = split_rule_alternatives(rule) else {
+        return vec![rule.trim().to_string()];
+    };
+    let mut plain: Vec<String> = Vec::new();
+    let mut tagged: Vec<String> = Vec::new();
+    for alt in alts {
+        match strip_second_level_marker(alt) {
+            Some(stripped) => tagged.push(stripped.to_string()),
+            None => plain.push(alt.trim().to_string()),
+        }
+    }
+    plain.extend(tagged);
+    plain
 }
 
 /// Splits `a||b||c` alternatives; `None` when there is no top-level
@@ -7217,7 +7501,7 @@ mod tests {
         assert!(!site.supported());
         site.jar = "https://x.example.com/spider.jar".to_string();
         assert!(site.supported());
-        site.kind = "py".to_string();
+        site.kind = "js".to_string();
         assert!(!site.supported());
     }
 
@@ -8313,5 +8597,79 @@ mod tests {
             .any(|(n, v)| n == "Origin" && v == "https://www.example.com/"));
         assert!(headers.iter().any(|(n, _)| n == "Referer"));
         assert!(!headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("cookie")));
+    }
+
+    #[test]
+    fn json_api_rule_second_level_alternatives_and_play_headers() {
+        // Real-world XBPQ JSON-API spelling: every field pairs the
+        // normal rule with a `分类1二级--…` folder alternative, the
+        // link is a synthesized `+j:id+` template while the API
+        // item carries its own playable `hlsPlaylist`, and the
+        // play headers reference `{{主页url}}`.
+        let obj = rule_object(
+            r#"{
+              "主页url": "https://www.example.com",
+              "分类url": "{{主页url}}/api/models?tag={cateId}&offset={catePg}",
+              "数组": "j:models||分类1二级--ageCategories:&&,preModeration",
+              "标题": "j:username||分类1二级--'&&'",
+              "图片": "https://img.example.com/+j:username+/+j:id",
+              "链接": "https://stale.example.com/hls/+j:id+/master/+j:id+_auto.m3u8||分类1二级--{{主页url}}/api/models?filter=[[\"+,&&:'+\"]]",
+              "直接播放": "1",
+              "起始页": "0",
+              "页码倍率": "60",
+              "分类": "女主播&推荐",
+              "分类值": "girls&recommended",
+              "播放请求头": "User-Agent$Mozilla/5.0 (Linux; Android 15) Chrome/128 Mobile#Origin${{主页url}}#Referer${{主页url}}"
+            }"#,
+        )
+        .unwrap();
+        assert!(rule_is_json_api(&obj), "j: alternative makes it a JSON-API rule");
+        assert!(is_json_path_rule("j:models||分类1二级--ageCategories:&&,x"));
+
+        let page = r#"{"models":[
+          {"id":101,"username":"anchor-a","hlsPlaylist":"https://cdn.example.com/hls/101/101_240p.m3u8"},
+          {"id":102,"username":"anchor-b"}
+        ]}"#;
+        let (items, _, blocks, _) =
+            parse_rule_list(&obj, page, "https://www.example.com/api/models", "tv_xbpq", 1);
+        assert_eq!(blocks, 2);
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert_eq!(items[0].title, "anchor-a");
+        // API-provided playlist beats the synthesized template.
+        assert_eq!(items[0].id, "https://cdn.example.com/hls/101/101_240p.m3u8");
+        // Without one, the template still synthesizes the link.
+        assert_eq!(
+            items[1].id,
+            "https://stale.example.com/hls/102/master/102_auto.m3u8"
+        );
+
+        let headers = rule_play_headers(&obj);
+        assert!(headers
+            .iter()
+            .any(|(n, v)| n == "Origin" && v == "https://www.example.com"));
+        assert!(headers
+            .iter()
+            .any(|(n, v)| n == "Referer" && v == "https://www.example.com"));
+        assert!(!headers.iter().any(|(_, v)| v.contains("{{")));
+
+        // 特殊分类链接: bespoke address keyed by category name,
+        // {cateId} is the sort value, {class|default} falls back.
+        let obj = rule_object(
+            r#"{
+              "主页url": "https://www.example.com",
+              "分类url": "{{主页url}}/api/models?tag={cateId}&offset={catePg}",
+              "分类": "女主播&最受欢迎",
+              "分类值": "girls&viewersRating",
+              "起始页": "0",
+              "页码倍率": "60",
+              "特殊分类链接": "最受欢迎${{主页url}}/api/models?tag=girls&sortBy={cateId}&offset={catePg}&filter=[[\"{class|all}\"]]"
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            build_special_category_url(&obj, "viewersRating", 2).as_deref(),
+            Some("https://www.example.com/api/models?tag=girls&sortBy=viewersRating&offset=60&filter=[[\"all\"]]")
+        );
+        assert!(build_special_category_url(&obj, "girls", 1).is_none());
     }
 }

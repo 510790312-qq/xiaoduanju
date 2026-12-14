@@ -12,6 +12,7 @@ use crate::models::{
 };
 use crate::music_runtime::nas_fetch_tracks;
 use crate::plugin_runtime::{clear_plugin_cookies, LogSink};
+use crate::py_runtime::{is_py_site, PyRuntime};
 use crate::proxy::{JarProxyHandler, ProxyServer};
 use crate::security::is_blocked_private_host;
 use crate::settings_patch::apply_settings_patch;
@@ -50,13 +51,17 @@ pub struct CoreEngine {
     /// TVBox JAR sites via the bundled Java host (lazy: no process or
     /// download until a JAR site is actually used).
     pub jar: Arc<JarRuntime>,
+    /// TVBox Python sites via the bundled Python host (lazy, same as JAR).
+    pub py: Arc<PyRuntime>,
 }
 
-/// Bridges the proxy server's `/proxy?do=csp` route to the JAR runtime,
-/// resolving the site (and the adult gate) from the store per request.
+/// Bridges the proxy server's `/proxy?do=csp|py` route to the JAR /
+/// Python runtimes, resolving the site (and the adult gate) from the
+/// store per request.
 struct JarProxyBridge {
     store: Arc<RwLock<LibraryStore>>,
     jar: Arc<JarRuntime>,
+    py: Arc<PyRuntime>,
 }
 
 impl JarProxyHandler for JarProxyBridge {
@@ -69,6 +74,7 @@ impl JarProxyHandler for JarProxyBridge {
     > {
         let store = self.store.clone();
         let jar = self.jar.clone();
+        let py = self.py.clone();
         Box::pin(async move {
             let (site, show_adult) = {
                 let s = store.read();
@@ -81,12 +87,15 @@ impl JarProxyHandler for JarProxyBridge {
                     s.state.settings.show_adult,
                 )
             };
-            let site = site.ok_or_else(|| "没有找到该 JAR 站点".to_string())?;
-            if site.kind != "jar" {
-                return Err("该站点不是 JAR 站点".to_string());
-            }
+            let site = site.ok_or_else(|| "没有找到该站点".to_string())?;
             if site.adult && !show_adult {
                 return Err("成人站点已隐藏".to_string());
+            }
+            if is_py_site(&site) {
+                return py.proxy(&site, params).await;
+            }
+            if site.kind != "jar" {
+                return Err("该站点不是 JAR/Python 站点".to_string());
             }
             if site.jar.trim().is_empty() {
                 return Err("该站点缺少 JAR 地址，请刷新或重新导入配置".to_string());
@@ -133,12 +142,18 @@ impl CoreEngine {
         let jar = Arc::new(JarRuntime::new(
             store.data_dir.clone(),
             proxy.port,
+            Some(proxy_log_sink.clone()),
+        ));
+        let py = Arc::new(PyRuntime::new(
+            store.data_dir.clone(),
+            proxy.port,
             Some(proxy_log_sink),
         ));
         let store = Arc::new(RwLock::new(store));
         proxy.set_jar_handler(Arc::new(JarProxyBridge {
             store: store.clone(),
             jar: jar.clone(),
+            py: py.clone(),
         }));
         let engine = Self {
             rt,
@@ -148,6 +163,7 @@ impl CoreEngine {
             logs,
             tg,
             jar,
+            py,
         };
         engine.push_log(
             "core",
@@ -2034,7 +2050,7 @@ fn vod_site_json(site: &MacCmsSite) -> Value {
     json!({
         "key": site.key,
         "name": site.name,
-        "api": if site.supported() && site.kind != "jar" { site.api.as_str() } else { "" },
+        "api": if site.supported() && site.kind != "jar" && site.kind != "py" { site.api.as_str() } else { "" },
         "adult": site.adult,
         "enabled": site.enabled,
         "origin": site.origin,

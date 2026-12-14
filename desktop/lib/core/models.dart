@@ -1208,10 +1208,15 @@ class MacCmsSite {
       : tvboxConfigIds.contains(configId);
 
   /// Kinds the desktop core can browse / search / play. JAR sites run via
-  /// the bundled Java host; a JAR record missing its spider address is
-  /// reported by the core with a refresh/re-import hint when opened.
+  /// the bundled Java host and Python sites via the bundled Python host; a
+  /// record missing its spider/script address is reported by the core with
+  /// a refresh/re-import hint when opened.
   bool get supported =>
-      kind == 'cms-xml' || kind == 'cms-json' || kind == 't4' || kind == 'jar';
+      kind == 'cms-xml' ||
+      kind == 'cms-json' ||
+      kind == 't4' ||
+      kind == 'jar' ||
+      kind == 'py';
 
   String get kindBadge => switch (kind) {
     'cms-xml' || 'cms-json' => 'CMS',
@@ -1223,9 +1228,8 @@ class MacCmsSite {
   };
 
   String? get unsupportedReason => switch (kind) {
-    'py' => 'Python 站点需要安卓端 Python 运行时，桌面端暂不支持',
     'js' => 'JS 站点需要安卓端 drpy 运行时，桌面端暂不支持',
-    'cms-xml' || 'cms-json' || 't4' || 'jar' => null,
+    'cms-xml' || 'cms-json' || 't4' || 'jar' || 'py' => null,
     _ => '该站点类型桌面端暂不支持',
   };
 

@@ -33,9 +33,10 @@ pub struct TgVideoStreamMeta {
     pub stream: Option<Pin<Box<dyn futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send>>>,
 }
 
-/// TVBox JAR `proxyLocal` forwarding for `/proxy?do=csp&siteKey=…`.
-/// Implemented by the core engine (site lookup + Java host pool); the
-/// proxy server only owns the route so there is no dependency cycle.
+/// TVBox JAR/Python `proxyLocal` forwarding for
+/// `/proxy?do=csp|py&siteKey=…`. Implemented by the core engine (site
+/// lookup + host pools); the proxy server only owns the route so there
+/// is no dependency cycle.
 pub trait JarProxyHandler: Send + Sync {
     fn proxy(
         &self,
@@ -2221,10 +2222,10 @@ async fn handle_image(State(srv): State<ProxyServer>, Path(token): Path<String>)
     }
 }
 
-/// TVBox `proxyLocal` route: `/proxy?do=csp&siteKey=…&…` forwards the
-/// whole query map (Android parity: spiders read their own keys from it)
-/// to the owning JAR site's Java host and serves the reply bytes.
-/// `do=ck` is the spiders' liveness probe.
+/// TVBox `proxyLocal` route: `/proxy?do=csp|py&siteKey=…&…` forwards
+/// the whole query map (Android parity: spiders read their own keys
+/// from it) to the owning site's JAR/Python host and serves the reply
+/// bytes. `do=ck` is the spiders' liveness probe.
 async fn handle_jar_proxy(
     State(srv): State<ProxyServer>,
     Query(params): Query<HashMap<String, String>>,
@@ -2238,7 +2239,7 @@ async fn handle_jar_proxy(
     };
     match params.get("do").map(|s| s.as_str()) {
         Some("ck") => return plain(StatusCode::OK, "ok"),
-        Some("csp") => {}
+        Some("csp") | Some("py") => {}
         _ => return plain(StatusCode::NOT_FOUND, "no handler"),
     }
     let site_key = params.get("siteKey").cloned().unwrap_or_default();
@@ -2246,7 +2247,7 @@ async fn handle_jar_proxy(
         return plain(StatusCode::BAD_REQUEST, "missing siteKey");
     }
     let Some(handler) = srv.jar_handler.read().clone() else {
-        return plain(StatusCode::SERVICE_UNAVAILABLE, "JAR 运行时未初始化");
+        return plain(StatusCode::SERVICE_UNAVAILABLE, "JAR/Python 运行时未初始化");
     };
     match handler.proxy(site_key, params).await {
         Ok(reply) => {

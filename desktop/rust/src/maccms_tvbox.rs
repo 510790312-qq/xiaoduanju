@@ -1021,8 +1021,11 @@ pub fn extract_tvbox_depot_urls(text: &str, base_url: Option<&str>) -> Vec<(Stri
     out
 }
 
-/// Site kind wire name, mirroring Android `SiteKind.of(type, api)`.
-pub fn tvbox_site_kind(stype: i64, api: &str) -> &'static str {
+/// Site kind wire name, mirroring Android `SiteKind.of(type, api)`, plus
+/// one desktop addition: a `csp_*` site whose ext is a plain `.py`
+/// address is a Python site (on Android a JAR spider would load the
+/// script; desktop runs it in the Python host directly).
+pub fn tvbox_site_kind(stype: i64, api: &str, ext: &str) -> &'static str {
     let path = api
         .split(['?', '#'])
         .next()
@@ -1037,7 +1040,9 @@ pub fn tvbox_site_kind(stype: i64, api: &str) -> &'static str {
         1 => "cms-json",
         4 => "t4",
         3 => {
-            if api.starts_with("csp_") {
+            if api.starts_with("csp_") && crate::py_runtime::is_py_address(ext) {
+                "py"
+            } else if api.starts_with("csp_") {
                 "jar"
             } else if path.ends_with(".py") || api.starts_with("py_") || query.ends_with(".py") {
                 "py"
@@ -1141,14 +1146,16 @@ fn tvbox_site_key(kind: &str, api: &str, ext: &str, name: &str) -> String {
 /// Extracts TVBox 点播 sites and IPTV/Xiuguo live URLs from a TVBox JSON config.
 ///
 /// Desktop can browse CMS XML (`type: 0`), CMS JSON (`type: 1`) and T4 remote
-/// (`type: 4`) sites over plain HTTP, and JAR sites (`type: 3`, `csp_*`) via
+/// (`type: 4`) sites over plain HTTP, JAR sites (`type: 3`, `csp_*`) via
 /// the bundled Java host — their spider address (site `jar`, else top-level
-/// `spider`) is stored on the site. JAR sites stay `enabled: false` so they
-/// never enter the home page / search-all; they are usable from the 点播
-/// single-site page. JS/Python code sites need the Android runtimes, so they
-/// are recorded as disabled with their kind intact: the 点播 list shows them
-/// with an explicit unsupported reason instead of silently dropping them
-/// (the old behaviour, which made imported 点播 sources look unusable).
+/// `spider`) is stored on the site — and Python sites (`type: 3`, `.py`
+/// api / `py_*` / `csp_*` with a `.py` ext) via the bundled Python host.
+/// JAR/Python sites stay `enabled: false` so they never enter the home
+/// page / search-all; they are usable from the 点播 single-site page. JS
+/// code sites need the Android runtime, so they are recorded as disabled
+/// with their kind intact: the 点播 list shows them with an explicit
+/// unsupported reason instead of silently dropping them (the old
+/// behaviour, which made imported 点播 sources look unusable).
 pub fn parse_tvbox_json(text: &str) -> Result<(Vec<MacCmsSite>, Vec<(String, String)>), String> {
     parse_tvbox_json_with_base(text, None)
 }
@@ -1188,10 +1195,10 @@ pub fn parse_tvbox_json_with_base(
             if raw_api.is_empty() && name.is_empty() {
                 continue;
             }
-            let kind = tvbox_site_kind(stype, raw_api);
             let ext = resolve_ext_value(s.get("ext"), base_url);
-            // CMS/T4 are browsed over HTTP and join home/search; JAR sites
-            // are supported too but stay disabled (点播 single-site only).
+            let kind = tvbox_site_kind(stype, raw_api, &ext);
+            // CMS/T4 are browsed over HTTP and join home/search; JAR/Python
+            // sites are supported too but stay disabled (点播 single-site only).
             let http_supported = matches!(kind, "cms-xml" | "cms-json" | "t4");
             let jar = if kind == "jar" {
                 let own = s.get("jar").and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -1200,7 +1207,11 @@ pub fn parse_tvbox_json_with_base(
             } else {
                 String::new()
             };
-            let api = if http_supported {
+            let api = if kind == "py" && crate::py_runtime::is_py_address(raw_api) {
+                // A relative script address (`./x.py`) resolves against
+                // the config address; absolute / local paths pass through.
+                resolve_http_url(base_url, raw_api).unwrap_or_else(|| raw_api.to_string())
+            } else if http_supported {
                 let resolved = resolve_http_url(base_url, raw_api)
                     .unwrap_or_else(|| raw_api.to_string());
                 // CMS keys/URLs keep the historical normalization; T4 endpoints
@@ -1236,8 +1247,8 @@ pub fn parse_tvbox_json_with_base(
                 name: display_name,
                 api,
                 // JAR/JS/Python sites stay disabled so they never enter
-                // home/search-all; JAR sites are usable from the 点播
-                // single-site page, JS/Python are listed with their
+                // home/search-all; JAR/Python sites are usable from the
+                // 点播 single-site page, JS is listed with its
                 // unsupported reason.
                 enabled: http_supported,
                 origin: Some("TVBox".to_string()),
@@ -1934,11 +1945,14 @@ mod tests {
         assert_eq!(jar_site.kind, "jar");
         assert_eq!(jar_site.jar, "https://x.example.com/spider.jar");
         assert!(jar_site.supported() && !jar_site.enabled);
-        for (n, kind) in [("PY", "py"), ("JS", "js")] {
-            let site = by_name(n);
-            assert_eq!(site.kind, kind);
-            assert!(!site.supported() && !site.enabled, "{n} must stay disabled");
-        }
+        // Python sites run in the bundled Python host but stay disabled
+        // (点播 single-site only), like JAR.
+        let py_site = by_name("PY");
+        assert_eq!(py_site.kind, "py");
+        assert!(py_site.supported() && !py_site.enabled);
+        let js_site = by_name("JS");
+        assert_eq!(js_site.kind, "js");
+        assert!(!js_site.supported() && !js_site.enabled);
         assert!(by_name("成人").adult);
         assert!(by_name("隐藏").hide);
     }
@@ -1975,6 +1989,35 @@ mod tests {
         .unwrap();
         assert_eq!(sites[0].kind, "jar");
         assert!(sites[0].jar.is_empty() && !sites[0].supported() && !sites[0].enabled);
+    }
+
+    #[test]
+    fn parse_tvbox_python_site_shapes() {
+        // api .py (relative resolves against the config), py_xxx with
+        // the script in ext, and csp_* with a .py ext all classify as
+        // Python; a csp_* rule ext stays JAR.
+        let cfg = r#"{"spider":"https://cfg.example.com/spider.jar","sites":[
+            {"key":"a","name":"相对PY站","type":3,"api":"./lib/a.py","ext":"token"},
+            {"key":"b","name":"py前缀站","type":3,"api":"py_demo","ext":"./lib/b.py"},
+            {"key":"c","name":"csp带py站","type":3,"api":"csp_Demo","ext":"https://x.example.com/c.py"},
+            {"key":"d","name":"规则站","type":3,"api":"csp_XBPQ","ext":"./lib/rule.json"}
+        ],"lives":[]}"#;
+        let (sites, _) =
+            parse_tvbox_json_with_base(cfg, Some("https://cfg.example.com/box/config.json"))
+                .unwrap();
+        let by_name = |n: &str| sites.iter().find(|s| s.name == n).unwrap();
+        let a = by_name("相对PY站");
+        assert_eq!(a.kind, "py");
+        assert_eq!(a.api, "https://cfg.example.com/box/lib/a.py");
+        assert_eq!(a.ext, "token");
+        assert!(a.supported() && !a.enabled);
+        let b = by_name("py前缀站");
+        assert_eq!(b.kind, "py");
+        assert_eq!(b.ext, "https://cfg.example.com/box/lib/b.py");
+        let c = by_name("csp带py站");
+        assert_eq!(c.kind, "py");
+        assert!(c.jar.is_empty() && c.supported() && !c.enabled);
+        assert_eq!(by_name("规则站").kind, "jar");
     }
 
     #[test]

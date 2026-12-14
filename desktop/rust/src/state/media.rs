@@ -41,6 +41,15 @@ impl CoreEngine {
             if site.adult && !show_adult {
                 return Err(("E_UNSUPPORTED".into(), "成人站点已隐藏".into()));
             }
+            if crate::py_runtime::is_py_site(&site) {
+                if crate::py_runtime::py_script_spec(&site).is_none() {
+                    return Err((
+                        "E_UNSUPPORTED".into(),
+                        "该 Python 站点缺少脚本地址，请刷新或重新导入配置".into(),
+                    ));
+                }
+                return Ok(site);
+            }
             if site.kind == "jar" && site.jar.trim().is_empty() {
                 // Record imported before the jar field existed (or a config
                 // without spider/jar): explicit, actionable error.
@@ -51,7 +60,6 @@ impl CoreEngine {
             }
             if !site.supported() {
                 let reason = match site.kind.as_str() {
-                    "py" => "Python 站点需要安卓端 Python 运行时，桌面端暂不支持",
                     "js" => "JS 站点需要安卓端 drpy 运行时，桌面端暂不支持",
                     _ => "该站点类型桌面端暂不支持",
                 };
@@ -64,7 +72,9 @@ impl CoreEngine {
     pub(super) async fn run_plugin_home(&self, pid: &str) -> Result<Value, (String, String)> {
         if let Some(site) = self.vod_site(pid) {
             let site = site?;
-            let result = if site.kind == "jar" {
+            let result = if crate::py_runtime::is_py_site(&site) {
+                self.py.home(&site).await
+            } else if site.kind == "jar" {
                 self.jar.home(&site).await
             } else if site.kind == "t4" {
                 t4_home(&site).await
@@ -136,7 +146,9 @@ impl CoreEngine {
     ) -> Result<Value, (String, String)> {
         if let Some(site) = self.vod_site(pid) {
             let site = site?;
-            let result = if site.kind == "jar" {
+            let result = if crate::py_runtime::is_py_site(&site) {
+                self.py.category(&site, cat_id, page).await
+            } else if site.kind == "jar" {
                 self.jar.category(&site, cat_id, page).await
             } else if site.kind == "t4" {
                 t4_category(&site, cat_id, page).await
@@ -528,7 +540,7 @@ impl CoreEngine {
                         // the TVBox page still reaches them. Manual /
                         // subscription CMS sites join search-all only when
                         // the 采集站 module is enabled.
-                        ((c.enabled && c.kind != "jar") || !plugin_id.is_empty())
+                        ((c.enabled && c.kind != "jar" && c.kind != "py") || !plugin_id.is_empty())
                             && c.supported()
                             && c.searchable
                             && (!c.adult || allow_adult)
@@ -542,9 +554,11 @@ impl CoreEngine {
             }
         };
         for site in cms_sites {
-            // JAR sites are enabled=false, so the filter above only lets
-            // them in for an explicit single-site （点播当前站） search.
-            let searched = if site.kind == "jar" {
+            // JAR/Python sites are enabled=false, so the filter above only
+            // lets them in for an explicit single-site （点播当前站） search.
+            let searched = if crate::py_runtime::is_py_site(&site) {
+                self.py.search(&site, keyword, page).await
+            } else if site.kind == "jar" {
                 self.jar.search(&site, keyword, page).await
             } else if site.kind == "t4" {
                 t4_search(&site, keyword, page).await
@@ -579,7 +593,9 @@ impl CoreEngine {
     ) -> Result<Value, (String, String)> {
         if let Some(site) = self.vod_site(pid) {
             let site = site?;
-            let result = if site.kind == "jar" {
+            let result = if crate::py_runtime::is_py_site(&site) {
+                self.py.detail(&site, id).await
+            } else if site.kind == "jar" {
                 self.jar.detail_with_hint(&site, id, hint).await
             } else if site.kind == "t4" {
                 t4_detail(&site, id).await
@@ -960,20 +976,28 @@ impl CoreEngine {
     ) -> Result<Value, (String, String)> {
         if let Some(site) = self.vod_site(pid) {
             let site = site?;
-            if site.kind == "t4" || site.kind == "jar" {
-                let (url, headers) = if site.kind == "jar" {
+            if site.kind == "t4" || site.kind == "jar" || crate::py_runtime::is_py_site(&site) {
+                let (url, headers) = if crate::py_runtime::is_py_site(&site) {
+                    self.py.play(&site, line, ep_id).await
+                } else if site.kind == "jar" {
                     self.jar.play(&site, line, ep_id).await
                 } else {
                     t4_play(&site, line, ep_id).await
                 }
                 .map_err(|e| ("E_NETWORK".into(), e))?;
-                // A JAR spider may hand back this core's own /proxy route
-                // (proxyLocal); that exact loopback address is allowed,
-                // everything else keeps the SSRF guard.
-                let local_proxy = site.kind == "jar"
+                // A JAR/Python spider may hand back this core's own /proxy
+                // route (proxyLocal); that exact loopback address is
+                // allowed, everything else keeps the SSRF guard.
+                let local_proxy = (site.kind == "jar" || crate::py_runtime::is_py_site(&site))
                     && crate::jar_runtime::is_local_proxy_url(&url, self.proxy.port);
                 if !local_proxy && !is_safe_playback_url(&url, true) {
-                    let label = if site.kind == "jar" { "JAR" } else { "T4" };
+                    let label = if crate::py_runtime::is_py_site(&site) {
+                        "Python"
+                    } else if site.kind == "jar" {
+                        "JAR"
+                    } else {
+                        "T4"
+                    };
                     return Err((
                         "E_UNSUPPORTED".into(),
                         format!("{label} 站点返回的播放地址不安全，已拦截"),

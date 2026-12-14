@@ -208,6 +208,11 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      # pip for the TVBox Python host runtime (pinned embeddable CPython
+      # + wheels are downloaded and sha256-verified by build_windows.ps1).
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Build Windows release installer EXE and portable ZIP
         shell: pwsh
         run: |

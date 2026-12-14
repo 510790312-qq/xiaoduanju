@@ -11,6 +11,7 @@ pub mod music_runtime;
 pub mod net_proxy;
 pub mod novel;
 pub mod plugin_runtime;
+pub mod py_runtime;
 pub mod proxy;
 pub mod security;
 pub mod settings_patch;

@@ -136,6 +136,98 @@ Copy-Item (Join-Path $LibDir "*.jar") (Join-Path $JarHostOut "lib") -Force
 & (Join-Path $JavaHome "bin\jlink.exe") --add-modules "java.base,java.desktop,java.logging,java.management,java.naming,java.net.http,java.scripting,java.sql,java.xml,jdk.charsets,jdk.crypto.ec,jdk.localedata,jdk.unsupported,jdk.zipfs" --strip-debug --no-header-files --no-man-pages --compress=2 --output (Join-Path $JarHostOut "jre")
 if ($LASTEXITCODE -ne 0) { throw "jarhost jlink failed" }
 
+# TVBox Python spider runtime: a trimmed embeddable CPython + the shared
+# spider library (shared/tvbox/py) + pinned wheels for the packages
+# Android provides via Chaquopy pip (requests/lxml/pycryptodome/pyquery/
+# beautifulsoup4), so .py sites run on Windows without a system Python.
+# Everything third-party is downloaded pinned by SHA256, never committed.
+Write-Host "==> [3.6/4] Building TVBox Python host runtime (pyhost)..."
+$PyHostSrc = Join-Path $Root "pyhost"
+$PyDepsDir = Join-Path $Root "build\pyhost-deps"
+New-Item -ItemType Directory -Force -Path $PyDepsDir | Out-Null
+$PyEmbedZip = Join-Path $PyDepsDir "python-3.12.10-embed-amd64.zip"
+$PyEmbedSha = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
+if (-not (Test-Path $PyEmbedZip) -or (Get-FileHash $PyEmbedZip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $PyEmbedSha) {
+  Invoke-WebRequest -Uri "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip" -OutFile $PyEmbedZip
+}
+if ((Get-FileHash $PyEmbedZip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $PyEmbedSha) {
+  throw "pyhost embeddable Python checksum mismatch"
+}
+$PyHostOut = Join-Path $ReleaseDir "pyhost"
+if (Test-Path $PyHostOut) { Remove-Item $PyHostOut -Recurse -Force }
+New-Item -ItemType Directory -Force -Path (Join-Path $PyHostOut "python") | Out-Null
+Expand-Archive -Path $PyEmbedZip -DestinationPath (Join-Path $PyHostOut "python") -Force
+# Embeddable layout: point sys.path at the host library and the bundled
+# wheels (host.py also inserts these, this keeps `python -c` honest).
+Set-Content -Path (Join-Path $PyHostOut "python\python312._pth") -Encoding Ascii -Value @(
+  "python312.zip",
+  ".",
+  "..",
+  "..\lib",
+  "..\site-packages"
+)
+Remove-Item (Join-Path $PyHostOut "python\python.cat") -Force -ErrorAction SilentlyContinue
+Copy-Item (Join-Path $PyHostSrc "host.py") (Join-Path $PyHostOut "host.py") -Force
+Copy-Item (Join-Path $PyHostSrc "shims") (Join-Path $PyHostOut "shims") -Recurse -Force
+$PyLibOut = Join-Path $PyHostOut "lib"
+New-Item -ItemType Directory -Force -Path $PyLibOut | Out-Null
+$SharedPy = Join-Path $Root "..\shared\tvbox\py"
+Copy-Item (Join-Path $SharedPy "idj_runner.py") (Join-Path $PyLibOut "idj_runner.py") -Force
+Copy-Item (Join-Path $SharedPy "base") (Join-Path $PyLibOut "base") -Recurse -Force
+Copy-Item (Join-Path $PyHostSrc "lib\_idj_host.py") (Join-Path $PyLibOut "_idj_host.py") -Force
+# Pinned wheels (win_amd64 / cp312), transitive deps included explicitly
+# so --no-deps resolution can never drift; each file is sha256-verified.
+$PyWheels = @(
+  @{ Spec = "requests==2.32.3"; File = "requests-2.32.3-py3-none-any.whl"; Sha = "70761cfe03c773ceb22aa2f671b4757976145175cdfca038c02654d061d6dcc6" },
+  @{ Spec = "urllib3==2.8.0"; File = "urllib3-2.8.0-py3-none-any.whl"; Sha = "0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3" },
+  @{ Spec = "certifi==2026.11.20"; File = "certifi-2026.11.20-py3-none-any.whl"; Sha = "7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f" },
+  @{ Spec = "charset-normalizer==3.5.3"; File = "charset_normalizer-3.5.3-cp312-cp312-win_amd64.whl"; Sha = "40b2ba91f0851aa864994b3c7022e4d96d09026717e6a72e44410d6fb3a74a13" },
+  @{ Spec = "idna==3.22"; File = "idna-3.22-py3-none-any.whl"; Sha = "31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4" },
+  @{ Spec = "beautifulsoup4==4.12.3"; File = "beautifulsoup4-4.12.3-py3-none-any.whl"; Sha = "b80878c9f40111313e55da8ba20bdba06d8fa3969fc68304167741bbf9e082ed" },
+  @{ Spec = "soupsieve==4.1.5"; File = "soupsieve-4.1.5-py3-none-any.whl"; Sha = "dc826c879da19a5f4bac5bc326dbf02972eaae9fb63da33737ffa176112e073e" },
+  @{ Spec = "lxml==5.3.0"; File = "lxml-5.3.0-cp312-cp312-win_amd64.whl"; Sha = "c1a69e58a6bb2de65902051d57fde951febad631a20a64572677a1052690482f" },
+  @{ Spec = "pycryptodome==3.21.0"; File = "pycryptodome-3.21.0-cp36-abi3-win_amd64.whl"; Sha = "b7aa25fc0baa5b1d95b7633af4f5f1838467f1815442b22487426f94e0d66c53" },
+  @{ Spec = "pyquery==2.0.0"; File = "pyquery-2.0.0-py3-none-any.whl"; Sha = "8dfc9b4b7c5f877d619bbae74b1898d5743f6ca248cfd5d72b504dd614da312f" },
+  @{ Spec = "cssselect==1.6.0"; File = "cssselect-1.6.0-py3-none-any.whl"; Sha = "6df6eab9b264c0f2092a6e386b33610e1684a25e27925ecebe25e3d97cbf3525" }
+)
+$WheelDir = Join-Path $PyDepsDir "wheels"
+New-Item -ItemType Directory -Force -Path $WheelDir | Out-Null
+$NeedWheels = @($PyWheels | Where-Object {
+  $Dest = Join-Path $WheelDir $_.File
+  -not (Test-Path $Dest) -or (Get-FileHash $Dest -Algorithm SHA256).Hash.ToLowerInvariant() -ne $_.Sha
+})
+$BuildPython = $null
+$PythonCmd = Get-Command python.exe -ErrorAction SilentlyContinue
+if ($PythonCmd) { $BuildPython = $PythonCmd.Source }
+if (-not $BuildPython) {
+  $PyCmd = Get-Command py.exe -ErrorAction SilentlyContinue
+  if ($PyCmd) { $BuildPython = $PyCmd.Source }
+}
+if (-not $BuildPython) {
+  throw "Python 3.12 (pip) not found for pyhost wheel download; CI provides it via setup-python."
+}
+if ($NeedWheels.Count -gt 0) {
+  $Specs = @($NeedWheels | ForEach-Object { $_.Spec })
+  & $BuildPython -m pip download --only-binary=:all: --platform win_amd64 --python-version 3.12 --implementation cp --abi cp312 --no-deps -d $WheelDir @Specs
+  if ($LASTEXITCODE -ne 0) { throw "pyhost wheel download failed" }
+}
+$SitePackages = Join-Path $PyHostOut "site-packages"
+New-Item -ItemType Directory -Force -Path $SitePackages | Out-Null
+foreach ($Wheel in $PyWheels) {
+  $Dest = Join-Path $WheelDir $Wheel.File
+  if (-not (Test-Path $Dest) -or (Get-FileHash $Dest -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Wheel.Sha) {
+    throw "pyhost wheel checksum mismatch: $($Wheel.File)"
+  }
+  & $BuildPython -m zipfile -e $Dest $SitePackages
+  if ($LASTEXITCODE -ne 0) { throw "pyhost wheel extract failed: $($Wheel.File)" }
+}
+# Trim test suites the spiders never import.
+foreach ($Trim in @("Crypto\SelfTest", "bs4\tests", "certifi\tests")) {
+  Remove-Item (Join-Path $SitePackages $Trim) -Recurse -Force -ErrorAction SilentlyContinue
+}
+Get-ChildItem -Path $PyHostOut -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
+  Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
 # A successful build on a developer/CI machine can hide missing runtime files.
 # Reject incomplete portable bundles before publishing them to clean Windows PCs.
 $RequiredFiles = @(
@@ -152,7 +244,16 @@ $RequiredFiles = @(
   "jarhost\host.jar",
   "jarhost\jre\bin\java.exe",
   "jarhost\lib\dex-translator-v2.4.jar",
-  "jarhost\lib\okhttp-4.12.0.jar"
+  "jarhost\lib\okhttp-4.12.0.jar",
+  "pyhost\host.py",
+  "pyhost\python\python.exe",
+  "pyhost\python\python312.dll",
+  "pyhost\lib\idj_runner.py",
+  "pyhost\lib\base\spider.py",
+  "pyhost\lib\_idj_host.py",
+  "pyhost\site-packages\requests\__init__.py",
+  "pyhost\site-packages\lxml\etree.cp312-win_amd64.pyd",
+  "pyhost\site-packages\Crypto\Cipher\_raw_aes.pyd"
 )
 foreach ($RequiredFile in $RequiredFiles) {
   if (-not (Test-Path -LiteralPath (Join-Path $ReleaseDir $RequiredFile) -PathType Leaf)) {
