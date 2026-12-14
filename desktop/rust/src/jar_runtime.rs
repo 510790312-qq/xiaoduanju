@@ -20,7 +20,8 @@ use crate::maccms_tvbox::{
     detail_from_vod, extract_maccms_items, parse_lenient_json, parse_pagecount, t4_categories,
 };
 use crate::models::{
-    CategoryDef, HomeResult, MacCmsSite, MediaDetail, MediaItem, PageResult, PluginType,
+    CategoryDef, EpisodeItem, HomeResult, MacCmsSite, MediaDetail, MediaItem, PageResult,
+    PlayLine, PluginType,
 };
 use crate::plugin_runtime::LogSink;
 use crate::security::is_blocked_private_host;
@@ -982,6 +983,234 @@ impl JarRuntime {
     /// behaviour; either may be empty / fail without sinking the
     /// other). Raw returns and the home error are kept for the
     /// empty-result diagnostics in [`JarRuntime::home`].
+    // ------------------------------------------------- native XBPQ engine
+    //
+    // XBPQ/HBPQ rule sites run on the host engine as the primary
+    // path: the spider jar's own fetch returns empty on desktop
+    // (its rule load / OkHttp path silently fails) while Android
+    // works, and rounds of host fallback behind the spider never
+    // produced content. The engine reads the same rule the spider
+    // would (inline ext, or the remote rule fetched with the app
+    // proxy policy / GBK decoding) and does home/category/search/
+    // detail/player itself. The jar spider is only a fallback when
+    // the engine fails or returns empty, and every empty result
+    // carries a diagnostic (rule shape, fetch status/length, array
+    // block count, rule fields — never an address).
+
+    fn is_xbpq_site(site: &MacCmsSite) -> bool {
+        let api = site.api.to_ascii_lowercase();
+        if api.contains("xbpq") || api.contains("hbpq") {
+            return true;
+        }
+        if is_inline_ext(&site.ext) {
+            if let Some(obj) = rule_object(&site.ext) {
+                return rule_home_url(&obj).is_some()
+                    && (obj.contains_key("分类") || obj.contains_key("数组"));
+            }
+        }
+        false
+    }
+
+    async fn engine_rule(
+        &self,
+        site: &MacCmsSite,
+    ) -> Result<(serde_json::Map<String, Value>, String), String> {
+        let (rule_text, diag) = self.rule_text(site).await;
+        let Some(rule) = rule_text else {
+            return Err(diag);
+        };
+        match rule_object(&rule) {
+            Some(obj) => Ok((obj, diag)),
+            None => Err(format!("{diag}；规则未解析出 JSON 对象")),
+        }
+    }
+
+    async fn engine_home(self: &Arc<Self>, site: &MacCmsSite) -> Result<HomeResult, String> {
+        let (obj, diag) = self.engine_rule(site).await?;
+        let mut categories = vec![CategoryDef {
+            id: "__latest__".to_string(),
+            name: "推荐".to_string(),
+            is_rank: false,
+            group: None,
+            is_home: true,
+        }];
+        categories.extend(parse_rule_categories(
+            &Value::Object(obj.clone()).to_string(),
+        ));
+        let mut items = Vec::new();
+        let mut scrape_diag = String::new();
+        if let Some(home_url) = rule_home_url(&obj) {
+            match self
+                .engine_scrape(site, &obj, &home_url, 1, "首页")
+                .await
+            {
+                Ok((found, _, d)) => {
+                    items = found;
+                    scrape_diag = d;
+                }
+                Err(d) => scrape_diag = d,
+            }
+        }
+        if categories.len() <= 1 && items.is_empty() {
+            return Err(format!(
+                "{diag}；宿主引擎主页抓取：{}",
+                if scrape_diag.is_empty() {
+                    "规则无主页url".to_string()
+                } else {
+                    scrape_diag
+                }
+            ));
+        }
+        Ok(HomeResult { categories, items })
+    }
+
+    async fn engine_scrape(
+        &self,
+        site: &MacCmsSite,
+        obj: &serde_json::Map<String, Value>,
+        url: &str,
+        page: i32,
+        prefix: &str,
+    ) -> Result<(Vec<MediaItem>, i32, String), String> {
+        let (html, final_url, fetch_diag) = fetch_rule_page(url, obj).await?;
+        let (mut items, pagecount, blocks) =
+            parse_rule_list_prefixed(obj, &html, &final_url, &site.key, page, prefix);
+        for it in &mut items {
+            it.cover = self.rewrite_cover(site, &it.cover);
+        }
+        Ok((items, pagecount, format!("{fetch_diag}，数组块 {blocks} 个")))
+    }
+
+    async fn engine_category(
+        self: &Arc<Self>,
+        site: &MacCmsSite,
+        type_id: &str,
+        page: i32,
+    ) -> Result<PageResult, String> {
+        let (obj, diag) = self.engine_rule(site).await?;
+        let result = if type_id.is_empty() || type_id == "__latest__" {
+            let Some(home_url) = rule_home_url(&obj) else {
+                return Err(format!("{diag}；规则无主页url，无法抓取推荐"));
+            };
+            self.engine_scrape(site, &obj, &home_url, page, "首页").await
+        } else {
+            self.host_rule_category(site, &obj, type_id, page).await
+        };
+        match result {
+            Ok((items, pagecount, scrape_diag)) => {
+                if items.is_empty() && page <= 1 {
+                    return Err(format!("{diag}；宿主引擎抓取：{scrape_diag}，未解析出条目"));
+                }
+                Ok(PageResult {
+                    has_more: !items.is_empty() && page < pagecount,
+                    items,
+                    page,
+                    next_offset: None,
+                    session_id: None,
+                    next_cursor: None,
+                })
+            }
+            Err(scrape_diag) => Err(format!("{diag}；宿主引擎抓取：{scrape_diag}")),
+        }
+    }
+
+    async fn engine_search(
+        self: &Arc<Self>,
+        site: &MacCmsSite,
+        keyword: &str,
+        page: i32,
+    ) -> Result<PageResult, String> {
+        let (obj, diag) = self.engine_rule(site).await?;
+        let Some(template) = rule_field(&obj, &["搜索url", "搜索Url", "搜索URL", "searchUrl"])
+        else {
+            return Err(format!("{diag}；规则无搜索url"));
+        };
+        let encoded = percent_encode(keyword);
+        let mut url = template.to_string();
+        for ph in ["{wd}", "{key}", "{keyword}", "{search}", "{name}"] {
+            url = url.replace(ph, &encoded);
+        }
+        for ph in ["{catePg}", "{page}", "{pg}"] {
+            url = url.replace(ph, &page.to_string());
+        }
+        url = strip_placeholders(&url);
+        let home = rule_home_url(&obj);
+        let Some(url) = join_rule_url(home.as_deref(), &url) else {
+            return Err(format!("{diag}；搜索url 无法解析"));
+        };
+        match self.engine_scrape(site, &obj, &url, page, "搜索").await {
+            Ok((items, pagecount, scrape_diag)) => {
+                if items.is_empty() && page <= 1 {
+                    return Err(format!("{diag}；宿主引擎搜索抓取：{scrape_diag}，未解析出条目"));
+                }
+                Ok(PageResult {
+                    has_more: !items.is_empty() && page < pagecount,
+                    items,
+                    page,
+                    next_offset: None,
+                    session_id: None,
+                    next_cursor: None,
+                })
+            }
+            Err(scrape_diag) => Err(format!("{diag}；宿主引擎搜索抓取：{scrape_diag}")),
+        }
+    }
+
+    async fn engine_detail(
+        self: &Arc<Self>,
+        site: &MacCmsSite,
+        vod_id: &str,
+    ) -> Result<MediaDetail, String> {
+        let (obj, diag) = self.engine_rule(site).await?;
+        let home = rule_home_url(&obj);
+        let Some(url) = join_rule_url(home.as_deref(), vod_id) else {
+            return Err(format!("{diag}；详情链接无法解析"));
+        };
+        let (html, final_url, fetch_diag) = fetch_rule_page(&url, &obj)
+            .await
+            .map_err(|d| format!("{diag}；宿主引擎详情抓取：{d}"))?;
+        let detail = parse_rule_detail(site, &obj, &html, &final_url, vod_id);
+        match detail {
+            Some(mut detail) => {
+                detail.cover = self.rewrite_cover(site, &detail.cover);
+                Ok(detail)
+            }
+            None => Err(format!(
+                "{diag}；宿主引擎详情抓取：{fetch_diag}，未解析出线路/剧集"
+            )),
+        }
+    }
+
+    async fn engine_play(
+        self: &Arc<Self>,
+        site: &MacCmsSite,
+        episode_id: &str,
+    ) -> Result<(String, HashMap<String, String>), String> {
+        let (obj, diag) = self.engine_rule(site).await?;
+        let mut headers: HashMap<String, String> = rule_headers(&obj).into_iter().collect();
+        if let Some(home) = rule_home_url(&obj) {
+            headers
+                .entry("Referer".to_string())
+                .or_insert(home);
+        }
+        if is_direct_media_url(episode_id) {
+            return Ok((episode_id.to_string(), headers));
+        }
+        let home = rule_home_url(&obj);
+        let Some(url) = join_rule_url(home.as_deref(), episode_id) else {
+            return Err(format!("{diag}；播放链接无法解析"));
+        };
+        let (html, final_url, fetch_diag) = fetch_rule_page(&url, &obj)
+            .await
+            .map_err(|d| format!("{diag}；宿主引擎播放页抓取：{d}"))?;
+        match sniff_media_url(&obj, &html, &final_url) {
+            Some(found) => Ok((found, headers)),
+            None => Err(format!(
+                "{diag}；宿主引擎播放页抓取：{fetch_diag}，未嗅探到直链"
+            )),
+        }
+    }
+
     async fn home_once(self: &Arc<Self>, site: &MacCmsSite) -> HomeAttempt {
         let home_raw = self.call_string(site, "home", json!({ "filter": true })).await;
         let video_raw = self.call_string(site, "homeVideo", json!({})).await;
@@ -1018,6 +1247,32 @@ impl JarRuntime {
     }
 
     pub async fn home(self: &Arc<Self>, site: &MacCmsSite) -> Result<HomeResult, String> {
+        if Self::is_xbpq_site(site) {
+            // Native engine primary; jar spider only as fallback.
+            let engine = self.engine_home(site).await;
+            match engine {
+                Ok(result) if result.categories.len() > 1 || !result.items.is_empty() => {
+                    return Ok(result);
+                }
+                Ok(result) => {
+                    let attempt = self.home_once(site).await;
+                    if attempt.categories.len() > 1 || !attempt.items.is_empty() {
+                        return Ok(attempt.into_result());
+                    }
+                    return Ok(result);
+                }
+                Err(engine_diag) => {
+                    let attempt = self.home_once(site).await;
+                    if attempt.categories.len() > 1 || !attempt.items.is_empty() {
+                        return Ok(attempt.into_result());
+                    }
+                    return Err(format!(
+                        "站点没有返回分类和内容（宿主引擎：{engine_diag}；jar home 原始返回：{}）",
+                        raw_summary(&attempt.home_raw)
+                    ));
+                }
+            }
+        }
         // Android parity: the spider is always inited with the site's
         // original `ext` as parsed from the config — the host never
         // pre-fetches a remote rule or rewrites `ext` for it.
@@ -1085,6 +1340,44 @@ impl JarRuntime {
         type_id: &str,
         page: i32,
     ) -> Result<PageResult, String> {
+        if Self::is_xbpq_site(site) {
+            match self.engine_category(site, type_id, page).await {
+                Ok(result) => return Ok(result),
+                Err(engine_diag) => {
+                    // Engine empty/failed: one jar round as fallback,
+                    // then a diagnostic error — never a silent empty
+                    // state with generic copy.
+                    if page > 1 {
+                        return Ok(PageResult {
+                            has_more: false,
+                            items: Vec::new(),
+                            page,
+                            next_offset: None,
+                            session_id: None,
+                            next_cursor: None,
+                        });
+                    }
+                    let tid = if type_id.is_empty() { "__latest__" } else { type_id };
+                    match self.category_once(site, tid, page).await {
+                        Ok(attempt) if !attempt.items.is_empty() => {
+                            return Ok(attempt.into_result(page));
+                        }
+                        Ok(attempt) => {
+                            return Err(format!(
+                                "该分类下没有内容（宿主引擎：{engine_diag}；jar category 原始返回：{}）",
+                                raw_summary(&attempt.raw)
+                            ));
+                        }
+                        Err(jar_err) => {
+                            return Err(format!(
+                                "该分类下没有内容（宿主引擎：{engine_diag}；jar 调用失败：{}）",
+                                raw_summary(&jar_err)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         if type_id.is_empty() || type_id == "__latest__" {
             let home = self.home(site).await?;
             if !home.items.is_empty() || page > 1 {
@@ -1293,6 +1586,14 @@ impl JarRuntime {
         keyword: &str,
         page: i32,
     ) -> Result<PageResult, String> {
+        let engine_diag = if Self::is_xbpq_site(site) {
+            match self.engine_search(site, keyword, page).await {
+                Ok(result) => return Ok(result),
+                Err(diag) => Some(diag),
+            }
+        } else {
+            None
+        };
         let text = self
             .call_string(
                 site,
@@ -1306,6 +1607,14 @@ impl JarRuntime {
             it.cover = self.rewrite_cover(site, &it.cover);
         }
         let pagecount = parse_pagecount(&resp);
+        if items.is_empty() && page <= 1 {
+            if let Some(diag) = engine_diag {
+                return Err(format!(
+                    "搜索没有结果（宿主引擎：{diag}；jar search 原始返回：{}）",
+                    raw_summary(&text)
+                ));
+            }
+        }
         Ok(PageResult {
             has_more: !items.is_empty() && page < pagecount,
             items,
@@ -1321,6 +1630,14 @@ impl JarRuntime {
         site: &MacCmsSite,
         vod_id: &str,
     ) -> Result<MediaDetail, String> {
+        let engine_diag = if Self::is_xbpq_site(site) {
+            match self.engine_detail(site, vod_id).await {
+                Ok(detail) => return Ok(detail),
+                Err(diag) => Some(diag),
+            }
+        } else {
+            None
+        };
         // Host-scraped category items carry the full detail link as
         // id; XBPQ spiders variously expect that, the path+query, or
         // a 主页url-relative link (they concatenate 主页url + id).
@@ -1354,8 +1671,12 @@ impl JarRuntime {
                 break;
             }
         }
-        let first = found.ok_or_else(|| {
-            format!("未找到该剧集详情（原始返回：{}）", raw_summary(&last_raw))
+        let first = found.ok_or_else(|| match &engine_diag {
+            Some(diag) => format!(
+                "未找到该剧集详情（宿主引擎：{diag}；jar 原始返回：{}）",
+                raw_summary(&last_raw)
+            ),
+            None => format!("未找到该剧集详情（原始返回：{}）", raw_summary(&last_raw)),
         })?;
         let first = &first;
         // Episode ids are opaque spider tokens resolved via playerContent.
@@ -1373,6 +1694,14 @@ impl JarRuntime {
         flag: &str,
         episode_id: &str,
     ) -> Result<(String, HashMap<String, String>), String> {
+        let engine_diag = if Self::is_xbpq_site(site) {
+            match self.engine_play(site, episode_id).await {
+                Ok(found) => return Ok(found),
+                Err(diag) => Some(diag),
+            }
+        } else {
+            None
+        };
         let text = self
             .call_string(
                 site,
@@ -1395,7 +1724,10 @@ impl JarRuntime {
             _ => String::new(),
         };
         if raw_url.is_empty() {
-            return Err("JAR 站点未返回播放地址".to_string());
+            return Err(match &engine_diag {
+                Some(diag) => format!("未返回播放地址（宿主引擎：{diag}；jar 未返回播放地址）"),
+                None => "JAR 站点未返回播放地址".to_string(),
+            });
         }
         let url = rewrite_local_proxy_url(&raw_url, self.proxy_port, &site.key);
         let mut headers = HashMap::new();
@@ -1521,6 +1853,27 @@ fn rule_field<'a>(obj: &'a serde_json::Map<String, Value>, names: &[&str]) -> Op
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
     })
+}
+
+fn rule_field_prefixed<'a>(
+    obj: &'a serde_json::Map<String, Value>,
+    prefix: &str,
+    names: &[&str],
+) -> Option<&'a str> {
+    if !prefix.is_empty() {
+        for name in names {
+            let key = format!("{prefix}{name}");
+            if let Some(v) = obj
+                .get(&key)
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
+                return Some(v);
+            }
+        }
+    }
+    rule_field(obj, names)
 }
 
 fn rule_home_url(obj: &serde_json::Map<String, Value>) -> Option<String> {
@@ -2121,7 +2474,25 @@ fn parse_rule_list(
     site_key: &str,
     page: i32,
 ) -> (Vec<MediaItem>, i32, usize) {
-    let array_rule = rule_field(obj, &["数组", "列表数组", "分类数组", "列表", "首页数组"]);
+    parse_rule_list_prefixed(obj, html, page_url, site_key, page, "")
+}
+
+/// List parse with a field prefix （搜索/首页）: prefixed fields
+/// （搜索数组/搜索标题/…) win, unprefixed 数组/标题/… are the fallback,
+/// matching XBPQ/HBPQ rule conventions.
+fn parse_rule_list_prefixed(
+    obj: &serde_json::Map<String, Value>,
+    html: &str,
+    page_url: &str,
+    site_key: &str,
+    page: i32,
+    prefix: &str,
+) -> (Vec<MediaItem>, i32, usize) {
+    let array_rule = rule_field_prefixed(
+        obj,
+        prefix,
+        &["数组", "列表数组", "分类数组", "列表", "首页数组"],
+    );
     // A JSON category page (API-style 分类url): the 数组 rule is a
     // JSON path and the field rules are keys/paths into each entry.
     let json_page = parse_json_page(html);
@@ -2131,13 +2502,18 @@ fn parse_rule_list(
         (None, _) => Vec::new(),
     };
     let block_count = blocks.len();
-    let title_rule = rule_field(obj, &["标题", "名称", "title", "name", "vod_name"]);
-    let pic_rule = rule_field(obj, &["图片", "封面", "pic", "img", "vod_pic", "图片链接"]);
-    let link_rule = rule_field(
+    let title_rule = rule_field_prefixed(obj, prefix, &["标题", "名称", "title", "name", "vod_name"]);
+    let pic_rule = rule_field_prefixed(obj, prefix, &["图片", "封面", "pic", "img", "vod_pic", "图片链接"]);
+    let link_rule = rule_field_prefixed(
         obj,
+        prefix,
         &["链接", "地址", "url", "link", "vod_id", "详情链接", "播放链接"],
     );
-    let remarks_rule = rule_field(obj, &["副标题", "备注", "remarks", "vod_remarks", "状态", "更新"]);
+    let remarks_rule = rule_field_prefixed(
+        obj,
+        prefix,
+        &["副标题", "备注", "remarks", "vod_remarks", "状态", "更新"],
+    );
 
     let mut items: Vec<MediaItem> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
@@ -2267,6 +2643,192 @@ fn parse_rule_list(
         }
     });
     (items, pagecount.max(page), block_count)
+}
+
+/// Detail page parse per XBPQ/HBPQ rule fields: 详情标题/二级标题，
+/// 详情图片， 简介/详情， 线路数组/线路标题， 播放数组/播放标题/
+/// 播放链接 (HBPQ 二级* aliases included). Episode id is the
+/// resolved play-page link, resolved again by `engine_play`.
+fn parse_rule_detail(
+    site: &MacCmsSite,
+    obj: &serde_json::Map<String, Value>,
+    html: &str,
+    page_url: &str,
+    vod_id: &str,
+) -> Option<MediaDetail> {
+    let field = |names: &[&str]| -> Option<String> {
+        rule_field(obj, names)
+            .and_then(|rule| extract_rule_first(html, rule))
+            .map(|v| clean_text(&v))
+            .filter(|v| !v.is_empty())
+    };
+    let title = field(&["详情标题", "二级标题", "标题", "名称"])
+        .or_else(|| {
+            extract_rule_first(html, "<title>&&</title>").map(|v| clean_title(&v))
+        })
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "详情".to_string());
+    let cover = field(&["详情图片", "二级图片", "图片", "封面"])
+        .and_then(|c| resolve_page_url(page_url, first_srcset_url(&c)))
+        .unwrap_or_default();
+    let desc = field(&["简介", "详情简介", "二级详情", "详情", "内容", "描述"]).unwrap_or_default();
+
+    let episodes_in = |block: &str| -> Vec<EpisodeItem> {
+        let array_rule = rule_field(
+            obj,
+            &["播放数组", "二级播放数组", "剧集数组", "选集数组", "播放列表"],
+        );
+        let title_rule = rule_field(obj, &["播放标题", "二级播放标题", "剧集标题", "选集标题"]);
+        let link_rule = rule_field(
+            obj,
+            &["播放链接", "二级播放链接", "剧集链接", "选集链接", "播放地址"],
+        );
+        let blocks: Vec<String> = match array_rule {
+            Some(rule) => extract_rule_all(block, rule),
+            None => Vec::new(),
+        };
+        let mut episodes = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        for ep_block in &blocks {
+            let link_raw = link_rule
+                .and_then(|rule| extract_rule_first(ep_block, rule))
+                .or_else(|| attr_value(ep_block, "href"));
+            let Some(link) = link_raw.and_then(|l| resolve_page_url(page_url, &l)) else {
+                continue;
+            };
+            if seen.contains(&link) {
+                continue;
+            }
+            seen.push(link.clone());
+            let name = title_rule
+                .and_then(|rule| extract_rule_first(ep_block, rule))
+                .map(|v| clean_text(&v))
+                .filter(|v| !v.is_empty())
+                .or_else(|| attr_value(ep_block, "title"))
+                .unwrap_or_else(|| format!("第{}集", episodes.len() + 1));
+            episodes.push(EpisodeItem {
+                id: link,
+                name: name.chars().take(60).collect(),
+                duration: 0,
+            });
+            if episodes.len() >= RULE_LIST_MAX_ITEMS {
+                break;
+            }
+        }
+        episodes
+    };
+
+    let mut lines: Vec<PlayLine> = Vec::new();
+    let line_array_rule = rule_field(obj, &["线路数组", "二级线路数组", "播放线路", "线路列表"]);
+    let line_blocks: Vec<String> = match line_array_rule {
+        Some(rule) => extract_rule_all(html, rule),
+        None => Vec::new(),
+    };
+    if line_blocks.is_empty() {
+        let episodes = episodes_in(html);
+        if !episodes.is_empty() {
+            lines.push(PlayLine {
+                name: "默认线路".to_string(),
+                episodes,
+            });
+        }
+    } else {
+        let line_title_rule = rule_field(obj, &["线路标题", "二级线路标题", "线路名称"]);
+        for (i, block) in line_blocks.iter().enumerate() {
+            let episodes = episodes_in(block);
+            if episodes.is_empty() {
+                continue;
+            }
+            let name = line_title_rule
+                .and_then(|rule| extract_rule_first(block, rule))
+                .map(|v| clean_text(&v))
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| format!("线路{}", i + 1));
+            lines.push(PlayLine {
+                name: name.chars().take(40).collect(),
+                episodes,
+            });
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let total_eps = lines.iter().map(|l| l.episodes.len()).max().unwrap_or(0);
+    Some(MediaDetail {
+        id: vod_id.to_string(),
+        plugin_id: site.key.clone(),
+        title,
+        cover,
+        desc,
+        total_eps,
+        lines,
+        ..Default::default()
+    })
+}
+
+fn is_direct_media_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://"))
+        && [".m3u8", ".mp4", ".flv", ".mkv", ".mpd"]
+            .iter()
+            .any(|ext| lower.contains(ext))
+}
+
+/// Play-page sniffing: the rule's 播放链接/嗅探词 extraction first,
+/// then a scan for direct media URLs in the page (JSON-escaped and
+/// entity-escaped forms unescaped), m3u8 preferred.
+fn sniff_media_url(
+    obj: &serde_json::Map<String, Value>,
+    html: &str,
+    page_url: &str,
+) -> Option<String> {
+    for names in [
+        &["播放链接", "二级播放链接", "播放地址"][..],
+        &["嗅探词", "嗅探", "直链"][..],
+    ] {
+        if let Some(rule) = rule_field(obj, names) {
+            if let Some(found) = extract_rule_first(html, rule) {
+                if let Some(resolved) = resolve_page_url(page_url, found.trim()) {
+                    if is_direct_media_url(&resolved) {
+                        return Some(resolved);
+                    }
+                }
+            }
+        }
+    }
+    let unescaped = html
+        .replace("\\/", "/")
+        .replace("&amp;", "&")
+        .replace("\\u0026", "&");
+    // 嗅探词: `#`-separated keywords the sniffed address must carry.
+    let sniff_words: Vec<String> = rule_field(obj, &["嗅探词", "嗅探"])
+        .map(|v| {
+            v.split('#')
+                .map(|w| w.trim().to_ascii_lowercase())
+                .filter(|w| !w.is_empty() && !w.contains("&&"))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut candidates: Vec<String> = Vec::new();
+    for token in unescaped.split(['"', '\'', '<', '>', ' ', '\n', '\r', '\t']) {
+        let candidate = token.trim().trim_end_matches(['\\', ',', ';']);
+        if is_direct_media_url(candidate) && !candidates.iter().any(|c| c == candidate) {
+            candidates.push(candidate.to_string());
+        }
+    }
+    if !sniff_words.is_empty() {
+        if let Some(hit) = candidates.iter().find(|c| {
+            let lower = c.to_ascii_lowercase();
+            sniff_words.iter().any(|w| lower.contains(w))
+        }) {
+            return Some(hit.clone());
+        }
+    }
+    candidates
+        .iter()
+        .find(|c| c.to_ascii_lowercase().contains(".m3u8"))
+        .cloned()
+        .or_else(|| candidates.into_iter().next())
 }
 
 /// A scraped link as an item id: absolute/relative addresses resolve
@@ -3453,7 +4015,7 @@ fn rule_fields_diag(rule: &str) -> String {
     let Some(obj) = rule_object(rule) else {
         return "规则未解析出 JSON 对象".to_string();
     };
-    let known = ["分类", "分类值", "主页url", "分类url", "数组", "标题", "图片", "链接", "副标题", "页码", "搜索url", "请求头", "编码"];
+    let known = ["分类", "分类值", "主页url", "分类url", "数组", "首页数组", "标题", "图片", "链接", "副标题", "页码", "搜索url", "搜索数组", "详情", "简介", "线路数组", "线路标题", "播放数组", "播放标题", "播放链接", "嗅探词", "请求头", "编码"];
     let present: Vec<&str> = known.iter().copied().filter(|k| obj.contains_key(*k)).collect();
     if present.is_empty() {
         return format!("规则不含已知 XBPQ 字段（共 {} 个字段）", obj.len());
@@ -4731,5 +5293,136 @@ mod tests {
         assert_eq!(items[0].cover, "https://img.example.com/1.jpg");
         assert_eq!(items[1].title, "主播乙");
         assert!(salvage_spider_items(&json!({"list": []}), "tv_x").is_empty());
+    }
+
+    #[tokio::test]
+    async fn native_xbpq_engine_end_to_end_mock_site() {
+        std::env::set_var("IDJ_TVBOX_ALLOW_PRIVATE", "1");
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let base = format!("http://127.0.0.1:{port}");
+        let list_page = "<html><body>\
+            <div class=\"item\"><a href=\"/detail/1.html\" title=\"主播甲\"><img data-src=\"/cover/1.jpg\"></a><span class=\"note\">直播中</span></div>\
+            <div class=\"item\"><a href=\"/detail/2.html\" title=\"主播乙\"><img data-src=\"/cover/2.jpg\"></a><span class=\"note\">回放</span></div>\
+            </body></html>";
+        let detail_page = "<html><head><title>主播甲详情</title></head><body>\
+            <h1 class=\"name\">主播甲</h1><img class=\"poster\" src=\"/cover/1.jpg\">\
+            <p class=\"desc\">简介文本</p>\
+            <div class=\"line\"><span class=\"line-name\">线路一</span>\
+            <a class=\"ep\" href=\"/play/1-1.html\">第1集</a><a class=\"ep\" href=\"/play/1-2.html\">第2集</a></div>\
+            <div class=\"line\"><span class=\"line-name\">线路二</span>\
+            <a class=\"ep\" href=\"/play/2-1.html\">第1集</a></div>\
+            </body></html>";
+        let play_page = "<html><body><script>var u=\"https:\\/\\/cdn.example.com\\/live\\/1.m3u8?token=abc\";</script></body></html>";
+        let pages: std::collections::HashMap<String, String> = [
+            ("/".to_string(), list_page.to_string()),
+            ("/cate/nv-1.html".to_string(), list_page.to_string()),
+            ("/search".to_string(), list_page.to_string()),
+            ("/detail/1.html".to_string(), detail_page.to_string()),
+            ("/play/1-1.html".to_string(), play_page.to_string()),
+        ]
+        .into_iter()
+        .collect();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = req
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .split('?')
+                    .next()
+                    .unwrap_or("/")
+                    .to_string();
+                let (status, body) = match pages.get(&path) {
+                    Some(body) => ("200 OK", body.clone()),
+                    None => ("404 Not Found", "nope".to_string()),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        let rule = json!({
+            "主页url": base,
+            "分类": "女主播$nv#男主播$nan",
+            "分类url": "/cate/{cateId}-{catePg}.html",
+            "数组": "<div class=\"item\">&&</div>",
+            "标题": "title=\"&&\"",
+            "图片": "data-src=\"&&\"",
+            "链接": "href=\"&&\"",
+            "副标题": "<span class=\"note\">&&</span>",
+            "搜索url": "/search?wd={wd}&pg={pg}",
+            "详情标题": "<h1 class=\"name\">&&</h1>",
+            "详情图片": "<img class=\"poster\" src=\"&&\"",
+            "简介": "<p class=\"desc\">&&</p>",
+            "线路数组": "<div class=\"line\">&&</div>",
+            "线路标题": "<span class=\"line-name\">&&</span>",
+            "播放数组": "<a class=\"ep\"&&</a>",
+            "播放标题": ">&&<",
+            "播放链接": "href=\"&&\""
+        })
+        .to_string();
+        let site = MacCmsSite {
+            key: "tv_xbpq".to_string(),
+            name: "Chat直播(XBPQ)".to_string(),
+            api: "csp_XBPQ".to_string(),
+            kind: "jar".to_string(),
+            ext: rule,
+            ..Default::default()
+        };
+        let runtime = Arc::new(JarRuntime::new(
+            std::env::temp_dir().join("idj-xbpq-test"),
+            0,
+            None,
+        ));
+        let home = runtime.home(&site).await.expect("engine home");
+        assert_eq!(home.categories.len(), 3, "推荐+2分类");
+        assert_eq!(home.items.len(), 2);
+        assert_eq!(home.items[0].title, "主播甲");
+
+        let category = runtime.category(&site, "nv", 1).await.expect("engine category");
+        assert_eq!(category.items.len(), 2);
+        assert!(category.items[0].id.ends_with("/detail/1.html"));
+
+        let latest = runtime
+            .category(&site, "__latest__", 1)
+            .await
+            .expect("engine latest");
+        assert_eq!(latest.items.len(), 2);
+
+        let search = runtime.search(&site, "主播", 1).await.expect("engine search");
+        assert_eq!(search.items.len(), 2);
+
+        let detail = runtime
+            .detail(&site, &category.items[0].id)
+            .await
+            .expect("engine detail");
+        assert_eq!(detail.title, "主播甲");
+        assert_eq!(detail.lines.len(), 2);
+        assert_eq!(detail.lines[0].name, "线路一");
+        assert_eq!(detail.lines[0].episodes.len(), 2);
+
+        let (url, headers) = runtime
+            .play(&site, "线路一", &detail.lines[0].episodes[0].id)
+            .await
+            .expect("engine play sniff");
+        assert_eq!(url, "https://cdn.example.com/live/1.m3u8?token=abc");
+        assert!(headers.contains_key("Referer"));
+
+        // Empty category carries diagnostics, never generic copy.
+        let err = runtime
+            .category(&site, "missing", 1)
+            .await
+            .expect_err("empty category must error with diag");
+        assert!(err.contains("宿主引擎"), "{err}");
+        assert!(err.contains("规则含字段"), "{err}");
+        assert!(!err.contains("127.0.0.1"), "diag must not leak address: {err}");
     }
 }
