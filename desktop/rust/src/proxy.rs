@@ -503,6 +503,11 @@ pub struct ProxyTicket {
     pub hls_key_bytes: Option<Vec<u8>>,
     pub inline_manifest: Option<String>,
     pub image_transform: Option<serde_json::Value>,
+    /// Owning TVBox site key, when the stream came from a spider.
+    /// Lets `/seg` targets that point back at this core's `/proxy`
+    /// route (nested spider localProxy playlists) regain the
+    /// `siteKey` the route needs to find the spider host.
+    pub site_key: Option<String>,
 }
 
 #[derive(Clone)]
@@ -751,13 +756,22 @@ impl ProxyServer {
             || ticket.inline_manifest.is_some()
             || ticket.hls_key_bytes.is_some()
             || ticket.url.to_ascii_lowercase().contains(".m3u8");
+        let lower_url = ticket.url.to_ascii_lowercase();
         let ext = if is_hls {
             ".m3u8"
+        } else if ticket.format.eq_ignore_ascii_case("flv") || lower_url.contains(".flv") {
+            // FLV live bytes behind a `.mp4` address mislead demuxer
+            // probing in some libmpv builds; name the real format.
+            ".flv"
         } else if ticket.cenc_key.as_ref().is_some_and(|k| !k.is_empty())
             || ticket.format.eq_ignore_ascii_case("mp4")
-            || ticket.url.to_ascii_lowercase().contains(".mp4")
+            || lower_url.contains(".mp4")
         {
             ".mp4"
+        } else if ticket.format.eq_ignore_ascii_case("mkv") || lower_url.contains(".mkv") {
+            ".mkv"
+        } else if ticket.format.eq_ignore_ascii_case("ts") {
+            ".ts"
         } else {
             ""
         };
@@ -1276,6 +1290,9 @@ impl ProxyServer {
                         raw.to_vec()
                     };
                     let text = String::from_utf8_lossy(&decoded);
+                    if !looks_like_hls_playlist(&text) {
+                        return;
+                    }
                     let rw = rewrite_m3u8(&text, &final_url, srv.port, &token, effective_hls_key.as_deref());
                     if hls_playlist_cacheable(&text) {
                         srv.hls_cache.write().insert(token.clone(), rw.clone());
@@ -1368,7 +1385,12 @@ impl ProxyServer {
                 }
             }
 
-            // 3) Direct MP4/FLV pre-buffer: fetch first 4MB via Range request
+            // 3) Direct MP4 pre-buffer: fetch first 4MB via Range request.
+            // FLV is live here: a cached head would serve stale live
+            // bytes (and splice logic assumes a finite total length).
+            if is_flv_ticket(&ticket) {
+                return;
+            }
             if srv.head_cache.read().contains_key(&token) {
                 return;
             }
@@ -1666,7 +1688,7 @@ async fn handle_stream(
         {
             Ok(r) if r.status().is_success() => r,
             Ok(r) => {
-                let detail = format!("上游 HLS 返回 HTTP {}", r.status().as_u16());
+                let detail = format!("播放失败（主清单阶段）：上游返回 HTTP {}", r.status().as_u16());
                 srv.record_stream_error(&token, StatusCode::BAD_GATEWAY, &detail, Some(&ticket.url));
                 return Response::builder()
                     .status(StatusCode::BAD_GATEWAY)
@@ -1674,7 +1696,7 @@ async fn handle_stream(
                     .unwrap();
             }
             Err(e) => {
-                let detail = format!("上游 HLS 连接失败: {}", e);
+                let detail = format!("播放失败（主清单阶段）：上游连接失败: {}", e);
                 srv.record_stream_error(&token, StatusCode::BAD_GATEWAY, &detail, Some(&ticket.url));
                 return Response::builder()
                     .status(StatusCode::BAD_GATEWAY)
@@ -1686,7 +1708,7 @@ async fn handle_stream(
         let raw_bytes = match resp.bytes().await {
             Ok(b) => b.to_vec(),
             Err(e) => {
-                let detail = format!("读取上游 HLS 失败: {}", e);
+                let detail = format!("播放失败（主清单阶段）：读取上游失败: {}", e);
                 srv.record_stream_error(&token, StatusCode::BAD_GATEWAY, &detail, Some(&ticket.url));
                 return Response::builder()
                     .status(StatusCode::BAD_GATEWAY)
@@ -1700,6 +1722,21 @@ async fn handle_stream(
             raw_bytes
         };
         let text = String::from_utf8_lossy(&decoded);
+        if !looks_like_hls_playlist(&text) {
+            // Spider localProxy answers 200 + upstream error body when
+            // its own playlist fetch was rejected; surface that stage
+            // instead of rewriting the error text into a playlist.
+            let detail = format!(
+                "播放失败（主清单阶段）：{}",
+                describe_error_body(&decoded)
+            );
+            srv.record_stream_error(&token, StatusCode::BAD_GATEWAY, &detail, Some(&ticket.url));
+            return Response::builder()
+                .status(StatusCode::BAD_GATEWAY)
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .body(Body::from(detail))
+                .unwrap();
+        }
         let rewritten = rewrite_m3u8(&text, &final_url, srv.port, &token, effective_hls_key.as_deref());
         if hls_playlist_cacheable(&text) {
             srv.hls_cache.write().insert(token.clone(), rewritten.clone());
@@ -1767,7 +1804,22 @@ async fn handle_stream(
     }
 
     // Case 3: Direct streaming passthrough with RAM head pre-buffer cache + Range support
-    let cached_head = { srv.head_cache.write().get_cloned(&token) };
+    let is_flv = is_flv_ticket(&ticket);
+    if is_flv && is_head {
+        // Live FLV servers answer HEAD inconsistently (some 403/405
+        // while GET works); libmpv must not abort on the probe. The
+        // following GET surfaces any real upstream failure.
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "video/x-flv")
+            .body(Body::empty())
+            .unwrap();
+    }
+    let cached_head = if is_flv {
+        None
+    } else {
+        srv.head_cache.write().get_cloned(&token)
+    };
     if let Some(head) = cached_head {
         if head.is_complete {
             srv.clear_stream_error(&token);
@@ -1945,12 +1997,18 @@ async fn handle_stream(
         }
     }
 
+    // Live FLV is not seekable: forwarding libmpv's Range (open or
+    // resume-seek) makes some CDNs answer 416 or a 200-from-start that
+    // ffmpeg treats as a failed seek and aborts. Fetch the live edge
+    // plainly and answer 200; playback starts at "now" like Android.
+    let empty_incoming = HeaderMap::new();
+    let upstream_incoming = if is_flv { &empty_incoming } else { &incoming };
     match srv
         .send_upstream_with_retry(
             reqwest::Method::GET,
             &ticket.url,
             &ticket.headers,
-            &incoming,
+            upstream_incoming,
             true,
             3,
         )
@@ -2018,21 +2076,34 @@ async fn handle_stream(
                 srv.record_stream_error(
                     &token,
                     status,
-                    &format!("上游返回 HTTP {}", status.as_u16()),
+                    &format!(
+                        "播放失败（直链{}阶段）：上游返回 HTTP {}",
+                        if is_flv { " FLV" } else { "" },
+                        status.as_u16()
+                    ),
                     Some(&ticket.url),
                 );
             } else {
                 srv.clear_stream_error(&token);
             }
             let mut builder = Response::builder().status(status);
-            for key in [
-                header::CONTENT_TYPE,
-                header::CONTENT_LENGTH,
-                header::CONTENT_RANGE,
-                header::ACCEPT_RANGES,
-            ] {
-                if let Some(val) = resp.headers().get(&key) {
-                    builder = builder.header(key, val.clone());
+            if is_flv && status.is_success() {
+                // Some live CDNs label FLV octet-stream/text; libmpv
+                // probing then depends on the (now .flv) address alone.
+                builder = builder.header(header::CONTENT_TYPE, "video/x-flv");
+                if let Some(val) = resp.headers().get(header::CONTENT_LENGTH) {
+                    builder = builder.header(header::CONTENT_LENGTH, val.clone());
+                }
+            } else {
+                for key in [
+                    header::CONTENT_TYPE,
+                    header::CONTENT_LENGTH,
+                    header::CONTENT_RANGE,
+                    header::ACCEPT_RANGES,
+                ] {
+                    if let Some(val) = resp.headers().get(&key) {
+                        builder = builder.header(key, val.clone());
+                    }
                 }
             }
             if is_head {
@@ -2042,7 +2113,7 @@ async fn handle_stream(
             builder.body(Body::from_stream(stream)).unwrap()
         }
         Err(e) => {
-            let detail = format!("上游连接失败: {}", e);
+            let detail = format!("播放失败（直链阶段）：上游连接失败: {}", e);
             srv.record_stream_error(&token, StatusCode::BAD_GATEWAY, &detail, Some(&ticket.url));
             Response::builder()
                 .status(StatusCode::BAD_GATEWAY)
@@ -2087,12 +2158,36 @@ async fn handle_segment(
             .body(Body::from("segment token expired"))
             .unwrap();
     };
-    if !is_safe_playback_url(&q.u, false) {
+    // A spider localProxy playlist may point its variant/segments
+    // back at this core's own `/proxy` route (nested localProxy);
+    // that exact loopback route is allowed (the bridge re-checks the
+    // site and adult gate), everything else keeps the SSRF guard.
+    let own_proxy_target = Url::parse(&q.u).ok().filter(|u| {
+        u.scheme() == "http"
+            && matches!(u.host_str(), Some("127.0.0.1") | Some("localhost"))
+            && u.port() == Some(srv.port)
+            && u.path() == "/proxy"
+    });
+    if own_proxy_target.is_none() && !is_safe_playback_url(&q.u, false) {
+        let detail = "播放失败（分片阶段）：分片地址为内网/受限地址，已拦截".to_string();
+        srv.record_stream_error(&token, StatusCode::FORBIDDEN, &detail, Some(&q.u));
         return Response::builder()
             .status(StatusCode::FORBIDDEN)
-            .body(Body::from("blocked non-public segment target"))
+            .body(Body::from(detail))
             .unwrap();
     }
+    let target_url = match (&own_proxy_target, &ticket.site_key) {
+        (Some(u), Some(site_key))
+            if !u
+                .query_pairs()
+                .any(|(k, _)| k == "siteKey") =>
+        {
+            let mut u = u.clone();
+            u.query_pairs_mut().append_pair("siteKey", site_key);
+            u.to_string()
+        }
+        _ => q.u.clone(),
+    };
     let seg_cache_key = format!("{}|{}", token, q.u);
     // Playlists always go upstream: serving a cached variant/media
     // playlist would freeze a live stream on its first segment window.
@@ -2108,13 +2203,25 @@ async fn handle_segment(
                 .unwrap();
         }
     }
+    let stage = if q.pl == Some(1) || is_playlist_segment_url(&q.u) {
+        "变体清单"
+    } else {
+        "分片"
+    };
     let resp = match srv
-        .send_upstream_with_retry(reqwest::Method::GET, &q.u, &ticket.headers, &incoming, true, 3)
+        .send_upstream_with_retry(
+            reqwest::Method::GET,
+            &target_url,
+            &ticket.headers,
+            &incoming,
+            true,
+            3,
+        )
         .await
     {
         Ok(r) => r,
         Err(e) => {
-            let detail = format!("上游分片连接失败: {}", e);
+            let detail = format!("播放失败（{stage}阶段）：上游连接失败: {}", e);
             srv.record_stream_error(&token, StatusCode::BAD_GATEWAY, &detail, Some(&q.u));
             return Response::builder()
                 .status(StatusCode::BAD_GATEWAY)
@@ -2166,7 +2273,28 @@ async fn handle_segment(
             || unwrapped.starts_with(b"#EXTM3U")
         {
             let text = String::from_utf8_lossy(&unwrapped);
+            if !status.is_success() || !looks_like_hls_playlist(&text) {
+                let detail = if status.is_success() {
+                    format!(
+                        "播放失败（{stage}阶段）：{}",
+                        describe_error_body(&unwrapped)
+                    )
+                } else {
+                    format!(
+                        "播放失败（{stage}阶段）：上游返回 HTTP {}，{}",
+                        status.as_u16(),
+                        describe_error_body(&unwrapped)
+                    )
+                };
+                srv.record_stream_error(&token, StatusCode::BAD_GATEWAY, &detail, Some(&q.u));
+                return Response::builder()
+                    .status(StatusCode::BAD_GATEWAY)
+                    .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                    .body(Body::from(detail))
+                    .unwrap();
+            }
             let rewritten = rewrite_m3u8(&text, &final_url, srv.port, &token, effective_hls_key.as_deref());
+            srv.clear_stream_error(&token);
             return Response::builder()
                 .status(status)
                 .header(
@@ -2186,6 +2314,16 @@ async fn handle_segment(
         } else {
             ct
         };
+        if status.is_success() {
+            srv.clear_stream_error(&token);
+        } else {
+            srv.record_stream_error(
+                &token,
+                status,
+                &format!("播放失败（{stage}阶段）：上游返回 HTTP {}", status.as_u16()),
+                Some(&q.u),
+            );
+        }
         return Response::builder()
             .status(status)
             .header(header::CONTENT_TYPE, out_ct)
@@ -2194,6 +2332,19 @@ async fn handle_segment(
             .unwrap();
     }
 
+    if status.is_success() {
+        srv.clear_stream_error(&token);
+    } else {
+        // Segment rejections (403 token/IP binding, 404 rotated live
+        // window) were previously forwarded silently; the player UI
+        // only saw a generic libmpv open failure.
+        srv.record_stream_error(
+            &token,
+            status,
+            &format!("播放失败（{stage}阶段）：上游返回 HTTP {}", status.as_u16()),
+            Some(&q.u),
+        );
+    }
     let mut builder = Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, ct);
@@ -2414,15 +2565,42 @@ async fn handle_tg_video(
     }
 }
 
+/// Spider playlists sometimes carry their next hop as another
+/// localProxy address (`proxy://do=py…` or hard-coded
+/// `127.0.0.1:9978/proxy?…`). Normalize those to this core's proxy
+/// port before wrapping in `/seg`, otherwise the segment SSRF guard
+/// rejects the loopback target and playback dies silently.
+fn normalize_loopback_proxy(resolved: &str, port: u16) -> String {
+    if let Some(rest) = resolved.strip_prefix("proxy://") {
+        return format!(
+            "http://127.0.0.1:{port}/proxy?{}",
+            rest.trim_start_matches('?')
+        );
+    }
+    if let Ok(mut u) = Url::parse(resolved) {
+        if matches!(u.host_str(), Some("127.0.0.1") | Some("localhost"))
+            && u.path() == "/proxy"
+        {
+            let _ = u.set_host(Some("127.0.0.1"));
+            let _ = u.set_port(Some(port));
+            return u.to_string();
+        }
+    }
+    resolved.to_string()
+}
+
 fn rewrite_uri_attribute(line: &str, base: &Url, port: u16, token: &str, is_playlist: bool) -> String {
     if let Some(idx) = line.find("URI=\"") {
         let rest = &line[idx + 5..];
         if let Some(end_q) = rest.find('"') {
             let raw_uri = &rest[..end_q];
-            let resolved = base
-                .join(raw_uri)
-                .map(|u| u.to_string())
-                .unwrap_or_else(|_| raw_uri.to_string());
+            let resolved = normalize_loopback_proxy(
+                &base
+                    .join(raw_uri)
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|_| raw_uri.to_string()),
+                port,
+            );
             let suffix = if is_playlist { "&pl=1" } else { "" };
             let proxied = format!(
                 "http://127.0.0.1:{}/seg/{}?u={}{}",
@@ -2447,6 +2625,55 @@ fn rewrite_uri_attribute(line: &str, base: &Url, port: u16, token: &str, is_play
 /// the player exhausts the frozen window and stops seconds in.
 fn hls_playlist_cacheable(text: &str) -> bool {
     text.contains("#EXT-X-ENDLIST")
+}
+
+/// True when `text` really is an HLS playlist. Spider `localProxy`
+/// handlers commonly answer HTTP 200 with the upstream error body
+/// (e.g. a CDN `Forbidden` line) when their own playlist fetch was
+/// rejected; rewriting that text as if it were a playlist produced a
+/// garbage one-line playlist and an opaque libmpv failure, with the
+/// real cause nowhere in the UI.
+fn looks_like_hls_playlist(text: &str) -> bool {
+    text.trim_start_matches('\u{feff}')
+        .trim_start()
+        .starts_with("#EXTM3U")
+}
+
+/// Short, address-free classification of a non-playlist body for
+/// playback diagnostics shown in the player UI.
+fn describe_error_body(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(&body[..body.len().min(256)]);
+    let t = text.trim();
+    if t.is_empty() {
+        return "空响应".to_string();
+    }
+    let lower = t.to_ascii_lowercase();
+    if lower.contains("forbidden") || lower.contains("403") {
+        return "上游拒绝访问（Forbidden，令牌可能与出口 IP 绑定或已过期）".to_string();
+    }
+    if t.starts_with('<') {
+        return "上游返回网页而非播放列表（可能被 WAF/登录页拦截）".to_string();
+    }
+    if t.starts_with('{') {
+        return "上游返回 JSON 而非播放列表".to_string();
+    }
+    // Keep a short printable snippet; it is an upstream error line,
+    // never an address we constructed (URLs are stripped by caller
+    // context: playlist bodies that fail this check are error text).
+    if lower.contains("://") {
+        return "上游返回非播放列表内容".to_string();
+    }
+    let snippet: String = t
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(60)
+        .collect();
+    format!("上游返回非播放列表内容：{snippet}")
+}
+
+fn is_flv_ticket(ticket: &ProxyTicket) -> bool {
+    ticket.format.eq_ignore_ascii_case("flv")
+        || ticket.url.to_ascii_lowercase().contains(".flv")
 }
 
 /// True when a `/seg` target is itself a playlist (variant/media), which
@@ -2491,10 +2718,13 @@ fn rewrite_m3u8(text: &str, base: &Url, port: u16, token: &str, hls_key_override
             out.push_str(line);
             out.push('\n');
         } else {
-            let resolved = base
-                .join(line)
-                .map(|u| u.to_string())
-                .unwrap_or_else(|_| line.to_string());
+            let resolved = normalize_loopback_proxy(
+                &base
+                    .join(line)
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|_| line.to_string()),
+                port,
+            );
             let is_pl = expect_playlist || line.to_ascii_lowercase().contains(".m3u8");
             expect_playlist = false;
             let suffix = if is_pl { "&pl=1" } else { "" };
@@ -3204,4 +3434,158 @@ seg001.m4s
         assert_eq!(r2.status(), reqwest::StatusCode::OK);
         assert_eq!(r2.bytes().await.unwrap().as_ref(), jpeg_bytes.as_slice());
     }
+    #[test]
+    fn playlist_validation_and_loopback_normalization() {
+        assert!(looks_like_hls_playlist("#EXTM3U\n#EXT-X-VERSION:6\n"));
+        assert!(looks_like_hls_playlist("\u{feff}  #EXTM3U\n"));
+        assert!(!looks_like_hls_playlist("w3: Forbidden"));
+        assert!(!looks_like_hls_playlist(""));
+        assert!(describe_error_body(b"w3: Forbidden").contains("Forbidden"));
+        assert!(describe_error_body(b"<html>login</html>").contains("网页"));
+        assert_eq!(
+            normalize_loopback_proxy("proxy://do=py&type=x", 1234),
+            "http://127.0.0.1:1234/proxy?do=py&type=x"
+        );
+        assert_eq!(
+            normalize_loopback_proxy("http://127.0.0.1:9978/proxy?do=py&type=x", 1234),
+            "http://127.0.0.1:1234/proxy?do=py&type=x"
+        );
+        assert_eq!(
+            normalize_loopback_proxy("https://cdn.example.com/a.m3u8", 1234),
+            "https://cdn.example.com/a.m3u8"
+        );
+        // Nested localProxy variant inside a playlist is wrapped in
+        // /seg with the normalized own-port target, not rejected.
+        let base = Url::parse("http://127.0.0.1:1234/proxy?do=py").unwrap();
+        let out = rewrite_m3u8(
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nproxy://do=py&type=variant\n",
+            &base,
+            1234,
+            "tok",
+            None,
+        );
+        assert!(out.contains("/seg/tok?u=") && out.contains("&pl=1"), "{out}");
+        assert!(!out.contains("proxy%3A"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn flv_ticket_head_range_and_master_forbidden_diagnostics() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let saw_range = Arc::new(AtomicBool::new(false));
+        let saw_range_c = saw_range.clone();
+        let upstream = Router::new()
+            .route(
+                "/live.flv",
+                get(move |headers: HeaderMap| {
+                    let saw = saw_range_c.clone();
+                    async move {
+                        if headers.contains_key(header::RANGE) {
+                            saw.store(true, Ordering::SeqCst);
+                        }
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, "application/octet-stream")
+                            .body(Body::from(&b"FLV\x01\x05\x00\x00\x00\x09"[..]))
+                            .unwrap()
+                    }
+                })
+                .head(|| async {
+                    Response::builder()
+                        .status(StatusCode::FORBIDDEN)
+                        .body(Body::empty())
+                        .unwrap()
+                }),
+            )
+            .route(
+                "/master.m3u8",
+                get(|| async {
+                    // Spider localProxy shape: 200 + upstream error body.
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+                        .body(Body::from("w3: Forbidden"))
+                        .unwrap()
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, upstream).await;
+        });
+        let srv = ProxyServer::start().await.unwrap();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // FLV ticket is named .flv, HEAD is synthetic (upstream HEAD
+        // 403 must not abort libmpv), Range is not forwarded upstream,
+        // and the content type is corrected.
+        let flv_url = srv.register_stream(ProxyTicket {
+            url: format!("http://127.0.0.1:{up_port}/live.flv?token=x"),
+            format: "flv".into(),
+            ..Default::default()
+        });
+        assert!(flv_url.ends_with(".flv"), "{flv_url}");
+        let hr = http.head(&flv_url).send().await.unwrap();
+        assert_eq!(hr.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            hr.headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("video/x-flv")
+        );
+        let r = http
+            .get(&flv_url)
+            .header(header::RANGE, "bytes=1000-")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            r.headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("video/x-flv")
+        );
+        assert!(r.bytes().await.unwrap().starts_with(b"FLV"));
+        assert!(
+            !saw_range.load(Ordering::SeqCst),
+            "live FLV Range must not reach upstream"
+        );
+
+        // Master playlist that is really an upstream Forbidden body:
+        // 502 + stage diagnostic for the player UI, not a rewritten
+        // garbage playlist.
+        let master_url = srv.register_stream(ProxyTicket {
+            url: format!("http://127.0.0.1:{up_port}/master.m3u8"),
+            format: "hls".into(),
+            ..Default::default()
+        });
+        let mr = http.get(&master_url).send().await.unwrap();
+        assert_eq!(mr.status(), reqwest::StatusCode::BAD_GATEWAY);
+        let err = srv
+            .last_error_for_stream(&master_url)
+            .expect("master diagnostic recorded");
+        assert!(err.contains("主清单") && err.contains("Forbidden"), "{err}");
+
+        // Segment/variant target pointing back at the own /proxy
+        // route is allowed through the SSRF guard and its failure is
+        // recorded with the variant stage (no jar handler -> 503).
+        let token = extract_stream_token(&master_url).unwrap();
+        let seg_target = format!(
+            "http://127.0.0.1:{}/proxy?do=py&type=variant",
+            srv.port
+        );
+        let seg_url = format!(
+            "http://127.0.0.1:{}/seg/{}?u={}&pl=1",
+            srv.port,
+            token,
+            urlencoding(&seg_target)
+        );
+        let sr = http.get(&seg_url).send().await.unwrap();
+        assert_eq!(sr.status(), reqwest::StatusCode::BAD_GATEWAY);
+        let err = srv
+            .last_error_for_stream(&master_url)
+            .expect("variant diagnostic recorded");
+        assert!(err.contains("变体清单"), "{err}");
+    }
+
 }

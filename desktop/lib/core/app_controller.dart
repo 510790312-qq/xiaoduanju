@@ -748,7 +748,17 @@ class AppController extends ChangeNotifier {
           unawaited(selectStream(activeStreamIndex + 1));
         } else {
           playerBuffering = false;
-          playerError = '视频加载超时或出现黑屏，请点击重试或切换清晰度/线路';
+          // Surface the proxy's stage/status diagnostic (upstream
+          // HTTP code, playlist vs segment stage) instead of a
+          // generic timeout when the stream went through the ticket.
+          unawaited(() async {
+            final proxyReason = await _queryProxyLastError(_activeStreamUrl);
+            if (_disposed || gen != _playGen || videoFirstFrameReady) return;
+            playerError = proxyReason != null && proxyReason.isNotEmpty
+                ? proxyReason
+                : '视频加载超时或出现黑屏（播放器未返回具体错误），请点击重试或切换清晰度/线路';
+            notifyListeners();
+          }());
           notifyListeners();
         }
       }

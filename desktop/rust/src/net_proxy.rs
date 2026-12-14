@@ -212,6 +212,24 @@ pub fn effective_proxy_url() -> Option<String> {
     }
 }
 
+/// `(http, https)` effective proxies, matching what
+/// `apply_proxy_policy` installs on Rust clients in system mode
+/// (separate OS entries per scheme). Child spider hosts that take
+/// `HTTP_PROXY`/`HTTPS_PROXY` env must use the pair: a play token
+/// issued through the https entry but fetched through a different
+/// http entry (or vice versa) can be rejected as IP-bound.
+pub fn effective_proxy_pair() -> (Option<String>, Option<String>) {
+    let cfg = GLOBAL_PROXY.read().clone();
+    match cfg.mode.as_str() {
+        "direct" => (None, None),
+        "manual" if !cfg.url.is_empty() => (Some(cfg.url.clone()), Some(cfg.url)),
+        _ => {
+            let snapshot = detect_system_proxy_snapshot_cached();
+            (snapshot.http, snapshot.https)
+        }
+    }
+}
+
 fn proxy_requires_rust_media_tunnel(proxy_url: &str) -> bool {
     let lower = proxy_url.trim().to_ascii_lowercase();
     // `dart:io` `findProxy` only speaks plain HTTP CONNECT, so SOCKS, TLS-to-proxy (`https://`)

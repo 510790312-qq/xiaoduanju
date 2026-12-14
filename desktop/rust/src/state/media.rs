@@ -22,6 +22,30 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use url::Url;
 
+/// Playback format of a TVBox stream address. The extension may live in
+/// the path (`.flv`/`.m3u8` direct links) or only in a query value
+/// (spider `localProxy` addresses carrying `&ext=.m3u8`); both count.
+/// Labelling an FLV live stream `mp4` (the old two-way hls/mp4 split)
+/// handed libmpv a `.mp4` proxy address for FLV bytes and hid the
+/// live-stream handling the proxy applies to FLV.
+pub(crate) fn tvbox_stream_format(url: &str) -> &'static str {
+    let lower = url.to_ascii_lowercase();
+    let path = lower.split(['?', '#']).next().unwrap_or("");
+    if path.ends_with(".m3u8") || lower.contains(".m3u8") {
+        "hls"
+    } else if path.ends_with(".flv") || lower.contains(".flv") {
+        "flv"
+    } else if path.ends_with(".mkv") {
+        "mkv"
+    } else if path.ends_with(".ts") {
+        "ts"
+    } else if path.ends_with(".mpd") {
+        "dash"
+    } else {
+        "mp4"
+    }
+}
+
 impl CoreEngine {
     // ==================== Video / ShortDrama / Actor / Filter ====================
 
@@ -938,6 +962,7 @@ impl CoreEngine {
                         hls_key_bytes: None,
                         inline_manifest: None,
                         image_transform: None,
+                        site_key: None,
                     }));
                     let poster = {
                         let p_raw = str_field(item.get("poster"));
@@ -1026,45 +1051,44 @@ impl CoreEngine {
                         format!("{label} 站点返回的播放地址不安全，已拦截"),
                     ));
                 }
-                let fmt = if url.to_ascii_lowercase().contains(".m3u8") {
-                    "hls"
-                } else {
-                    "mp4"
-                };
-                // Route header-carrying (or app-proxied) streams through the
-                // local proxy like plugin streams: Dart drops httpHeaders for
-                // loopback URLs and the proxy injects the rule headers on
-                // every upstream request (master/variant playlist reloads,
-                // init segment and media segments alike). Handing the raw URL
-                // plus headers to libmpv instead leaves header delivery to
-                // mpv/ffmpeg HLS internals, which live playlists with a
-                // 2-3 segment window do not survive when a reload or segment
-                // request goes out without (or with mangled) headers.
+                let fmt = tvbox_stream_format(&url);
+                // Route TVBox streams through the local proxy ticket like
+                // plugin streams, instead of handing the raw address to
+                // libmpv. Three reasons, all observed on live PY sites:
+                // 1) Headers: Dart drops httpHeaders for loopback URLs and
+                //    mpv/ffmpeg HLS internals do not reliably carry rule
+                //    headers onto variant/segment reloads; the proxy
+                //    injects them on every upstream request. A spider
+                //    localProxy playlist's segments are absolute CDN URLs,
+                //    so the loopback playlist itself must be wrapped for
+                //    the proxy to rewrite them through /seg.
+                // 2) Egress: the spider fetched the (often IP-bound) play
+                //    token through the app proxy policy; libmpv connects
+                //    directly, so a headerless FLV handed over raw can be
+                //    rejected for coming from a different egress IP than
+                //    the token was issued to. The proxy fetches with the
+                //    same policy as the spider host.
+                // 3) Diagnostics: ticket fetches record the failing stage
+                //    and upstream status for the player UI; a raw libmpv
+                //    failure is an opaque "Failed to open".
+                // Plain headerless MP4 VOD keeps the direct path (seeking
+                // and range behaviour there are proven); everything else
+                // (HLS/FLV/live, header-carrying, localProxy, app-proxy
+                // mode) goes through the ticket.
                 let lower_url = url.to_ascii_lowercase();
                 let is_remote_http =
                     lower_url.starts_with("http://") || lower_url.starts_with("https://");
-                // A Python spider's localProxy playlist carries its
-                // segment/variant addresses as absolute CDN URLs; handed
-                // to libmpv directly, those requests go out without the
-                // spider's headers (Dart drops httpHeaders for loopback
-                // URLs), which header-gated CDNs reject. Wrapping the
-                // loopback playlist in a stream ticket makes the proxy
-                // rewrite every segment through /seg with the headers
-                // injected, and live reloads refetch the spider proxy.
-                let py_local_hls = local_proxy
-                    && crate::py_runtime::is_py_site(&site)
-                    && fmt == "hls"
-                    && !headers.is_empty();
-                let proxied_url = if py_local_hls
-                    || (!local_proxy
-                        && is_remote_http
-                        && (!headers.is_empty()
-                            || crate::net_proxy::should_proxy_external_streams()))
-                {
+                let wrap = is_remote_http
+                    && (local_proxy
+                        || fmt != "mp4"
+                        || !headers.is_empty()
+                        || crate::net_proxy::should_proxy_external_streams());
+                let proxied_url = if wrap {
                     self.proxy.register_stream(ProxyTicket {
                         url: url.clone(),
                         headers: headers.clone(),
                         format: fmt.into(),
+                        site_key: Some(site.key.clone()),
                         ..Default::default()
                     })
                 } else {
@@ -1088,11 +1112,7 @@ impl CoreEngine {
             }
         }
         if ep_id.starts_with("http://") || ep_id.starts_with("https://") {
-            let fmt = if ep_id.to_ascii_lowercase().contains(".m3u8") {
-                "hls"
-            } else {
-                "mp4"
-            };
+            let fmt = tvbox_stream_format(ep_id);
             return Ok(json!(PlayResult {
                 streams: vec![StreamItem {
                     name: "默认画质".into(),
@@ -1244,6 +1264,7 @@ impl CoreEngine {
                         hls_key_bytes,
                         inline_manifest,
                         image_transform: None,
+                        site_key: None,
                     }))
                 } else {
                     Some(url.clone())
@@ -1404,5 +1425,33 @@ impl CoreEngine {
             }
         }
         Ok(json!(ComicPagesResult { images }))
+    }
+}
+
+#[cfg(test)]
+mod tvbox_format_tests {
+    use super::tvbox_stream_format;
+
+    #[test]
+    fn flv_and_local_proxy_hls_formats_are_not_mp4() {
+        assert_eq!(
+            tvbox_stream_format("http://cdn.example.com/live/room.flv?token=x"),
+            "flv"
+        );
+        assert_eq!(
+            tvbox_stream_format(
+                "http://127.0.0.1:1234/proxy?do=py&siteKey=k&type=spider_m3u8&url=https%3A%2F%2Fcdn.example.com%2Fmaster.m3u8&q=all&ext=.m3u8"
+            ),
+            "hls"
+        );
+        assert_eq!(
+            tvbox_stream_format("https://cdn.example.com/v/index.m3u8?token=x"),
+            "hls"
+        );
+        assert_eq!(
+            tvbox_stream_format("https://cdn.example.com/v/movie.mp4?token=x"),
+            "mp4"
+        );
+        assert_eq!(tvbox_stream_format("https://cdn.example.com/v/movie.mkv"), "mkv");
     }
 }

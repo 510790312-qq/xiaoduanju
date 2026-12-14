@@ -410,7 +410,7 @@ impl PyRuntime {
             spec.param,
             site.api,
             mtime,
-            crate::net_proxy::effective_proxy_url().unwrap_or_default()
+            format!("{:?}", crate::net_proxy::effective_proxy_pair())
         );
         let mut stale: Vec<Arc<Mutex<HostProc>>> = Vec::new();
         {
@@ -553,12 +553,17 @@ impl PyRuntime {
         for var in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"] {
             cmd.env_remove(var);
         }
-        if let Some(proxy) = crate::net_proxy::effective_proxy_url() {
+        // Per-scheme pair, matching the Rust proxy policy that later
+        // fetches playlists/segments: IP-bound play tokens must be
+        // issued and redeemed from the same egress.
+        let (http_proxy, https_proxy) = crate::net_proxy::effective_proxy_pair();
+        if let Some(proxy) = http_proxy {
             let proxy = strip_url_userinfo(&proxy);
-            cmd.env("HTTP_PROXY", &proxy)
-                .env("HTTPS_PROXY", &proxy)
-                .env("http_proxy", &proxy)
-                .env("https_proxy", &proxy);
+            cmd.env("HTTP_PROXY", &proxy).env("http_proxy", &proxy);
+        }
+        if let Some(proxy) = https_proxy {
+            let proxy = strip_url_userinfo(&proxy);
+            cmd.env("HTTPS_PROXY", &proxy).env("https_proxy", &proxy);
         }
         cmd.env("NO_PROXY", "127.0.0.1,localhost")
             .env("no_proxy", "127.0.0.1,localhost");

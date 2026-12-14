@@ -956,7 +956,14 @@ extension AppControllerPlaybackExt on AppController {
     if (saved == null) return 0;
     final ms = (saved.sec * 1000).round();
     if (ms <= 3000) return 0;
-    if (saved.dur > 0 && saved.sec / saved.dur >= 0.95) return 0;
+    // No recorded duration means the stream never reported one: a
+    // live FLV/HLS window (or a poisoned entry from a live stream
+    // whose PTS starts days in). Seeking a live stream to a saved
+    // position makes libmpv fail the open, so never resume those.
+    if (saved.dur <= 0) return 0;
+    if (saved.sec >= saved.dur || saved.sec / saved.dur >= 0.95) return 0;
+    // Sanity cap: nothing resumable is longer than 12 hours.
+    if (ms > 12 * 60 * 60 * 1000) return 0;
     return ms;
   }
 
@@ -969,10 +976,17 @@ extension AppControllerPlaybackExt on AppController {
     final epIdx = activeEpisodeIndex;
     final line = detail.lines.elementAtOrNull(lineIdx);
     final ep = line?.episodes.elementAtOrNull(epIdx);
-    final rawPosMs = pos.inMilliseconds < 0 ? 0 : pos.inMilliseconds;
+    var rawPosMs = pos.inMilliseconds < 0 ? 0 : pos.inMilliseconds;
     final durMs = (overrideDurationMs != null && overrideDurationMs > 0)
         ? overrideDurationMs
         : videoPlayer.state.duration.inMilliseconds;
+    // Live streams can report a position based on a huge PTS offset
+    // (FLV live timestamps days in) with no duration. Persisting that
+    // poisons history and every later resume attempt; record the
+    // entry at 0 instead.
+    if (durMs <= 0 && rawPosMs > 12 * 60 * 60 * 1000) {
+      rawPosMs = 0;
+    }
     final epNumber = epIdx + 1;
     final prog = WatchProgress(
       sid: detail.sid,
