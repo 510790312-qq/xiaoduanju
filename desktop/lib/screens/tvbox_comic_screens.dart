@@ -1374,7 +1374,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
           Expanded(
             child: Center(
               child: Text(
-                '当前配置的点播站点均为 JS 代码站点，桌面端暂不支持；\nCMS / T4 / JAR / Python 站点可在桌面端直接浏览播放，JS 站点请在安卓端使用',
+                '当前配置没有桌面端可用的点播站点；\nCMS / T4 / JAR / Python / JS 站点可在桌面端直接浏览播放',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: c.secondary, fontSize: 13.5, height: 1.6),
               ),

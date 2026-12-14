@@ -2222,9 +2222,9 @@ async fn handle_image(State(srv): State<ProxyServer>, Path(token): Path<String>)
     }
 }
 
-/// TVBox `proxyLocal` route: `/proxy?do=csp|py&siteKey=…&…` forwards
+/// TVBox `proxyLocal` route: `/proxy?do=csp|py|js&siteKey=…&…` forwards
 /// the whole query map (Android parity: spiders read their own keys
-/// from it) to the owning site's JAR/Python host and serves the reply
+/// from it) to the owning site's JAR/Python/JS host and serves the reply
 /// bytes. `do=ck` is the spiders' liveness probe.
 async fn handle_jar_proxy(
     State(srv): State<ProxyServer>,
@@ -2239,7 +2239,7 @@ async fn handle_jar_proxy(
     };
     match params.get("do").map(|s| s.as_str()) {
         Some("ck") => return plain(StatusCode::OK, "ok"),
-        Some("csp") | Some("py") => {}
+        Some("csp") | Some("py") | Some("js") => {}
         _ => return plain(StatusCode::NOT_FOUND, "no handler"),
     }
     let site_key = params.get("siteKey").cloned().unwrap_or_default();
@@ -2247,7 +2247,7 @@ async fn handle_jar_proxy(
         return plain(StatusCode::BAD_REQUEST, "missing siteKey");
     }
     let Some(handler) = srv.jar_handler.read().clone() else {
-        return plain(StatusCode::SERVICE_UNAVAILABLE, "JAR/Python 运行时未初始化");
+        return plain(StatusCode::SERVICE_UNAVAILABLE, "JAR/Python/JS 运行时未初始化");
     };
     match handler.proxy(site_key, params).await {
         Ok(reply) => {

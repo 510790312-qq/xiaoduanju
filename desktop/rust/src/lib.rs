@@ -4,6 +4,7 @@ pub mod cenc;
 pub mod crypto_host;
 pub mod html_host;
 pub mod jar_runtime;
+pub mod js_runtime;
 pub mod library;
 pub mod maccms_tvbox;
 pub mod models;

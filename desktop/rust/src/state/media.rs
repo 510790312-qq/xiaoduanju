@@ -58,12 +58,17 @@ impl CoreEngine {
                     "该站点缺少 JAR 地址，请刷新或重新导入配置".into(),
                 ));
             }
+            if site.kind == "js" && !crate::js_runtime::is_js_site(&site) {
+                return Err((
+                    "E_UNSUPPORTED".into(),
+                    "该 JS 站点缺少脚本地址，请刷新或重新导入配置".into(),
+                ));
+            }
             if !site.supported() {
-                let reason = match site.kind.as_str() {
-                    "js" => "JS 站点需要安卓端 drpy 运行时，桌面端暂不支持",
-                    _ => "该站点类型桌面端暂不支持",
-                };
-                return Err(("E_UNSUPPORTED".into(), reason.into()));
+                return Err((
+                    "E_UNSUPPORTED".into(),
+                    "该站点类型桌面端暂不支持".into(),
+                ));
             }
             Ok(site)
         })
@@ -74,6 +79,8 @@ impl CoreEngine {
             let site = site?;
             let result = if crate::py_runtime::is_py_site(&site) {
                 self.py.home(&site).await
+            } else if crate::js_runtime::is_js_site(&site) {
+                self.js.home(&site).await
             } else if site.kind == "jar" {
                 self.jar.home(&site).await
             } else if site.kind == "t4" {
@@ -148,6 +155,8 @@ impl CoreEngine {
             let site = site?;
             let result = if crate::py_runtime::is_py_site(&site) {
                 self.py.category(&site, cat_id, page).await
+            } else if crate::js_runtime::is_js_site(&site) {
+                self.js.category(&site, cat_id, page).await
             } else if site.kind == "jar" {
                 self.jar.category(&site, cat_id, page).await
             } else if site.kind == "t4" {
@@ -540,7 +549,7 @@ impl CoreEngine {
                         // the TVBox page still reaches them. Manual /
                         // subscription CMS sites join search-all only when
                         // the 采集站 module is enabled.
-                        ((c.enabled && c.kind != "jar" && c.kind != "py") || !plugin_id.is_empty())
+                        ((c.enabled && c.kind != "jar" && c.kind != "py" && c.kind != "js") || !plugin_id.is_empty())
                             && c.supported()
                             && c.searchable
                             && (!c.adult || allow_adult)
@@ -558,6 +567,8 @@ impl CoreEngine {
             // lets them in for an explicit single-site （点播当前站） search.
             let searched = if crate::py_runtime::is_py_site(&site) {
                 self.py.search(&site, keyword, page).await
+            } else if crate::js_runtime::is_js_site(&site) {
+                self.js.search(&site, keyword, page).await
             } else if site.kind == "jar" {
                 self.jar.search(&site, keyword, page).await
             } else if site.kind == "t4" {
@@ -595,6 +606,8 @@ impl CoreEngine {
             let site = site?;
             let result = if crate::py_runtime::is_py_site(&site) {
                 self.py.detail(&site, id).await
+            } else if crate::js_runtime::is_js_site(&site) {
+                self.js.detail(&site, id).await
             } else if site.kind == "jar" {
                 self.jar.detail_with_hint(&site, id, hint).await
             } else if site.kind == "t4" {
@@ -976,9 +989,15 @@ impl CoreEngine {
     ) -> Result<Value, (String, String)> {
         if let Some(site) = self.vod_site(pid) {
             let site = site?;
-            if site.kind == "t4" || site.kind == "jar" || crate::py_runtime::is_py_site(&site) {
+            if site.kind == "t4"
+                || site.kind == "jar"
+                || crate::py_runtime::is_py_site(&site)
+                || crate::js_runtime::is_js_site(&site)
+            {
                 let (url, headers) = if crate::py_runtime::is_py_site(&site) {
                     self.py.play(&site, line, ep_id).await
+                } else if crate::js_runtime::is_js_site(&site) {
+                    self.js.play(&site, line, ep_id).await
                 } else if site.kind == "jar" {
                     self.jar.play(&site, line, ep_id).await
                 } else {
@@ -988,11 +1007,15 @@ impl CoreEngine {
                 // A JAR/Python spider may hand back this core's own /proxy
                 // route (proxyLocal); that exact loopback address is
                 // allowed, everything else keeps the SSRF guard.
-                let local_proxy = (site.kind == "jar" || crate::py_runtime::is_py_site(&site))
+                let local_proxy = (site.kind == "jar"
+                    || crate::py_runtime::is_py_site(&site)
+                    || crate::js_runtime::is_js_site(&site))
                     && crate::jar_runtime::is_local_proxy_url(&url, self.proxy.port);
                 if !local_proxy && !is_safe_playback_url(&url, true) {
                     let label = if crate::py_runtime::is_py_site(&site) {
                         "Python"
+                    } else if crate::js_runtime::is_js_site(&site) {
+                        "JS"
                     } else if site.kind == "jar" {
                         "JAR"
                     } else {
@@ -1020,10 +1043,23 @@ impl CoreEngine {
                 let lower_url = url.to_ascii_lowercase();
                 let is_remote_http =
                     lower_url.starts_with("http://") || lower_url.starts_with("https://");
-                let proxied_url = if !local_proxy
-                    && is_remote_http
-                    && (!headers.is_empty()
-                        || crate::net_proxy::should_proxy_external_streams())
+                // A Python spider's localProxy playlist carries its
+                // segment/variant addresses as absolute CDN URLs; handed
+                // to libmpv directly, those requests go out without the
+                // spider's headers (Dart drops httpHeaders for loopback
+                // URLs), which header-gated CDNs reject. Wrapping the
+                // loopback playlist in a stream ticket makes the proxy
+                // rewrite every segment through /seg with the headers
+                // injected, and live reloads refetch the spider proxy.
+                let py_local_hls = local_proxy
+                    && crate::py_runtime::is_py_site(&site)
+                    && fmt == "hls"
+                    && !headers.is_empty();
+                let proxied_url = if py_local_hls
+                    || (!local_proxy
+                        && is_remote_http
+                        && (!headers.is_empty()
+                            || crate::net_proxy::should_proxy_external_streams()))
                 {
                     self.proxy.register_stream(ProxyTicket {
                         url: url.clone(),

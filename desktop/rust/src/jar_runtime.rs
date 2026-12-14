@@ -7501,7 +7501,10 @@ mod tests {
         assert!(!site.supported());
         site.jar = "https://x.example.com/spider.jar".to_string();
         assert!(site.supported());
+        // JS/drpy sites are supported via the embedded QuickJS runtime.
         site.kind = "js".to_string();
+        assert!(site.supported());
+        site.kind = "unsupported".to_string();
         assert!(!site.supported());
     }
 

@@ -10,7 +10,7 @@ name = "idj_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-rquickjs = { version = "0.9", features = ["classes", "array-buffer"] }
+rquickjs = { version = "0.9", features = ["classes", "array-buffer", "loader"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "charset", "system-proxy", "socks", "gzip", "deflate", "brotli", "cookies", "json", "stream"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-proxy", "client-proxy-system"] }
@@ -20,6 +20,8 @@ bytes = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 scraper = "0.22"
+ego-tree = "0.10"
+des = "0.8"
 url = "2"
 base64 = "0.22"
 hex = "0.4"

@@ -972,9 +972,8 @@ pub struct MacCmsSite {
     pub origin: Option<String>,
     /// TVBox site kind wire name (Android `SiteKind`): "cms-xml" | "cms-json" |
     /// "t4" | "jar" | "js" | "py" | "unsupported". Desktop can browse CMS,
-    /// T4, JAR (via the bundled Java host) and Python (via the bundled
-    /// Python host) sites; JS code sites are recorded so the 点播 list can
-    /// show them with an explicit unsupported reason instead of dropping them.
+    /// T4, JAR (via the bundled Java host), Python (via the bundled
+    /// Python host) and JS/drpy (via the embedded QuickJS runtime) sites.
     #[serde(default = "default_site_kind")]
     pub kind: String,
     /// TVBox `ext` parameter handed to T4 remote / JAR sites. Internal only:
@@ -1033,7 +1032,7 @@ impl MacCmsSite {
     /// site whose script address is missing (`py_*` without a `.py` ext)
     /// likewise gets `vod_site`'s explicit error instead of browsing.
     pub fn supported(&self) -> bool {
-        matches!(self.kind.as_str(), "cms-xml" | "cms-json" | "t4" | "py")
+        matches!(self.kind.as_str(), "cms-xml" | "cms-json" | "t4" | "py" | "js")
             || (self.kind == "jar" && !self.jar.trim().is_empty())
     }
 

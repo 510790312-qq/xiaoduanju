@@ -352,7 +352,13 @@ impl PyRuntime {
             .and_then(|m| m.modified())
             .map(|t| t.elapsed().unwrap_or(Duration::ZERO) < SCRIPT_FRESH)
             .unwrap_or(false);
-        if fresh && cached.is_file() {
+        // A web page cached by an older build (script address that
+        // answered HTML) is not a script: refetch instead of serving
+        // it for the rest of the freshness window.
+        let cached_is_html = std::fs::read(&cached)
+            .map(|b| looks_like_html(&b))
+            .unwrap_or(false);
+        if fresh && cached.is_file() && !cached_is_html {
             return Ok(cached);
         }
         match fetch_script(&spec.url).await {
@@ -367,9 +373,11 @@ impl PyRuntime {
                 }
                 Ok(cached)
             }
-            // A stale cache beats a hard failure when the network is down.
+            // A stale cache beats a hard failure when the network is
+            // down — unless the cache is a web page, which can never
+            // load as a script.
             Err(e) => {
-                if cached.is_file() {
+                if cached.is_file() && !cached_is_html {
                     Ok(cached)
                 } else {
                     Err(e)
@@ -1026,51 +1034,126 @@ fn allow_private_tvbox() -> bool {
 
 // ------------------------------------------------------------ downloading
 
+/// True when a downloaded body is a web page, not Python source
+/// (Android `ScriptCache` parity): a repository blob page answers
+/// 200 HTML, which must not be cached as the script.
+fn looks_like_html(body: &[u8]) -> bool {
+    let head = &body[..body.len().min(512)];
+    let text = String::from_utf8_lossy(head);
+    let t = text.trim_start_matches('\u{feff}').trim_start().to_ascii_lowercase();
+    t.starts_with("<!doctype") || t.starts_with("<html")
+}
+
+/// Alternate spellings of a script address, tried only after the
+/// address as written fails. Mirror prefixes (`https://mirror/
+/// https://github.com/…`) break when the file name is non-ASCII:
+/// the percent-encoded request is redirected to a mangled
+/// `https%3A/…` inner address that 404s, while the single-slash
+/// inner scheme (`https:/github.com/…`) is served directly. A
+/// GitHub `blob` page is HTML, so its `raw` form (through the same
+/// mirror prefix when present, then direct) is tried as well.
+fn script_url_variants(url: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |s: String| {
+        if s != url && !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    // Embedded inner scheme after the outer authority.
+    let after_scheme = url.split_once("://").map(|(_, r)| r).unwrap_or("");
+    if let Some(pos) = after_scheme.find("://") {
+        let head_len = url.len() - after_scheme.len();
+        let inner = head_len + pos;
+        push(format!("{}/{}", &url[..inner + 1], &url[inner + 3..]));
+    }
+    // github.com/<owner>/<repo>/blob/<ref>/<path> -> raw form.
+    if let Some(pos) = url.find("github.com/") {
+        let rest = &url[pos + "github.com/".len()..];
+        let mut parts = rest.splitn(4, '/');
+        if let (Some(owner), Some(repo), Some("blob"), Some(tail)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        {
+            if !owner.is_empty() && !repo.is_empty() && !tail.is_empty() {
+                let raw = format!("raw.githubusercontent.com/{owner}/{repo}/{tail}");
+                if pos > 0 {
+                    // Keep the mirror prefix, single-slash inner scheme.
+                    let prefix = &url[..pos];
+                    let prefix = prefix
+                        .strip_suffix("https://")
+                        .or_else(|| prefix.strip_suffix("http://"))
+                        .unwrap_or(prefix);
+                    if !prefix.is_empty() {
+                        push(format!("{prefix}https:/{raw}"));
+                    }
+                }
+                push(format!("https://{raw}"));
+            }
+        }
+    }
+    out
+}
+
 async fn fetch_script(url: &str) -> Result<Vec<u8>, String> {
     let lower = url.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
-        // Url::parse percent-encodes non-ASCII path characters, which
-        // script addresses in the wild routinely contain.
-        let parsed = Url::parse(url).map_err(|_| "Python 脚本地址无效".to_string())?;
-        if !allow_private_tvbox() && is_blocked_private_host(parsed.host_str().unwrap_or("")) {
-            return Err("Python 脚本地址为内网地址，已拦截".to_string());
-        }
-        let client = crate::net_proxy::apply_proxy_policy(
-            reqwest::Client::builder()
-                .timeout(Duration::from_secs(60))
-                .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"),
-        )
-        .build()
-        .map_err(|e| e.to_string())?;
-        let resp = client
-            .get(parsed)
-            .send()
-            .await
-            .map_err(|_| "Python 脚本下载失败：网络请求出错".to_string())?;
-        if !allow_private_tvbox() && is_blocked_private_host(resp.url().host_str().unwrap_or("")) {
-            return Err("Python 脚本地址为内网地址，已拦截".to_string());
-        }
-        if !resp.status().is_success() {
-            return Err(format!("Python 脚本下载失败：HTTP {}", resp.status().as_u16()));
-        }
-        let mut body: Vec<u8> = Vec::new();
-        let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| "Python 脚本下载失败：网络请求出错".to_string())?;
-            if body.len() + chunk.len() > SCRIPT_MAX_BYTES {
-                return Err(format!(
-                    "Python 脚本过大（超过 {}MB），已拒绝加载",
-                    SCRIPT_MAX_BYTES / (1024 * 1024)
-                ));
+        let mut last_err = String::new();
+        for candidate in std::iter::once(url.to_string()).chain(script_url_variants(url)) {
+            match fetch_script_http(&candidate).await {
+                Ok(body) if !looks_like_html(&body) => return Ok(body),
+                Ok(_) => last_err = "Python 脚本地址返回的是网页，不是脚本".to_string(),
+                Err(e) => last_err = e,
             }
-            body.extend_from_slice(&chunk);
         }
-        if body.is_empty() {
-            return Err("Python 脚本下载失败：返回为空".to_string());
-        }
-        return Ok(body);
+        return Err(last_err);
     }
-    if lower.starts_with("clan://") {
+    fetch_script_local(url)
+}
+
+async fn fetch_script_http(url: &str) -> Result<Vec<u8>, String> {
+    // Url::parse percent-encodes non-ASCII path characters, which
+    // script addresses in the wild routinely contain.
+    let parsed = Url::parse(url).map_err(|_| "Python 脚本地址无效".to_string())?;
+    if !allow_private_tvbox() && is_blocked_private_host(parsed.host_str().unwrap_or("")) {
+        return Err("Python 脚本地址为内网地址，已拦截".to_string());
+    }
+    let client = crate::net_proxy::apply_proxy_policy(
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"),
+    )
+    .build()
+    .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(parsed)
+        .send()
+        .await
+        .map_err(|_| "Python 脚本下载失败：网络请求出错".to_string())?;
+    if !allow_private_tvbox() && is_blocked_private_host(resp.url().host_str().unwrap_or("")) {
+        return Err("Python 脚本地址为内网地址，已拦截".to_string());
+    }
+    if !resp.status().is_success() {
+        return Err(format!("Python 脚本下载失败：HTTP {}", resp.status().as_u16()));
+    }
+    let mut body: Vec<u8> = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| "Python 脚本下载失败：网络请求出错".to_string())?;
+        if body.len() + chunk.len() > SCRIPT_MAX_BYTES {
+            return Err(format!(
+                "Python 脚本过大（超过 {}MB），已拒绝加载",
+                SCRIPT_MAX_BYTES / (1024 * 1024)
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    if body.is_empty() {
+        return Err("Python 脚本下载失败：返回为空".to_string());
+    }
+    Ok(body)
+}
+
+fn fetch_script_local(url: &str) -> Result<Vec<u8>, String> {
+    if url.to_ascii_lowercase().starts_with("clan://") {
         return Err("clan:// 本地 Python 脚本地址桌面端暂不支持，请改用文件路径或 http(s) 地址".to_string());
     }
     // Local file path (plain or file://), as in configs shared for desktop use.
@@ -1247,5 +1330,38 @@ class Spider(BaseSpider):
             Err(e) => panic!("host round trip failed: {e}"),
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn script_url_variants_repair_mirror_and_blob_addresses() {
+        // Mirror prefix + non-ASCII file name: single-slash inner
+        // scheme first, then the raw form through the same mirror,
+        // then raw direct.
+        let v = script_url_variants(
+            "https://mirror.example/https://github.com/o/r/blob/main/py/中文.py",
+        );
+        assert_eq!(
+            v,
+            vec![
+                "https://mirror.example/https:/github.com/o/r/blob/main/py/中文.py",
+                "https://mirror.example/https:/raw.githubusercontent.com/o/r/main/py/中文.py",
+                "https://raw.githubusercontent.com/o/r/main/py/中文.py",
+            ]
+        );
+        // Direct blob page: only the raw form.
+        assert_eq!(
+            script_url_variants("https://github.com/o/r/blob/main/a.py"),
+            vec!["https://raw.githubusercontent.com/o/r/main/a.py"]
+        );
+        // Plain script address: nothing to repair.
+        assert!(script_url_variants("https://cdn.example.com/a.py").is_empty());
+    }
+
+    #[test]
+    fn html_bodies_are_not_scripts() {
+        assert!(looks_like_html(b"<!DOCTYPE html><html></html>"));
+        assert!(looks_like_html(b"  <HTML lang=\"en\">"));
+        assert!(!looks_like_html(b"# coding: utf-8\nfrom base.spider import Spider\n"));
+        assert!(!looks_like_html(b""));
     }
 }
