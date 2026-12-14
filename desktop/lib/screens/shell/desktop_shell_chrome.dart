@@ -83,28 +83,82 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                     ),
                   ),
                   SizedBox(width: metrics.navGap + 4),
-                  // 站点搜索框：移到点播/直播切换旁边同行（原在点播
-                  // 面板内）。状态/回调经 tvBoxSearchController 桥与
-                  // TVBox 页共享；小窗收窄（260→200→132）且 Flexible
-                  // 可再压缩，不与右侧主题/窗口按钮重叠。直播模式下
-                  // 仅直播源多于 8 个时显示（筛选框），点播无站点时
-                  // 不显示。
-                  Flexible(
+                  // 站点搜索框 + 刷新按钮：搜索框在点播/直播切换旁边
+                  // 同行，刷新紧跟搜索框后面（原在点播面板右下）。
+                  // 状态/回调经 tvBoxSearchController 桥与 TVBox 页
+                  // 共享。搜索框加宽（420→300→200 随窗收窄）且按
+                  // 剩余宽度再压缩，不挤压右侧按钮。直播模式下仅
+                  // 直播源多于 8 个时显示搜索框（筛选框），点播无
+                  // 站点时两者都不显示。
+                  // 必须用 Expanded（tight）占满中间剩余宽度：上一版
+                  // Flexible（loose）+ Spacer 平分剩余空间，搜索框
+                  // 只占 260、未用满的分配额留在行尾，右上整块
+                  // （继续播放→关闭）被顶离右缘留大片空白。此处
+                  // Expanded 吃掉全部剩余宽度、内容左对齐，右侧
+                  // 控件贴窗口右缘；下方 else 的 Spacer 在 TVBox 页
+                  // 不再添加（见 showTvBoxModeToggle 判断）。
+                  Expanded(
                     child: AnimatedBuilder(
                       animation: tvBoxSearchController,
                       builder: (_, _) {
-                        if (!tvBoxSearchController.visible) return const SizedBox.shrink();
-                        return ConstrainedBox(
-                          constraints: BoxConstraints(
-                            maxWidth: veryCompact ? 132 : (compact ? 200 : 260),
-                          ),
-                          child: YMTextField(
-                            controller: tvBoxSearchController.textController,
-                            placeholder: tvBoxSearchController.placeholder,
-                            leadingIcon: Icons.search_rounded,
-                            onSubmitted: tvBoxSearchController.submit,
-                            onChanged: tvBoxSearchController.changed,
-                          ),
+                        final showSearch = tvBoxSearchController.visible;
+                        final showRefresh = tvBoxSearchController.refreshVisible;
+                        if (!showSearch && !showRefresh) return const SizedBox.shrink();
+                        return LayoutBuilder(
+                          builder: (_, constraints) {
+                            final gap = metrics.navGap + 4;
+                            // 刷新/清除搜索按钮预留宽（含内边距与图标）。
+                            const refreshReserve = 84.0;
+                            final maxSearch = veryCompact ? 200.0 : (compact ? 300.0 : 420.0);
+                            var searchWidth = constraints.maxWidth;
+                            if (showRefresh) searchWidth -= gap + refreshReserve;
+                            // 小窗可压缩到剩余宽度，不与右侧按钮重叠；
+                            // 下限 0 防极窄时负宽溢出（Expanded 已先
+                            // 给右侧控件留位，实际不会压到这么窄）。
+                            searchWidth = searchWidth.clamp(0.0, maxSearch);
+                            return Row(
+                              children: [
+                                if (showSearch)
+                                  SizedBox(
+                                    width: searchWidth,
+                                    child: YMTextField(
+                                      controller: tvBoxSearchController.textController,
+                                      placeholder: tvBoxSearchController.placeholder,
+                                      leadingIcon: Icons.search_rounded,
+                                      onSubmitted: tvBoxSearchController.submit,
+                                      onChanged: tvBoxSearchController.changed,
+                                    ),
+                                  ),
+                                if (showSearch && showRefresh) SizedBox(width: gap),
+                                if (showRefresh)
+                                  YMControlSurface(
+                                    radius: 999,
+                                    height: metrics.controlHeight,
+                                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                                    tooltip: tvBoxSearchController.clearSearch ? '清除搜索' : '刷新当前站点',
+                                    onTap: tvBoxSearchController.refresh,
+                                    child: tvBoxSearchController.clearSearch
+                                        ? Text(
+                                            '清除搜索',
+                                            maxLines: 1,
+                                            style: TextStyle(color: c.secondary, fontSize: 12.5),
+                                          )
+                                        : Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(Icons.refresh_rounded, size: 15, color: c.secondary),
+                                              const SizedBox(width: 4),
+                                              Text(
+                                                '刷新',
+                                                maxLines: 1,
+                                                style: TextStyle(color: c.secondary, fontSize: 12.5),
+                                              ),
+                                            ],
+                                          ),
+                                  ),
+                              ],
+                            );
+                          },
                         );
                       },
                     ),
@@ -252,7 +306,9 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                     ),
                   ),
                   SizedBox(width: metrics.navGap + 2),
-                ] else
+                ] else if (!showTvBoxModeToggle)
+                  // TVBox 页中间已由搜索框的 Expanded 占满剩余宽度，
+                  // 再加 Spacer 会平分空间并把右上控件顶离右缘。
                   const Spacer(),
 
                 // Unified Right Controls (YMControlSurface — zero discordant glass pills!)

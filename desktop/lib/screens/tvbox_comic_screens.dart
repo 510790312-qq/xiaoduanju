@@ -156,24 +156,42 @@ class TvBoxSearchController extends ChangeNotifier {
   final TextEditingController textController = TextEditingController();
   bool _visible = false;
   String _placeholder = '搜索…';
+  // 刷新按钮跟在顶栏搜索框后面（原在点播面板右下）；搜索结果态下
+  // 同一位置换成「清除搜索」，语义与原按钮一致。
+  bool _refreshVisible = false;
+  bool _clearSearch = false;
   void Function(String)? _onSubmitted;
   void Function(String)? _onChanged;
+  void Function()? _onRefresh;
   bool _notifyScheduled = false;
 
   bool get visible => _visible;
   String get placeholder => _placeholder;
+  bool get refreshVisible => _refreshVisible;
+  bool get clearSearch => _clearSearch;
 
   void configure({
     required bool visible,
     required String placeholder,
     void Function(String)? onSubmitted,
     void Function(String)? onChanged,
+    bool refreshVisible = false,
+    bool clearSearch = false,
+    void Function()? onRefresh,
   }) {
     _onSubmitted = onSubmitted;
     _onChanged = onChanged;
-    if (_visible == visible && _placeholder == placeholder) return;
+    _onRefresh = onRefresh;
+    if (_visible == visible &&
+        _placeholder == placeholder &&
+        _refreshVisible == refreshVisible &&
+        _clearSearch == clearSearch) {
+      return;
+    }
     _visible = visible;
     _placeholder = placeholder;
+    _refreshVisible = refreshVisible;
+    _clearSearch = clearSearch;
     if (_notifyScheduled) return;
     _notifyScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -184,6 +202,7 @@ class TvBoxSearchController extends ChangeNotifier {
 
   void submit(String value) => _onSubmitted?.call(value);
   void changed(String value) => _onChanged?.call(value);
+  void refresh() => _onRefresh?.call();
   void clearText() => textController.clear();
 }
 
@@ -1490,46 +1509,15 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
             ),
           )
         else ...[
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  _vodQuery.isNotEmpty
-                      ? '「$_vodQuery」在 ${site.name} 的搜索结果'
-                      : '${site.name} · ${site.kindBadge}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: c.tertiary, fontSize: 12.5),
-                ),
-              ),
-              const SizedBox(width: 10),
-              if (_vodQuery.isNotEmpty)
-                YMControlSurface(
-                  radius: 999,
-                  height: 32,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  onTap: () {
-                    tvBoxSearchController.clearText();
-                    unawaited(_loadVodHome(site));
-                  },
-                  child: Text('清除搜索', style: TextStyle(color: c.secondary, fontSize: 12.5)),
-                )
-              else
-                YMControlSurface(
-                  radius: 999,
-                  height: 32,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  onTap: () => _loadVodHome(site),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.refresh_rounded, size: 15, color: c.secondary),
-                      const SizedBox(width: 4),
-                      Text('刷新', style: TextStyle(color: c.secondary, fontSize: 12.5)),
-                    ],
-                  ),
-                ),
-            ],
+          // 当前站名行；刷新/清除搜索按钮已移到顶栏搜索框后面
+          // （tvBoxSearchController 桥），此处不再放按钮。
+          Text(
+            _vodQuery.isNotEmpty
+                ? '「$_vodQuery」在 ${site.name} 的搜索结果'
+                : '${site.name} · ${site.kindBadge}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: c.tertiary, fontSize: 12.5),
           ),
           if (_vodQuery.isEmpty && _vodCategories.isNotEmpty) ...[
             const SizedBox(height: 10),
@@ -2489,6 +2477,15 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
       onChanged: mode == 1
           ? (v) {
               if (mounted) setState(() => _sourceQuery = v.trim().toLowerCase());
+            }
+          : null,
+      // 刷新按钮在顶栏搜索框后面；搜索结果态同一位置为「清除搜索」。
+      refreshVisible: mode == 0 && vodSite != null,
+      clearSearch: _vodQuery.isNotEmpty,
+      onRefresh: mode == 0 && vodSite != null
+          ? () {
+              if (_vodQuery.isNotEmpty) tvBoxSearchController.clearText();
+              unawaited(_loadVodHome(vodSite));
             }
           : null,
     );
