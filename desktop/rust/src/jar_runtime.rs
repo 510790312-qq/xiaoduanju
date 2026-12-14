@@ -1034,14 +1034,22 @@ impl JarRuntime {
             group: None,
             is_home: true,
         }];
-        categories.extend(parse_rule_categories(
-            &Value::Object(obj.clone()).to_string(),
-        ));
+        for cat in parse_rule_categories(&Value::Object(obj.clone()).to_string()) {
+            if !categories.iter().any(|c| c.id == cat.id) {
+                categories.push(cat);
+            }
+        }
         let mut items = Vec::new();
         let mut scrape_diag = String::new();
         if let Some(home_url) = rule_home_url(&obj) {
             match self
-                .engine_scrape(site, &obj, &home_url, 1, "首页")
+                .engine_scrape(
+                    site,
+                    &obj,
+                    &substitute_page_placeholders(&home_url, 1),
+                    1,
+                    "首页",
+                )
                 .await
             {
                 Ok((found, _, d)) => {
@@ -1082,10 +1090,17 @@ impl JarRuntime {
             // try them (GET, rule headers) before giving up.
             let (api_items, api_diag) =
                 self.api_discovery_items(site, obj, &html, &final_url).await;
-            if !api_diag.is_empty() {
-                list_diag = format!("{list_diag}，{api_diag}");
-            }
+            list_diag = format!("{list_diag}，{api_diag}");
             items = api_items;
+            if items.is_empty() {
+                // List framed in an iframe, behind a meta refresh,
+                // or in an external JS bundle / its API call.
+                let (res_items, res_diag) = self
+                    .page_resource_items(site, obj, &html, &final_url, page)
+                    .await;
+                list_diag = format!("{list_diag}，{res_diag}");
+                items = res_items;
+            }
         }
         for it in &mut items {
             it.cover = self.rewrite_cover(site, &it.cover);
@@ -1100,11 +1115,18 @@ impl JarRuntime {
         page: i32,
     ) -> Result<PageResult, String> {
         let (obj, diag) = self.engine_rule(site).await?;
-        let result = if type_id.is_empty() || type_id == "__latest__" {
+        let result = if is_home_category_value(type_id) {
             let Some(home_url) = rule_home_url(&obj) else {
                 return Err(format!("{diag}；规则无主页url，无法抓取推荐"));
             };
-            self.engine_scrape(site, &obj, &home_url, page, "首页").await
+            self.engine_scrape(
+                site,
+                &obj,
+                &substitute_page_placeholders(&home_url, page),
+                page,
+                "首页",
+            )
+            .await
         } else {
             self.host_rule_category(site, &obj, type_id, page).await
         };
@@ -1944,15 +1966,87 @@ fn join_rule_url(home: Option<&str>, addr: &str) -> Option<String> {
 /// {cateId}/{catePg} (and common spelling variants) substituted,
 /// resolved against 主页url. Without a 分类url the homepage itself
 /// is the list page (some rules only carry 主页url + 数组).
+/// 分类值 that mean "the homepage list" in XBPQ semantics: empty,
+/// the synthesized 推荐 id, or a literal home/all marker. Fetching
+/// 分类url with one of these substituted (`/cate/-1.html`,
+/// `/cate/推荐-1.html`) lands on a shell/error page — the spider
+/// serves these from 主页url instead.
+fn is_home_category_value(tid: &str) -> bool {
+    matches!(
+        tid.trim(),
+        "" | "__latest__" | "推荐" | "home" | "index" | "全部" | "all" | "latest" | "首页"
+    )
+}
+
+fn substitute_page_placeholders(url: &str, page: i32) -> String {
+    let mut url = url.to_string();
+    for ph in ["{catePg}", "{catepg}", "{page}", "{pg}", "{fypage}"] {
+        url = url.replace(ph, &page.to_string());
+    }
+    strip_placeholders(&url)
+}
+
+/// UI-safe shape of the category address actually fetched: does
+/// the template carry cate/page placeholders, how deep is the
+/// path, which query keys — enough to tell "fetched the homepage
+/// shell" from "fetched a real category page" without the address.
+fn category_url_shape(
+    obj: &serde_json::Map<String, Value>,
+    tid: &str,
+    fetched_url: &str,
+) -> String {
+    let template = rule_cate_url_template(obj).unwrap_or_default();
+    let has_cate = ["{cateId}", "{cateid}", "{tid}", "{id}", "{fyclass}", "{cate_id}"]
+        .iter()
+        .any(|ph| template.contains(ph));
+    let has_page = ["{catePg}", "{page}", "{pg}", "{fypage}"]
+        .iter()
+        .any(|ph| template.contains(ph));
+    let (segments, query_keys) = match Url::parse(fetched_url) {
+        Ok(u) => {
+            let segments = u
+                .path_segments()
+                .map(|s| s.filter(|seg| !seg.is_empty()).count())
+                .unwrap_or(0);
+            let keys: Vec<String> = u
+                .query_pairs()
+                .map(|(k, _)| k.into_owned())
+                .take(6)
+                .collect();
+            (segments, keys)
+        }
+        Err(_) => (0, Vec::new()),
+    };
+    format!(
+        "分类url{}cate占位/{}page占位，{}，抓取路径 {segments} 段{}",
+        if has_cate { "含" } else { "无" },
+        if has_page { "含" } else { "无" },
+        if is_home_category_value(tid) {
+            "特殊分类值走主页"
+        } else {
+            "按分类值构造"
+        },
+        if query_keys.is_empty() {
+            String::new()
+        } else {
+            format!("，query键 {}", query_keys.join("/"))
+        }
+    )
+}
+
 fn build_category_url(
     obj: &serde_json::Map<String, Value>,
     tid: &str,
     page: i32,
 ) -> Option<String> {
     let home = rule_home_url(obj);
+    if is_home_category_value(tid) {
+        // 推荐/empty/特殊值: the homepage is the list page.
+        return home.map(|h| substitute_page_placeholders(&h, page));
+    }
     let template = match rule_cate_url_template(obj) {
         Some(t) => t,
-        None => return home,
+        None => return home.map(|h| substitute_page_placeholders(&h, page)),
     };
     let mut url = template;
     // drpy first-page bracket: `list/{cateId}[_p{catePg}].html`
@@ -1961,7 +2055,7 @@ fn build_category_url(
         let Some(open) = url.find('[') else { break };
         let Some(close) = url[open..].find(']').map(|i| open + i) else { break };
         let segment = &url[open + 1..close];
-        if !segment.contains("{catePg}") && !segment.contains("{page}") && !segment.contains("{pg}")
+        if !segment.contains("{catePg}") && !segment.contains("{page}") && !segment.contains("{pg}") && !segment.contains("{fypage}")
         {
             break;
         }
@@ -1972,12 +2066,18 @@ fn build_category_url(
     for (placeholder, value) in [
         ("{cateId}", cate_value.as_str()),
         ("{cateid}", cate_value.as_str()),
+        ("{cate_id}", cate_value.as_str()),
         ("{tid}", cate_value.as_str()),
         ("{id}", cate_value.as_str()),
+        ("{typeId}", cate_value.as_str()),
+        ("{type_id}", cate_value.as_str()),
+        ("{classId}", cate_value.as_str()),
+        ("{fyclass}", cate_value.as_str()),
         ("{catePg}", &page.to_string()),
         ("{catepg}", &page.to_string()),
         ("{page}", &page.to_string()),
         ("{pg}", &page.to_string()),
+        ("{fypage}", &page.to_string()),
     ] {
         url = url.replace(placeholder, value);
     }
@@ -2274,10 +2374,23 @@ impl JarRuntime {
         html: &str,
         page_url: &str,
     ) -> (Vec<MediaItem>, String) {
-        let urls = discover_api_urls(html, page_url);
-        if urls.is_empty() {
-            return (Vec::new(), String::new());
-        }
+        self.api_discovery_items_from_texts(site, obj, &script_texts(html), page_url)
+            .await
+    }
+
+    /// API discovery over arbitrary script texts (inline scripts or
+    /// fetched external JS files). The diagnostic always carries
+    /// the attempt count — including 0, which is exactly the case
+    /// that used to vanish from the error text and made the last
+    /// screenshot unreadable （接口发现没触发还是没命中分不清）.
+    async fn api_discovery_items_from_texts(
+        &self,
+        site: &MacCmsSite,
+        obj: &serde_json::Map<String, Value>,
+        texts: &[String],
+        page_url: &str,
+    ) -> (Vec<MediaItem>, String) {
+        let urls = discover_api_urls_from_texts(texts, page_url);
         let mut tried = 0usize;
         for url in &urls {
             tried += 1;
@@ -2301,6 +2414,109 @@ impl JarRuntime {
         (Vec::new(), format!("接口发现尝试 {tried} 个，未命中"))
     }
 
+    /// Last degradation layer for a page whose DOM/scripts carry no
+    /// list: same-site `<iframe>` documents (the list is framed),
+    /// a meta-refresh target (age-gate / redirect shells), and
+    /// same-site external JS files (the SSR state or the API call
+    /// lives in a bundle, not inline). Each fetched document goes
+    /// through the same rule-list parse / embedded mining / API
+    /// discovery as the main page. Caps keep a pathological page
+    /// from fanning out; diagnostics carry attempt counts only.
+    async fn page_resource_items(
+        &self,
+        site: &MacCmsSite,
+        obj: &serde_json::Map<String, Value>,
+        html: &str,
+        page_url: &str,
+        page: i32,
+    ) -> (Vec<MediaItem>, String) {
+        let (iframe_urls, script_urls, refresh_url) = page_resource_urls(html, page_url);
+        let mut iframe_tried = 0usize;
+        let mut js_tried = 0usize;
+        let mut diag_parts: Vec<String> = Vec::new();
+
+        // Meta refresh first: the fetched page is a shell that
+        // immediately bounces to the real list page.
+        if let Some(refresh) = refresh_url {
+            if refresh != page_url {
+                if let Ok((body, final_url, _)) = fetch_rule_page(&refresh, obj).await {
+                    let (items, _, _, _) =
+                        parse_rule_list(obj, &body, &final_url, &site.key, page);
+                    if !items.is_empty() {
+                        return (items, "meta刷新页命中列表".to_string());
+                    }
+                    let (api_items, _) = self
+                        .api_discovery_items(site, obj, &body, &final_url)
+                        .await;
+                    if !api_items.is_empty() {
+                        return (api_items, "meta刷新页接口命中列表".to_string());
+                    }
+                }
+            }
+            diag_parts.push("meta刷新页未命中".to_string());
+        }
+
+        for url in iframe_urls.iter().take(4) {
+            iframe_tried += 1;
+            let Ok((body, final_url, _)) = fetch_rule_page(url, obj).await else {
+                continue;
+            };
+            let (mut items, _, _, _) =
+                parse_rule_list(obj, &body, &final_url, &site.key, page);
+            if items.is_empty() {
+                let (api_items, _) = self
+                    .api_discovery_items(site, obj, &body, &final_url)
+                    .await;
+                items = api_items;
+            }
+            if !items.is_empty() {
+                for it in &mut items {
+                    it.cover = self.rewrite_cover(site, &it.cover);
+                }
+                diag_parts.push(format!("iframe尝试 {iframe_tried} 个，命中列表"));
+                return (items, diag_parts.join("，"));
+            }
+        }
+        diag_parts.push(format!("iframe尝试 {iframe_tried} 个，未命中"));
+
+        // External JS: mine the bundle text for embedded state
+        // first, then run API discovery over all fetched bundles
+        // (the fetch/axios call is usually in the app chunk).
+        let mut js_texts: Vec<String> = Vec::new();
+        for url in script_urls.iter().take(6) {
+            js_tried += 1;
+            let Ok((body, _final_url, _)) = fetch_rule_page(url, obj).await else {
+                continue;
+            };
+            if body.len() > 2 * 1024 * 1024 {
+                continue;
+            }
+            let (mut items, _) =
+                embedded_json_items_from_texts(&[body.clone()], page_url, &site.key, Some(obj));
+            if !items.is_empty() {
+                for it in &mut items {
+                    it.cover = self.rewrite_cover(site, &it.cover);
+                }
+                diag_parts.push(format!("外部JS尝试 {js_tried} 个，命中列表"));
+                return (items, diag_parts.join("，"));
+            }
+            js_texts.push(body);
+        }
+        if !js_texts.is_empty() {
+            let (api_items, api_diag) = self
+                .api_discovery_items_from_texts(site, obj, &js_texts, page_url)
+                .await;
+            if !api_items.is_empty() {
+                diag_parts.push(format!("外部JS尝试 {js_tried} 个，{api_diag}"));
+                return (api_items, diag_parts.join("，"));
+            }
+            diag_parts.push(format!("外部JS尝试 {js_tried} 个，未命中，{api_diag}"));
+        } else {
+            diag_parts.push(format!("外部JS尝试 {js_tried} 个，未命中"));
+        }
+        (Vec::new(), diag_parts.join("，"))
+    }
+
     async fn host_rule_category(
         &self,
         site: &MacCmsSite,
@@ -2311,7 +2527,9 @@ impl JarRuntime {
         let Some(url) = build_category_url(obj, tid, page) else {
             return Err("规则无分类url/主页url，无法抓取".to_string());
         };
+        let shape = category_url_shape(obj, tid, &url);
         let (items, pagecount, diag) = self.host_rule_scrape(site, obj, &url, page).await?;
+        let diag = format!("{shape}，{diag}");
         if !items.is_empty() || page != 1 {
             return Ok((items, pagecount, diag));
         }
@@ -2325,7 +2543,7 @@ impl JarRuntime {
                     self.host_rule_scrape(site, obj, &url0, page).await
                 {
                     if !items0.is_empty() {
-                        return Ok((items0, pagecount0, diag0));
+                        return Ok((items0, pagecount0, format!("{shape}，{diag0}")));
                     }
                 }
             }
@@ -2350,10 +2568,17 @@ impl JarRuntime {
         if items.is_empty() {
             let (api_items, api_diag) =
                 self.api_discovery_items(site, obj, &html, &final_url).await;
-            if !api_diag.is_empty() {
-                list_diag = format!("{list_diag}，{api_diag}");
-            }
+            list_diag = format!("{list_diag}，{api_diag}");
             items = api_items;
+            if items.is_empty() {
+                // List framed in an iframe, behind a meta refresh,
+                // or in an external JS bundle / its API call.
+                let (res_items, res_diag) = self
+                    .page_resource_items(site, obj, &html, &final_url, page)
+                    .await;
+                list_diag = format!("{list_diag}，{res_diag}");
+                items = res_items;
+            }
         }
         for it in &mut items {
             it.cover = self.rewrite_cover(site, &it.cover);
@@ -2798,8 +3023,9 @@ fn parse_rule_list_prefixed(
     });
     let (a_count, img_count) = page_anchor_img_counts(html);
     let diag = format!(
-        "{}，数组块 {block_count} 个，页面 a {a_count} 个/img {img_count} 个，推断候选 {inferred_candidates} 个，启发式候选 {heuristic_candidates} 个，内嵌JSON候选 {embedded_candidates} 个",
-        array_rule_shape(array_rule)
+        "{}，数组块 {block_count} 个，页面 a {a_count} 个/img {img_count} 个，推断候选 {inferred_candidates} 个，启发式候选 {heuristic_candidates} 个，内嵌JSON候选 {embedded_candidates} 个，{}",
+        array_rule_shape(array_rule),
+        page_shape_diag(html)
     );
     (items, pagecount.max(page), block_count, diag)
 }
@@ -3382,6 +3608,190 @@ fn json_heuristic_blocks(root: &Value) -> Vec<String> {
     find(root, 0).unwrap_or_default()
 }
 
+/// Same-site subresources that may carry the list when the main
+/// document does not: `<iframe src>`, external `<script src>`
+/// (app/data chunks first, libraries last), and a meta-refresh
+/// target. Cross-site frames/scripts are never fetched — the rule
+/// only authorizes the site itself (subdomains included).
+fn page_resource_urls(
+    html: &str,
+    page_url: &str,
+) -> (Vec<String>, Vec<String>, Option<String>) {
+    let page_host = Url::parse(page_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()));
+    let same_site = |url: &str| -> bool {
+        let (Some(page_host), Some(host)) = (
+            page_host.as_deref(),
+            Url::parse(url)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase())),
+        ) else {
+            return false;
+        };
+        host == page_host
+            || host.ends_with(&format!(".{page_host}"))
+            || page_host.ends_with(&format!(".{host}"))
+    };
+    let doc = scraper::Html::parse_document(html);
+    let collect = |selector: &str, attr: &str| -> Vec<String> {
+        let Ok(sel) = scraper::Selector::parse(selector) else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = Vec::new();
+        for el in doc.select(&sel) {
+            let Some(raw) = el.value().attr(attr) else { continue };
+            let Some(resolved) = resolve_page_url(page_url, raw) else {
+                continue;
+            };
+            if same_site(&resolved) && !out.contains(&resolved) {
+                out.push(resolved);
+            }
+        }
+        out
+    };
+    let iframes = collect("iframe[src]", "src");
+    let mut scripts = collect("script[src]", "src");
+    // App/data chunks carry state and API calls; libraries don't.
+    let script_score = |url: &str| -> i32 {
+        let lower = url.to_ascii_lowercase();
+        let mut score = 0i32;
+        for word in ["app", "main", "index", "chunk", "list", "room", "live", "data", "home"] {
+            if lower.contains(word) {
+                score += 2;
+            }
+        }
+        for word in [
+            "jquery", "bootstrap", "analytics", "gtag", "baidu", "hm.js", "swiper", "vue",
+            "react", "polyfill", "modernizr",
+        ] {
+            if lower.contains(word) {
+                score -= 3;
+            }
+        }
+        score
+    };
+    scripts.sort_by(|a, b| script_score(b).cmp(&script_score(a)));
+    // <meta http-equiv="refresh" content="0;url=/real-list">
+    let mut refresh = None;
+    if let Ok(sel) = scraper::Selector::parse("meta[http-equiv]") {
+        for el in doc.select(&sel) {
+            let equiv = el.value().attr("http-equiv").unwrap_or("");
+            if !equiv.eq_ignore_ascii_case("refresh") {
+                continue;
+            }
+            let content = el.value().attr("content").unwrap_or("");
+            if let Some((_, target)) = content.split_once(';') {
+                let target = target.trim();
+                let target = target
+                    .strip_prefix("url=")
+                    .or_else(|| target.strip_prefix("URL="))
+                    .unwrap_or(target)
+                    .trim_matches(['"', '\'']);
+                if let Some(resolved) = resolve_page_url(page_url, target) {
+                    if same_site(&resolved) {
+                        refresh = Some(resolved);
+                    }
+                }
+            }
+            break;
+        }
+    }
+    (iframes, scripts, refresh)
+}
+
+/// UI-safe page-shape diagnostic for an empty list: what kind of
+/// document actually came back. Title text (short), iframe/script
+/// counts, meta refresh, long base64/encrypted-string features,
+/// and age-gate/login/captcha keywords — the difference between
+/// "wrong page fetched", "JS shell", "framed list" and "gate
+/// page" is visible from this alone, without any address.
+fn page_shape_diag(html: &str) -> String {
+    if html.trim_start().starts_with('{') || html.trim_start().starts_with('[') {
+        return "页面形态 JSON".to_string();
+    }
+    let doc = scraper::Html::parse_document(html);
+    let count = |selector: &str| -> usize {
+        scraper::Selector::parse(selector)
+            .map(|sel| doc.select(&sel).count())
+            .unwrap_or(0)
+    };
+    let title: String = scraper::Selector::parse("title")
+        .ok()
+        .and_then(|sel| doc.select(&sel).next())
+        .map(|el| clean_text(&el.text().collect::<String>()))
+        .unwrap_or_default()
+        .chars()
+        .take(40)
+        .collect();
+    let iframe_count = count("iframe");
+    let script_src_count = count("script[src]");
+    let script_count = count("script");
+    let has_refresh = scraper::Selector::parse("meta[http-equiv]")
+        .map(|sel| {
+            doc.select(&sel).any(|el| {
+                el.value()
+                    .attr("http-equiv")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("refresh"))
+            })
+        })
+        .unwrap_or(false);
+    // Long base64 runs / crypto markers: the list may be encrypted
+    // state that only the page's own JS can open.
+    let mut base64_runs = 0usize;
+    let mut run = 0usize;
+    for ch in html.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '+' | '/' | '=') {
+            run += 1;
+        } else {
+            if run >= 200 {
+                base64_runs += 1;
+            }
+            run = 0;
+        }
+    }
+    if run >= 200 {
+        base64_runs += 1;
+    }
+    let lower = html.to_ascii_lowercase();
+    let crypto = ["cryptojs", "aes.decrypt", "atob(", "decrypt(", "jsencrypt"]
+        .iter()
+        .any(|marker| lower.contains(marker));
+    let mut gates: Vec<&str> = Vec::new();
+    if ["年龄", "成年", "18+", "age verification", "are you 18"]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
+        gates.push("年龄门");
+    }
+    if ["登录", "login", "sign in"].iter().any(|word| lower.contains(word)) {
+        gates.push("登录");
+    }
+    if ["验证码", "captcha", "人机验证"]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
+        gates.push("验证码");
+    }
+    let mut parts = vec![format!(
+        "页面形态 标题「{}」iframe {iframe_count} 个，script {script_count} 个（外链 {script_src_count} 个）",
+        if title.is_empty() { "无" } else { &title }
+    )];
+    if has_refresh {
+        parts.push("meta刷新".to_string());
+    }
+    if base64_runs > 0 || crypto {
+        parts.push(format!(
+            "疑似加密数据（长base64 {base64_runs} 段{}）",
+            if crypto { "，含解密代码" } else { "" }
+        ));
+    }
+    if !gates.is_empty() {
+        parts.push(format!("含{}关键词", gates.join("/")));
+    }
+    parts.join("，")
+}
+
 /// Script bodies of a page (SSR state lives here), capped so a
 /// pathological page cannot blow the scan budget.
 fn script_texts(html: &str) -> Vec<String> {
@@ -3452,9 +3862,13 @@ fn balanced_json_end(bytes: &[u8], start: usize) -> Option<usize> {
 /// stringified JSON. Balanced-bracket extraction at assignment /
 /// argument positions, leniently parsed (unquoted keys, single
 /// quotes), attempts and values capped.
-fn embedded_json_values(html: &str) -> Vec<Value> {
+/// Same mining over arbitrary script texts (inline scripts or a
+/// fetched external JS bundle — SSR state often ships in the app
+/// chunk rather than the HTML).
+fn embedded_json_values_from_texts(scripts: &[String]) -> Vec<Value> {
     let mut values: Vec<Value> = Vec::new();
-    for script in script_texts(html) {
+    for script in scripts {
+        let script = script.clone();
         let variants: Vec<String> = if script.contains("\\\"") {
             vec![
                 script.clone(),
@@ -3727,9 +4141,18 @@ fn embedded_json_items(
     site_key: &str,
     obj: Option<&serde_json::Map<String, Value>>,
 ) -> (Vec<MediaItem>, usize) {
+    embedded_json_items_from_texts(&script_texts(html), page_url, site_key, obj)
+}
+
+fn embedded_json_items_from_texts(
+    scripts: &[String],
+    page_url: &str,
+    site_key: &str,
+    obj: Option<&serde_json::Map<String, Value>>,
+) -> (Vec<MediaItem>, usize) {
     let mut best: Vec<MediaItem> = Vec::new();
     let mut candidates = 0usize;
-    for value in embedded_json_values(html) {
+    for value in embedded_json_values_from_texts(scripts) {
         let (items, found) = json_items_from_value(&value, page_url, site_key, obj);
         candidates += found;
         if items.len() > best.len() {
@@ -3743,65 +4166,370 @@ fn embedded_json_items(
 /// (`fetch("/api/room/list?…")`, `url: '/api/live/list'`, …),
 /// best first, capped. Template placeholders and off-site hosts
 /// are dropped; addresses never reach diagnostics.
-fn discover_api_urls(html: &str, page_url: &str) -> Vec<String> {
+/// Widened discovery over arbitrary script texts (inline or
+/// external bundles). Real pages rarely spell the endpoint as one
+/// `/api/…` literal: it is concatenated (`'/api/' + 'room/list'`,
+/// `base + '/room/list'`, `'/api/room/list?page=' + pg`), built in
+/// a template string (`` `/api/room/list?page=${pg}` ``), relative
+/// without the `/api` prefix (`fetch('room/list')`,
+/// `axios.get('/live/list.php')`), or on an `api.` subdomain.
+/// All of those are normalized/scored here; a bare route string
+/// with no fetch context, `/api/`, `.json`/`.php` or query is not
+/// an endpoint and stays out.
+fn discover_api_urls_from_texts(texts: &[String], page_url: &str) -> Vec<String> {
     let page_host = Url::parse(page_url)
         .ok()
-        .and_then(|u| u.host_str().map(|h| h.to_string()));
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()));
+    let same_site = |host: &str| -> bool {
+        let Some(page_host) = page_host.as_deref() else {
+            return false;
+        };
+        host == page_host
+            || host.ends_with(&format!(".{page_host}"))
+            || page_host.ends_with(&format!(".{host}"))
+    };
     let mut scored: Vec<(i32, String)> = Vec::new();
-    for script in script_texts(html) {
-        let text = script.replace("\\/", "/");
-        for quote in ['"', '\'', '`'] {
-            let mut rest = text.as_str();
-            while let Some(start) = rest.find(quote) {
-                let tail = &rest[start + 1..];
-                let Some(end) = tail.find(quote) else { break };
-                let candidate = &tail[..end];
-                rest = &tail[end + 1..];
-                let lower = candidate.to_ascii_lowercase();
-                if candidate.len() > 300
-                    || candidate.contains("${")
-                    || candidate.contains('{')
-                    || candidate.contains(' ')
-                    || !lower.contains("/api/")
-                {
-                    continue;
-                }
-                let mut score = 0i32;
-                for (word, points) in [
-                    ("list", 4),
-                    ("room", 3),
-                    ("live", 3),
-                    ("video", 2),
-                    ("vod", 2),
-                    ("cate", 2),
-                    ("home", 1),
-                    ("recommend", 2),
-                    ("anchor", 3),
-                ] {
-                    if lower.contains(word) {
-                        score += points;
-                    }
-                }
-                if score == 0 {
-                    continue;
-                }
-                let Some(resolved) = resolve_page_url(page_url, candidate) else {
-                    continue;
-                };
-                let host = Url::parse(&resolved)
-                    .ok()
-                    .and_then(|u| u.host_str().map(|h| h.to_string()));
-                if host.is_none() || host != page_host {
-                    continue;
-                }
-                if !scored.iter().any(|(_, u)| u == &resolved) {
-                    scored.push((score, resolved));
-                }
+    let consider = |candidate: &str, context: &str, scored: &mut Vec<(i32, String)>| {
+        let candidate = candidate.trim();
+        let lower = candidate.to_ascii_lowercase();
+        if candidate.len() < 4
+            || candidate.len() > 300
+            || candidate.contains(' ')
+            || candidate.contains('<')
+            || candidate.contains('>')
+            || lower.starts_with("javascript:")
+            || lower.starts_with("data:")
+            || lower.starts_with("mailto:")
+            || [".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".mp4", ".m3u8"]
+                .iter()
+                .any(|ext| lower.split('?').next().unwrap_or("").ends_with(ext))
+            || [
+                "config", "version", "setting", "auth", "login", "register", "captcha",
+                "analytics", "beacon", "/track", "pay", "order",
+            ]
+            .iter()
+            .any(|word| lower.contains(word))
+        {
+            return;
+        }
+        // Normalize leftover placeholders to a first-page value.
+        let mut normalized = candidate.replace("\\/", "/");
+        for ph in ["{page}", "{pg}", "{catePg}", "{catepg}", "{cateId}", "{tid}", "{id}"] {
+            normalized = normalized.replace(ph, "1");
+        }
+        if normalized.contains('{') || normalized.contains('}') {
+            return;
+        }
+        let lower = normalized.to_ascii_lowercase();
+        let mut score = 0i32;
+        for (word, points) in [
+            ("list", 4),
+            ("room", 3),
+            ("live", 3),
+            ("anchor", 3),
+            ("streamer", 3),
+            ("video", 2),
+            ("vod", 2),
+            ("cate", 2),
+            ("recommend", 2),
+            ("channel", 2),
+            ("hot", 1),
+            ("rank", 1),
+            ("home", 1),
+            ("index", 1),
+            ("feed", 1),
+        ] {
+            if lower.contains(word) {
+                score += points;
             }
+        }
+        if score == 0 {
+            return;
+        }
+        let fetch_context = [
+            "fetch", "axios", "ajax", "getjson", "xmlhttprequest", "$.get", "$.post",
+            "url:", "url =", "request", ".get(", ".post(",
+        ]
+        .iter()
+        .any(|marker| context.contains(marker));
+        let endpoint_shaped = lower.contains("/api/")
+            || lower.contains(".json")
+            || lower.contains(".php")
+            || lower.contains('?');
+        if !fetch_context && !endpoint_shaped {
+            return;
+        }
+        if lower.contains("/api/") {
+            score += 3;
+        }
+        if fetch_context {
+            score += 3;
+        }
+        if lower.contains(".json") {
+            score += 2;
+        }
+        // Relative candidates also get a root-relative variant:
+        // `fetch('room/list')` on /cate/nv.html usually means the
+        // site root, not /cate/room/list.
+        let mut variants = vec![normalized.clone()];
+        if !normalized.starts_with('/')
+            && !normalized.to_ascii_lowercase().starts_with("http")
+            && normalized.contains('/')
+        {
+            variants.push(format!("/{normalized}"));
+        }
+        for (i, variant) in variants.iter().enumerate() {
+            let Some(resolved) = resolve_page_url(page_url, variant) else {
+                continue;
+            };
+            let host = Url::parse(&resolved)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()));
+            let Some(host) = host else { continue };
+            if !same_site(&host) {
+                continue;
+            }
+            if !scored.iter().any(|(_, u)| u == &resolved) {
+                scored.push((score - i as i32, resolved));
+            }
+        }
+    };
+    for text in texts {
+        let prepared = prepare_script_for_discovery(text);
+        for (candidate, context) in quoted_literals_with_context(&prepared) {
+            consider(&candidate, &context, &mut scored);
         }
     }
     scored.sort_by(|a, b| b.0.cmp(&a.0));
     scored.into_iter().take(4).map(|(_, u)| u).collect()
+}
+
+/// Quoted string literals of a script with a short lowercased
+/// look-back context (for fetch/axios/ajax detection). Escaped
+/// quotes inside a literal do not end it.
+fn quoted_literals_with_context(text: &str) -> Vec<(String, String)> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let quote = bytes[i];
+        if !matches!(quote, b'"' | b'\'' | b'`') {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        let mut value = String::new();
+        let mut closed = false;
+        while j < bytes.len() {
+            let b = bytes[j];
+            if b == b'\\' && j + 1 < bytes.len() {
+                // Keep the escaped char (\/ -> /, \' -> ').
+                value.push(bytes[j + 1] as char);
+                j += 2;
+                continue;
+            }
+            if b == quote {
+                closed = true;
+                break;
+            }
+            if b == b'\n' && quote != b'`' {
+                break;
+            }
+            // Copy the full UTF-8 char, not single bytes.
+            let ch_len = utf8_len(b);
+            let end = (j + ch_len).min(bytes.len());
+            value.push_str(&text[j..end]);
+            j = end;
+        }
+        if closed && value.len() >= 4 && value.len() <= 300 {
+            let ctx_start = i.saturating_sub(90);
+            let mut ctx_start = ctx_start;
+            while ctx_start < i && !text.is_char_boundary(ctx_start) {
+                ctx_start += 1;
+            }
+            out.push((
+                value,
+                text[ctx_start..i].to_ascii_lowercase(),
+            ));
+        }
+        i = if closed { j + 1 } else { i + 1 };
+        if out.len() >= 4000 {
+            break;
+        }
+    }
+    out
+}
+
+fn utf8_len(first: u8) -> usize {
+    if first < 0x80 {
+        1
+    } else if first >> 5 == 0b110 {
+        2
+    } else if first >> 4 == 0b1110 {
+        3
+    } else {
+        4
+    }
+}
+
+/// Normalizes a script so endpoint strings become single literals:
+/// template `${…}` becomes `1`, simple `name = '…'` string
+/// variables are remembered, and `'…' + '…'`, `'…' + name`,
+/// `name + '…'` concatenations are folded (unknown variables
+/// become `1`, e.g. a page number). Bounded iterations; anything
+/// unrecognized is left as-is for the literal scan.
+fn prepare_script_for_discovery(text: &str) -> String {
+    let mut text = text.replace("\\/", "/");
+    // Template placeholders: ${expr} -> 1 (balanced, shallow).
+    loop {
+        let Some(start) = text.find("${") else { break };
+        let mut depth = 0i32;
+        let mut end = None;
+        for (off, ch) in text[start..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(start + off + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end else { break };
+        text = format!("{}1{}", &text[..start], &text[end..]);
+    }
+    // String variables: name = '…' / name: '…' (path-like only).
+    let mut vars: HashMap<String, String> = HashMap::new();
+    for (literal, context) in quoted_literals_with_context(&text) {
+        if !literal.contains('/') {
+            continue;
+        }
+        let ctx = context.trim_end();
+        let Some(ctx) = ctx.strip_suffix('=').or_else(|| ctx.strip_suffix(':')) else {
+            continue;
+        };
+        let name: String = ctx
+            .trim_end()
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$')
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        if !name.is_empty() && name.len() <= 40 {
+            vars.entry(name).or_insert(literal);
+        }
+        if vars.len() >= 64 {
+            break;
+        }
+    }
+    // Fold concatenations until stable (bounded).
+    for _ in 0..8 {
+        let folded = fold_string_concat(&text, &vars);
+        if folded == text {
+            break;
+        }
+        text = folded;
+    }
+    text
+}
+
+/// One pass folding `'a' + 'b'` / `'a' + name` / `name + 'b'`
+/// into a single literal. Unknown names fold to `1`.
+fn fold_string_concat(text: &str, vars: &HashMap<String, String>) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    let read_literal = |start: usize| -> Option<(String, usize)> {
+        let quote = *bytes.get(start)?;
+        if !matches!(quote, b'"' | b'\'' | b'`') {
+            return None;
+        }
+        let mut j = start + 1;
+        let mut value = String::new();
+        while j < bytes.len() {
+            let b = bytes[j];
+            if b == b'\\' && j + 1 < bytes.len() {
+                value.push(bytes[j + 1] as char);
+                j += 2;
+                continue;
+            }
+            if b == quote {
+                return Some((value, j + 1));
+            }
+            if b == b'\n' && quote != b'`' {
+                return None;
+            }
+            let end = (j + utf8_len(b)).min(bytes.len());
+            value.push_str(&text[j..end]);
+            j = end;
+        }
+        None
+    };
+    let read_ident = |start: usize| -> Option<(String, usize)> {
+        let mut j = start;
+        while j < bytes.len()
+            && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'$')
+        {
+            j += 1;
+        }
+        (j > start).then(|| (text[start..j].to_string(), j))
+    };
+    let skip_ws = |mut j: usize| -> usize {
+        while j < bytes.len() && (bytes[j] as char).is_whitespace() {
+            j += 1;
+        }
+        j
+    };
+    while i < bytes.len() {
+        // Operand starting at i: literal or known/unknown ident,
+        // only interesting when followed by `+` and a literal.
+        let left = read_literal(i)
+            .map(|(v, end)| (v, end, true))
+            .or_else(|| read_ident(i).map(|(n, end)| (n, end, false)));
+        if let Some((left_value, left_end, left_is_literal)) = left {
+            let plus = skip_ws(left_end);
+            if bytes.get(plus) == Some(&b'+') {
+                let right_start = skip_ws(plus + 1);
+                let right = read_literal(right_start)
+                    .map(|(v, end)| (v, end, true))
+                    .or_else(|| read_ident(right_start).map(|(n, end)| (n, end, false)));
+                if let Some((right_value, right_end, right_is_literal)) = right {
+                    if left_is_literal || right_is_literal {
+                        let resolve = |value: &str, is_literal: bool| -> String {
+                            if is_literal {
+                                value.to_string()
+                            } else {
+                                vars.get(value).cloned().unwrap_or_else(|| "1".to_string())
+                            }
+                        };
+                        let merged = format!(
+                            "{}{}",
+                            resolve(&left_value, left_is_literal),
+                            resolve(&right_value, right_is_literal)
+                        );
+                        // Only fold path-like results; arithmetic and
+                        // label building stay untouched.
+                        if merged.contains('/') {
+                            out.push('\'');
+                            out.push_str(&merged.replace('\'', ""));
+                            out.push('\'');
+                            i = right_end;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        let end = (i + utf8_len(bytes[i])).min(bytes.len());
+        out.push_str(&text[i..end]);
+        i = end;
+    }
+    out
 }
 
 /// One field from a JSON block by key/path rule. Non-string scalars
@@ -5504,8 +6232,14 @@ fn parse_rule_categories(rule: &str) -> Vec<CategoryDef> {
     let mut out: Vec<CategoryDef> = Vec::new();
     for (name, id) in pairs {
         let name: String = name.chars().take(60).collect();
-        let id: String = id.chars().take(200).collect();
-        if name.is_empty() || id.is_empty() || out.iter().any(|c: &CategoryDef| c.id == id) {
+        // Empty 分类值 is the homepage category in XBPQ semantics,
+        // not a category to drop.
+        let id: String = if id.trim().is_empty() {
+            "__latest__".to_string()
+        } else {
+            id.chars().take(200).collect()
+        };
+        if name.is_empty() || out.iter().any(|c: &CategoryDef| c.id == id) {
             continue;
         }
         out.push(CategoryDef { id, name, is_rank: false, group: None, is_home: false });
@@ -7030,4 +7764,181 @@ mod tests {
         assert!(err.contains("规则含字段"), "{err}");
         assert!(!err.contains("127.0.0.1"), "diag must not leak address: {err}");
     }
+    #[test]
+    fn home_category_values_fetch_homepage() {
+        // Empty/推荐/特殊分类值走主页，不把特殊值代入分类url；
+        // 空分类值解析为推荐分类而不是丢弃。
+        let obj = rule_object(
+            r#"{"主页url":"https://x.example.com/home-{catePg}.html","分类url":"/cate/{cateId}-{catePg}.html","分类":"推荐$#女主播$nv"}"#,
+        )
+        .unwrap();
+        for tid in ["", "__latest__", "推荐", "全部"] {
+            assert_eq!(
+                build_category_url(&obj, tid, 1).as_deref(),
+                Some("https://x.example.com/home-1.html"),
+                "tid={tid}"
+            );
+        }
+        assert_eq!(
+            build_category_url(&obj, "nv", 2).as_deref(),
+            Some("https://x.example.com/cate/nv-2.html")
+        );
+        let cats = parse_rule_categories(
+            r#"{"主页url":"https://x.example.com","分类":"推荐$#女主播$nv"}"#,
+        );
+        assert_eq!(cats[0].id, "__latest__");
+        assert_eq!(cats[1].id, "nv");
+    }
+
+    #[test]
+    fn api_discovery_widened_spellings() {
+        // Concatenation, base variable, template string, relative
+        // fetch without /api, api subdomain — all discovered.
+        let script = r#"
+            const base = '/api';
+            fetch(base + '/room/list?page=' + pg);
+            fetch('/api/' + 'live/list');
+            axios.get(`https://api.example.com/room/list?page=${pg}`);
+            fetch('anchor/list.php?page=1');
+            var route = '/live/room/123';
+            var cfg = '/api/config/version';
+            fetch('https://other.example.net/api/room/list');
+        "#;
+        let urls = discover_api_urls_from_texts(
+            &[script.to_string()],
+            "https://example.com/cate/nv-1.html",
+        );
+        assert!(urls.iter().any(|u| u == "https://example.com/api/room/list?page=1"), "{urls:?}");
+        assert!(urls.iter().any(|u| u == "https://example.com/api/live/list"), "{urls:?}");
+        assert!(urls.iter().any(|u| u.starts_with("https://api.example.com/room/list")), "{urls:?}");
+        assert!(urls.iter().any(|u| u.contains("anchor/list.php")), "{urls:?}");
+        assert!(!urls.iter().any(|u| u.contains("config")), "{urls:?}");
+        assert!(!urls.iter().any(|u| u.contains("other.example.net")), "{urls:?}");
+        assert!(!urls.iter().any(|u| u.ends_with("/live/room/123")), "{urls:?}");
+    }
+
+    #[tokio::test]
+    async fn external_js_and_iframe_mock_lists() {
+        std::env::set_var("IDJ_TVBOX_ALLOW_PRIVATE", "1");
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let base = format!("http://127.0.0.1:{port}");
+        // nv: shell + external JS carrying the list as SSR state.
+        // nan: shell + external JS whose concatenated fetch hits
+        //      the JSON API.
+        // frame: shell framing the real list page.
+        // missing: age-gate shell, nothing anywhere -> full diag.
+        let pages: std::collections::HashMap<String, String> = [
+            ("/".to_string(), "<html><body>home</body></html>".to_string()),
+            (
+                "/cate/nv-1.html".to_string(),
+                "<html><head><title>女主播</title><script src=\"/static/app.js\"></script></head><body><div id=\"app\"></div></body></html>".to_string(),
+            ),
+            (
+                "/static/app.js".to_string(),
+                "var list=[{title:'外部主播甲',img:'/e1.jpg',url:'/room/1',note:'直播中'},{title:'外部主播乙',img:'/e2.jpg',url:'/room/2'}];".to_string(),
+            ),
+            (
+                "/cate/nan-1.html".to_string(),
+                "<html><head><script src=\"/static/api.js\"></script></head><body><div id=\"app\"></div></body></html>".to_string(),
+            ),
+            (
+                "/static/api.js".to_string(),
+                "const base='/api';fetch(base+'/room/list?page='+pg).then(r=>r.json());".to_string(),
+            ),
+            (
+                "/api/room/list".to_string(),
+                r#"{"code":0,"data":{"list":[{"room_id":301,"nickname":"接口男主播","avatar":"/m1.jpg"},{"room_id":302,"nickname":"接口男主播乙","avatar":"/m2.jpg"}]}}"#.to_string(),
+            ),
+            (
+                "/cate/frame-1.html".to_string(),
+                "<html><head><title>框架页</title></head><body><iframe src=\"/frame/list.html\"></iframe></body></html>".to_string(),
+            ),
+            (
+                "/frame/list.html".to_string(),
+                "<html><body><div class=\"item\"><a href=\"/detail/1.html\" title=\"框架主播甲\"><img data-src=\"/cover/1.jpg\"></a></div><div class=\"item\"><a href=\"/detail/2.html\" title=\"框架主播乙\"><img data-src=\"/cover/2.jpg\"></a></div></body></html>".to_string(),
+            ),
+            (
+                "/cate/missing-1.html".to_string(),
+                "<html><head><title>年龄验证</title></head><body>请确认已成年后登录</body></html>".to_string(),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = req
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .split('?')
+                    .next()
+                    .unwrap_or("/")
+                    .to_string();
+                let (status, body) = match pages.get(&path) {
+                    Some(body) => ("200 OK", body.clone()),
+                    None => ("404 Not Found", "nope".to_string()),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        let rule = json!({
+            "主页url": base,
+            "分类": "女主播$nv#男主播$nan#框架$frame",
+            "分类url": "/cate/{cateId}-{catePg}.html",
+            "数组": "<div class=\"item\">&&</div>",
+            "标题": "title=\"&&\"",
+            "图片": "data-src=\"&&\"",
+            "链接": "href=\"&&\""
+        })
+        .to_string();
+        let site = MacCmsSite {
+            key: "tv_xbpq_res".to_string(),
+            name: "Chat直播(XBPQ)".to_string(),
+            api: "csp_XBPQ".to_string(),
+            kind: "jar".to_string(),
+            ext: rule,
+            ..Default::default()
+        };
+        let runtime = Arc::new(JarRuntime::new(
+            std::env::temp_dir().join("idj-xbpq-res-test"),
+            0,
+            None,
+        ));
+        let nv = runtime.category(&site, "nv", 1).await.expect("external js list");
+        assert_eq!(nv.items.len(), 2, "{:?}", nv.items);
+        assert_eq!(nv.items[0].title, "外部主播甲");
+
+        let nan = runtime.category(&site, "nan", 1).await.expect("external js api");
+        assert_eq!(nan.items.len(), 2, "{:?}", nan.items);
+        assert_eq!(nan.items[0].title, "接口男主播");
+
+        let frame = runtime.category(&site, "frame", 1).await.expect("iframe list");
+        assert_eq!(frame.items.len(), 2, "{:?}", frame.items);
+        assert_eq!(frame.items[0].title, "框架主播甲");
+
+        // Empty everywhere: diagnostic carries every layer's
+        // attempt count and the page shape, never an address.
+        let err = runtime
+            .category(&site, "missing", 1)
+            .await
+            .expect_err("empty category must error with diag");
+        assert!(err.contains("接口发现尝试 0 个"), "{err}");
+        assert!(err.contains("iframe尝试 0 个"), "{err}");
+        assert!(err.contains("外部JS尝试 0 个"), "{err}");
+        assert!(err.contains("页面形态"), "{err}");
+        assert!(err.contains("年龄验证"), "{err}");
+        assert!(err.contains("分类url含cate占位"), "{err}");
+        assert!(!err.contains("127.0.0.1"), "diag must not leak address: {err}");
+    }
+
 }
