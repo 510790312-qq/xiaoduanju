@@ -1395,7 +1395,9 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     refresh();
   }
 
-  /// 点播网站条：与 ☰ 菜单图标同一行（页面顶部），横滑选站。
+  /// 点播网站条：与 ☰ 菜单图标同一行（页面顶部），左缘对齐顶栏
+  /// logo 左缘（外层 Padding 给 logoLeft），横滑选站。横滑箭头为
+  /// 覆盖层、不占布局，初始位置第一个站点即贴对齐线。
   Widget _buildVodSiteStrip(IdjColors c, AppController ctrl, List<MacCmsSite> sites) {
     final site = _currentVodSite(ctrl);
     return HorizontalWheelScrollView(
@@ -1509,18 +1511,10 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
             ),
           )
         else ...[
-          // 当前站名行；刷新/清除搜索按钮已移到顶栏搜索框后面
-          // （tvBoxSearchController 桥），此处不再放按钮。
-          Text(
-            _vodQuery.isNotEmpty
-                ? '「$_vodQuery」在 ${site.name} 的搜索结果'
-                : '${site.name} · ${site.kindBadge}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: c.tertiary, fontSize: 12.5),
-          ),
+          // 当前站名行已删除（站名在上方网站条高亮、搜索词在顶栏
+          // 搜索框，刷新/清除搜索也在顶栏搜索框后面），分类与
+          // 海报墙直接上移贴近网站条。
           if (_vodQuery.isEmpty && _vodCategories.isNotEmpty) ...[
-            const SizedBox(height: 10),
             HorizontalWheelScrollView(
               height: 32,
               child: Row(
@@ -1545,8 +1539,8 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                 ],
               ),
             ),
+            const SizedBox(height: 12),
           ],
-          const SizedBox(height: 12),
           Expanded(child: _buildVodGrid(c, ctrl, site)),
         ],
       ],
@@ -1746,7 +1740,8 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     );
   }
 
-  /// 直播源条：与 ☰ 菜单图标同一行（页面顶部），横滑选源。
+  /// 直播源条：与 ☰ 菜单图标同一行（页面顶部），左缘对齐顶栏
+  /// logo 左缘（同点播网站条），横滑选源。
   Widget _buildLiveSourceStrip(IdjColors c, AppController ctrl, List<LivePlaylistSource> sources) {
     return HorizontalWheelScrollView(
       height: 34,
@@ -2494,51 +2489,60 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
       focusNode: _focusNode,
       onKeyEvent: (n, e) => _handleKey(n, e, filtered),
       child: Padding(
-        padding: EdgeInsets.fromLTRB(IdjLayout.contentLeft, metrics.titlebarHeight + 2, IdjLayout.contentRight, 24),
+        // 左缩进不在此处统一给：顶部网站条行左缘对齐顶栏 logo
+        // 左缘（metrics.logoLeft，与首页文件夹条同一对齐线），
+        // 下方内容仍用 contentLeft 避开左侧悬浮导航栏。
+        padding: EdgeInsets.fromLTRB(0, metrics.titlebarHeight + 2, IdjLayout.contentRight, 24),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: mode == 0
-                      ? (vodSites.isEmpty
-                            ? const SizedBox(height: 34)
-                            : _buildVodSiteStrip(c, ctrl, vodSites))
-                      : (liveSources.isEmpty
-                            ? const SizedBox(height: 34)
-                            : _buildLiveSourceStrip(c, ctrl, liveSources)),
-                ),
-                const SizedBox(width: 12),
-                YMControlSurface(
-                  radius: 999,
-                  width: 36,
-                  height: 34,
-                  tooltip: '选择要观看的网站',
-                  onTap: () => _openSitePicker(c, ctrl),
-                  child: Center(
-                    child: Icon(Icons.menu_rounded, size: 18, color: c.text),
+            Padding(
+              padding: EdgeInsets.only(left: metrics.logoLeft),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: mode == 0
+                        ? (vodSites.isEmpty
+                              ? const SizedBox(height: 34)
+                              : _buildVodSiteStrip(c, ctrl, vodSites))
+                        : (liveSources.isEmpty
+                              ? const SizedBox(height: 34)
+                              : _buildLiveSourceStrip(c, ctrl, liveSources)),
                   ),
-                ),
-                const SizedBox(width: 8),
-                // Small windows: import drops to 「导入」 (full text in
-                // the tooltip); ☰/导入 stay fixed-size and tappable.
-                YMAsyncButton(
-                  label: metrics.veryCompact ? '导入' : '导入直播源 / TVBox',
-                  tooltip: '导入直播源 / TVBox',
-                  icon: Icons.add_rounded,
-                  filled: true,
-                  height: 34,
-                  loading: ctrl.importingSource,
-                  onPressed: _openAddLiveDialog,
-                ),
-              ],
+                  const SizedBox(width: 12),
+                  YMControlSurface(
+                    radius: 999,
+                    width: 36,
+                    height: 34,
+                    tooltip: '选择要观看的网站',
+                    onTap: () => _openSitePicker(c, ctrl),
+                    child: Center(
+                      child: Icon(Icons.menu_rounded, size: 18, color: c.text),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  // Small windows: import drops to 「导入」 (full text in
+                  // the tooltip); ☰/导入 stay fixed-size and tappable.
+                  YMAsyncButton(
+                    label: metrics.veryCompact ? '导入' : '导入直播源 / TVBox',
+                    tooltip: '导入直播源 / TVBox',
+                    icon: Icons.add_rounded,
+                    filled: true,
+                    height: 34,
+                    loading: ctrl.importingSource,
+                    onPressed: _openAddLiveDialog,
+                  ),
+                ],
+              ),
             ),
             const SizedBox(height: 8),
             Expanded(
-              child: mode == 0
-                  ? _buildVodPane(c, ctrl, vodSites)
-                  : _buildLivePane(c, ctrl, liveSources, liveSrc, groups, activeGroup, filtered),
+              child: Padding(
+                padding: const EdgeInsets.only(left: IdjLayout.contentLeft),
+                child: mode == 0
+                    ? _buildVodPane(c, ctrl, vodSites)
+                    : _buildLivePane(c, ctrl, liveSources, liveSrc, groups, activeGroup, filtered),
+              ),
             ),
           ],
         ),
