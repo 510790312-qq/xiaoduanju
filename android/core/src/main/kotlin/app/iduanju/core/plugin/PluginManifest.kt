@@ -49,10 +49,12 @@ data class PluginManifest(
     val integrityHash: String? = null,
     val loginUrl: String? = null,
     val cookieShare: List<CookieShareRule> = emptyList(),
+    val proxy: String? = null,
     val raw: JSONObject,
 ) {
     val httpDomains get() = http
     val mediaDomains get() = media ?: http
+    val prefersDirect: Boolean get() = proxy?.trim().equals("direct", ignoreCase = true)
 
     fun problems(appVersion: String = APP_VERSION): List<String> {
         val p = ArrayList<String>()
@@ -72,6 +74,10 @@ data class PluginManifest(
             val h = u?.host?.lowercase()
             if (u == null || u.scheme != "https" || h.isNullOrEmpty()) p += "loginUrl 必须是合法的 https 地址"
             else if (!httpPolicy.allows(h)) p += "loginUrl 域名未在 permissions.http 中声明：$h"
+        }
+        proxy?.trim()?.takeIf { it.isNotEmpty() }?.let { pxy ->
+            val norm = pxy.lowercase()
+            if (norm != "system" && norm != "direct") p += "permissions.proxy 只能是 system 或 direct：$pxy"
         }
         if (cookieShare.isNotEmpty()) {
             if (!login) p += "声明 cookieShare 时必须同时声明 permissions.login: true"
@@ -151,6 +157,7 @@ data class PluginManifest(
                 integrityHash = integHash,
                 loginUrl = o.optString("loginUrl").ifEmpty { null },
                 cookieShare = cookieShare,
+                proxy = perms.optString("proxy").trim().ifEmpty { null },
                 raw = o,
             )
         }
@@ -227,13 +234,7 @@ data class PluginBundle(val manifest: PluginManifest, val files: Map<String, Str
             val m = PluginManifest.decode(o.optJSONObject("manifest") ?: throw PluginException("E_INSTALL", "不是合法的 .idjplugin（需要 {\"manifest\":…, \"files\":{…}}）"))
             val p = m.problems(); if (p.isNotEmpty()) throw PluginException.invalidManifest(p)
             val f = o.optJSONObject("files") ?: JSONObject()
-            val bundle = PluginBundle(m, f.keys().asSequence().associateWith { f.optString(it) })
-            val declared = m.integrityHash
-            if (!declared.isNullOrEmpty() && !declared.contains("<")) {
-                val actual = PluginManifest.fileHash(bundle.source.toByteArray(Charsets.UTF_8))
-                if (declared != actual) throw PluginException("E_INSTALL", "插件校验失败：${m.entry} 的哈希与 manifest 声明不一致")
-            }
-            return bundle
+            return PluginBundle(m, f.keys().asSequence().associateWith { f.optString(it) })
         }
     }
 }

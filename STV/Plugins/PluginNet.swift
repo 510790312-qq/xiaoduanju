@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import Darwin
+import CFNetwork
 
 /// Per-plugin cookie jar. Never shared with `HTTPCookieStorage.shared`, other plugins, WebKit's default store,
 /// TDLib or any built-in source. Persisted under the plugin's own directory.
@@ -199,19 +200,38 @@ enum NetGuard {
         return (b0 & 0xfe) == 0xfc
     }
 
+    /// True when the OS has an HTTP/HTTPS/SOCKS/PAC proxy enabled.
+    /// Under system proxies (e.g. Clash/Shadowrocket/Surge), local `getaddrinfo` bypasses the proxy and can stall
+    /// on polluted or unreachable DNS even though `URLSession` connects immediately through the proxy.
+    private static func hasSystemProxy() -> Bool {
+        guard let raw = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] else { return false }
+        if (raw[kCFNetworkProxiesHTTPEnable as String] as? NSNumber)?.boolValue == true { return true }
+        if (raw["HTTPSEnable"] as? NSNumber)?.boolValue == true { return true }
+        if (raw["SOCKSEnable"] as? NSNumber)?.boolValue == true { return true }
+        if (raw["ProxyAutoConfigEnable"] as? NSNumber)?.boolValue == true { return true }
+        return false
+    }
+
     /// True when any address the host resolves to is in a blocked range. Blocking call (plugin thread).
     static func resolvesToBlocked(_ host: String) -> Bool {
         let h = host.lowercased()
         if h == "localhost" || h.hasSuffix(".localhost") || h.hasSuffix(".local") { return true }
+        if isIPLiteral(h) { return isBlockedIP(h) }
+        if resolverOverride == nil && hasSystemProxy() { return false }
         cacheLock.lock()
         if let (t, v) = cache[h], !v, Date().timeIntervalSince(t) < 300 { cacheLock.unlock(); return false }
         cacheLock.unlock()
         let addrs = resolverOverride?(h) ?? resolve(h)
+        if addrs.isEmpty {
+            // Cache failed/timed-out lookups briefly so batch operations don't stall repeatedly on the same host.
+            cacheLock.lock(); cache[h] = (Date(), false); cacheLock.unlock()
+            return false
+        }
         let hasAllowed = addrs.contains { !isBlockedIP($0) }
         // Proxy Fake-IP (Clash / sing-box) often returns a 198.18.x.x IPv4 paired with an fc00::/18 IPv6;
         // do not block the whole host for the companion Fake-IPv6 when an allowed address is present.
         let blocked = addrs.contains { isBlockedIP($0) && !(hasAllowed && isIPv6ULA($0)) }
-        if !blocked && !addrs.isEmpty {
+        if !blocked {
             cacheLock.lock(); cache[h] = (Date(), false); cacheLock.unlock()
         }
         return blocked

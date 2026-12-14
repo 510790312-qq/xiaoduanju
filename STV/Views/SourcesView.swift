@@ -144,7 +144,7 @@ struct SourcesView: View {
                         subtitle: "去掉 HLS 片源里插播的广告片段（adjump、异域名短片段、AES 片源中的明文短片段、重复片段）；不会整段丢弃正片的分段标记")
                 .accessibilityIdentifier("settings.adstrip")
             VStack(alignment: .leading, spacing: 12) {
-                DSRowLabel(title: "播放内核", icon: "cpu", subtitle: "默认使用系统播放器（原生支持画中画小窗、功耗更低）；如需播放杜比视界/HDR10/DTS/TrueHD 或内置 ASS 字幕，可切换为 MPVKit（暂不支持画中画）")
+                DSRowLabel(title: "播放内核", icon: "cpu", subtitle: "自动模式按片源格式智能选核并自动回退；选择系统播放器（原生画中画、低功耗）或 MPVKit（杜比视界/HDR10/DTS/TrueHD/ASS）后将严格锁定该内核，不会自动切核")
                 SegmentedTabs(items: Array(PlayerEngineKind.allCases), selection: Binding(get: { engineKind }, set: { engineKind = $0; PlayerEngineSettings.preferred = $0 }),
                               label: { $0.label }, idPrefix: "settings.engine")
                     .accessibilityElement(children: .contain)

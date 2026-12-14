@@ -62,6 +62,19 @@ enum PluginMedia {
         return URLSession(configuration: c)
     }()
 
+    static let directSession: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.httpCookieStorage = nil
+        c.httpShouldSetCookies = false
+        c.urlCache = nil
+        c.timeoutIntervalForRequest = 20
+        c.connectionProxyDictionary = [
+            "HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0,
+            "HTTPProxy": "", "HTTPSProxy": "", "SOCKSProxy": "",
+        ]
+        return URLSession(configuration: c)
+    }()
+
     /// Final image bytes (transform applied).
     static func load(_ ref: String) async throws -> Data {
         guard let r = parse(ref) else { throw ProviderError.invalid("图片地址无效") }
@@ -103,10 +116,11 @@ enum PluginMedia {
             for (k, v) in HTTPCookie.requestHeaderFields(with: cs) { req.setValue(v, forHTTPHeaderField: k) }
             var lastError: Error?
             var fetched: Data?
+            let activeSession = rec.manifest.prefersDirect ? directSession : session
             for attempt in 0..<3 {
                 let guardD = RedirectGuard(policy: policy)
                 do {
-                    let (d, resp) = try await session.data(for: req, delegate: guardD)
+                    let (d, resp) = try await activeSession.data(for: req, delegate: guardD)
                     if let b = guardD.blocked { throw ProviderError.invalid("图片跳转到未授权域名 \(b)") }
                     let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
                     guard (200..<300).contains(code), !d.isEmpty else {
@@ -626,6 +640,7 @@ struct JSVideoProvider: SiteProvider {
             tags: tags,
             favoriteCount: (o["favoriteCount"] as? NSNumber)?.intValue ?? 0,
             episodeLabel: epLabel.isEmpty ? (eps.count > 1 ? "共\(eps.count)集" : "长视频") : epLabel,
+            releaseTime: (o["releaseTime"] as? NSNumber)?.intValue ?? 0,
             lines: playLines.count > 1 ? playLines : []
         )
         det.rating = (o["rating"] as? NSNumber)?.doubleValue ?? 0
@@ -634,6 +649,14 @@ struct JSVideoProvider: SiteProvider {
         det.blocks = await parseDetailBlocks(o["blocks"])
         if PluginOut.s(o["mode"], max: 20).lowercased() == "list" {
             det.nestedItems = PluginOut.unique(((o["items"] as? [[String: Any]]) ?? []).prefix(120).compactMap(series)) { $0.id }
+            if !det.nestedItems.isEmpty {
+                if det.cover.isEmpty, let firstCover = det.nestedItems.first(where: { !$0.cover.isEmpty })?.cover {
+                    det.cover = firstCover
+                }
+                if epLabel.isEmpty {
+                    det.episodeLabel = "共 \(det.nestedItems.count) 部作品"
+                }
+            }
         }
         return det
     }
@@ -673,7 +696,8 @@ struct JSVideoProvider: SiteProvider {
                 if let caption, ContentFilter.isBlocked([caption]) { continue }
                 let ref = PluginMedia.ref(plugin: pluginID, url: u, headers: PluginOut.headers(item["headers"]), transform: PluginOut.transform(item["transform"]))
                 out.append(HGDetailBlock(id: "b\(idx)", kind: .image(url: ref, caption: caption)))
-            case "video":
+            case "video", "audio":
+                let isAudio = kind == "audio"
                 let u = PluginOut.url(item["url"])
                 guard let url = URL(string: u), let host = url.host?.lowercased(), url.scheme == "https",
                       url.user == nil, url.password == nil, (url.port == nil || url.port == 443),
@@ -683,7 +707,7 @@ struct JSVideoProvider: SiteProvider {
                     if blocked { continue }
                 }
                 let fmtRaw = PluginOut.s(item["format"], max: 16).lowercased()
-                let fmt = fmtRaw.isEmpty ? (u.lowercased().contains(".m3u8") ? "hls" : "mp4") : fmtRaw
+                let fmt = fmtRaw.isEmpty ? (u.lowercased().contains(".m3u8") ? "hls" : (isAudio ? "mp3" : "mp4")) : fmtRaw
                 let posterRaw = PluginOut.url(item["poster"])
                 let poster: String? = {
                     guard !posterRaw.isEmpty, let pu = URL(string: posterRaw), let ph = pu.host,
@@ -696,7 +720,11 @@ struct JSVideoProvider: SiteProvider {
                 if hdrs["User-Agent"] == nil { hdrs["User-Agent"] = rec?.learnedUA ?? PluginHostContext.defaultUA }
                 let caption = PluginOut.s(item["caption"], max: 300).nilIfEmpty
                 if let caption, ContentFilter.isBlocked([caption]) { continue }
-                out.append(HGDetailBlock(id: "b\(idx)", kind: .video(url: u, format: fmt, poster: poster, headers: hdrs, caption: caption)))
+                if isAudio {
+                    out.append(HGDetailBlock(id: "b\(idx)", kind: .audio(url: u, format: fmt, poster: poster, headers: hdrs, caption: caption)))
+                } else {
+                    out.append(HGDetailBlock(id: "b\(idx)", kind: .video(url: u, format: fmt, poster: poster, headers: hdrs, caption: caption)))
+                }
             default:
                 continue
             }

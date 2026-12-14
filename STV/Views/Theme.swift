@@ -22,8 +22,17 @@ enum AppVisualTheme: String, CaseIterable, Identifiable, Hashable {
     var subtitle: String {
         switch self {
         case .doodle: return "磨砂手账 · 虚线描边"
-        case .liquidGlass: return "原生通透玻璃 · 保留涂鸦"
+        case .liquidGlass:
+            if #available(iOS 26.0, *) {
+                return "原生大液态玻璃 · 自动收缩底栏"
+            }
+            return "高透毛玻璃拟态 · 保留涂鸦"
         }
+    }
+
+    static var platformDefault: AppVisualTheme {
+        if #available(iOS 26.0, *) { return .liquidGlass }
+        return .doodle
     }
 }
 
@@ -57,7 +66,7 @@ final class AppThemeStore: ObservableObject {
     static let visualKey = "stv.theme.visual"
     static let appearanceKey = "stv.theme.appearance"
 
-    nonisolated(unsafe) static var currentVisualTheme: AppVisualTheme = .doodle
+    nonisolated(unsafe) static var currentVisualTheme: AppVisualTheme = AppVisualTheme.platformDefault
 
     @Published var visualTheme: AppVisualTheme {
         didSet {
@@ -75,7 +84,7 @@ final class AppThemeStore: ObservableObject {
 
     private init() {
         let d = UserDefaults.standard
-        let savedVisual = d.string(forKey: Self.visualKey).flatMap(AppVisualTheme.init(rawValue:)) ?? .doodle
+        let savedVisual = d.string(forKey: Self.visualKey).flatMap(AppVisualTheme.init(rawValue:)) ?? AppVisualTheme.platformDefault
         let savedAppearance = d.string(forKey: Self.appearanceKey).flatMap(AppAppearanceMode.init(rawValue:)) ?? .system
         self.visualTheme = savedVisual
         self.appearance = savedAppearance
@@ -84,14 +93,14 @@ final class AppThemeStore: ObservableObject {
 
     func reloadFromDefaults() {
         let d = UserDefaults.standard
-        let v = d.string(forKey: Self.visualKey).flatMap(AppVisualTheme.init(rawValue:)) ?? .doodle
+        let v = d.string(forKey: Self.visualKey).flatMap(AppVisualTheme.init(rawValue:)) ?? AppVisualTheme.platformDefault
         let a = d.string(forKey: Self.appearanceKey).flatMap(AppAppearanceMode.init(rawValue:)) ?? .system
         if visualTheme != v { visualTheme = v }
         if appearance != a { appearance = a }
     }
 }
 
-private struct AppVisualThemeKey: EnvironmentKey { static let defaultValue: AppVisualTheme = .doodle }
+private struct AppVisualThemeKey: EnvironmentKey { static let defaultValue: AppVisualTheme = AppVisualTheme.platformDefault }
 extension EnvironmentValues {
     var appVisualTheme: AppVisualTheme {
         get { self[AppVisualThemeKey.self] }

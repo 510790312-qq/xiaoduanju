@@ -145,6 +145,15 @@ class SpiderSession(val name: String, private val initTimeoutMs: Long = 45_000, 
 object SpiderErrors {
     /** Android: `Unable to resolve host "x": No address associated with hostname`. */
     private val HOST = Regex("\"([^\"]+)\"")
+    private val MISSING_LOCAL = Regex("(?:本地文件不存在|本地库不存在|缺少本地(?:文件|库|JAR))\\s*[：:]\\s*([^（(\\s\\n]+)")
+
+    const val INCOMPATIBLE_SPIDER_HINT = "这份配置的 spider 与当前 App 版本不配套，建议更换配置源"
+
+    /** Extracts the missing local file name (e.g. `spider.jar`) from a TVBox error message, if any. */
+    fun missingLocalFile(message: String?): String? {
+        if (message.isNullOrBlank()) return null
+        return MISSING_LOCAL.find(message)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+    }
 
     fun wrap(name: String, e: Throwable): Exception = ProviderException.unsupported("「$name」${text(e)}")
 
@@ -154,9 +163,17 @@ object SpiderErrors {
         val m = t.message?.trim()?.lineSequence()?.firstOrNull()?.take(160).orEmpty()
         return when (t) {
             is ProviderException, is SpiderTimeout, is SpiderStopped -> m
-            is NoSuchMethodError, is NoSuchFieldError, is AbstractMethodError, is IncompatibleClassChangeError -> "与当前版本不兼容：缺少接口 ${m.substringAfterLast(';').ifEmpty { m }}"
-            is NoClassDefFoundError, is ClassNotFoundException -> "与当前版本不兼容：缺少类 ${m.substringAfterLast('/').substringAfterLast('.').trim('"', ';')}"
-            is UnsatisfiedLinkError -> "依赖的本地库无法加载"
+            is NoSuchMethodError, is NoSuchFieldError, is AbstractMethodError, is IncompatibleClassChangeError -> {
+                val detail = m.substringAfterLast(';').ifEmpty { m }
+                val base = if (detail.isEmpty()) "与当前版本不兼容：缺少接口" else "与当前版本不兼容：缺少接口 $detail"
+                "$base（$INCOMPATIBLE_SPIDER_HINT）"
+            }
+            is NoClassDefFoundError, is ClassNotFoundException -> {
+                val detail = m.substringAfterLast('/').substringAfterLast('.').trim('"', ';')
+                val base = if (detail.isEmpty()) "与当前版本不兼容：缺少类" else "与当前版本不兼容：缺少类 $detail"
+                "$base（$INCOMPATIBLE_SPIDER_HINT）"
+            }
+            is UnsatisfiedLinkError -> "依赖的本地库无法加载（$INCOMPATIBLE_SPIDER_HINT）"
             is VerifyError, is LinkageError -> "代码无法加载：$m"
             is OutOfMemoryError -> "内存不足"
             is StackOverflowError -> "脚本递归过深"

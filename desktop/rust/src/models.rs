@@ -67,6 +67,17 @@ pub struct PluginPermissions {
     pub login: Option<bool>,
     #[serde(default)]
     pub cookie_share: Option<Vec<CookieShareRule>>,
+    /// Optional proxy policy: `"system"` (default) or `"direct"` (bypass system/manual proxy).
+    #[serde(default)]
+    pub proxy: Option<String>,
+}
+
+impl PluginPermissions {
+    pub fn prefers_direct(&self) -> bool {
+        self.proxy
+            .as_deref()
+            .is_some_and(|p| p.trim().eq_ignore_ascii_case("direct"))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -443,6 +454,8 @@ pub struct MediaDetail {
     pub favorite_count: i64,
     #[serde(default)]
     pub episode_label: String,
+    #[serde(default)]
+    pub release_time: i64,
     #[serde(default)]
     pub total_eps: usize,
     #[serde(default)]
@@ -1234,6 +1247,8 @@ pub struct AppSettings {
     pub font_preset: String, // "bundled" | "system"
     #[serde(default = "default_music_eq")]
     pub music_eq_preset: String, // "flat" | "bass" | "pop" | "rock" | "jazz" | "surround" | "vocal"
+    #[serde(default = "default_music_quality")]
+    pub music_preferred_quality: String, // "standard" | "high" | "lossless" | "hires"
     #[serde(default = "default_music_play_mode")]
     pub music_play_mode: String, // "loop" | "single" | "shuffle"
     #[serde(default)]
@@ -1320,6 +1335,9 @@ fn default_font_preset() -> String {
 fn default_music_eq() -> String {
     "flat".to_string()
 }
+fn default_music_quality() -> String {
+    "high".to_string()
+}
 fn default_music_play_mode() -> String {
     "loop".to_string()
 }
@@ -1357,6 +1375,7 @@ impl Default for AppSettings {
             prebuffer_episodes: default_prebuffer_episodes(),
             font_preset: default_font_preset(),
             music_eq_preset: default_music_eq(),
+            music_preferred_quality: default_music_quality(),
             music_play_mode: default_music_play_mode(),
             close_to_tray: false,
             onboarding_completed: false,

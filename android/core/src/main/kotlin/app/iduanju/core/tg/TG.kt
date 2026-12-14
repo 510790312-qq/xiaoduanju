@@ -209,15 +209,24 @@ object TGVideo {
         return HGSeries(seriesId = sid(p, i), title = title.ifEmpty { "${ch?.displayName ?: "@" + p.channel} · 视频" }, cover = m.thumb,
             subtitle = ch?.displayName ?: "@${p.channel}", author = p.channel, duration = m.duration, onlineTime = p.date, orientation = "landscape")
     }
-    private fun parts(id: String): Triple<String, Int, Int>? {
+    data class SidParts(val isTd: Boolean, val target: String, val msgId: Int, val mediaIndex: Int)
+
+    fun parseSid(id: String): SidParts? {
+        val isTd = id.startsWith("td:")
         val stripped = when {
             id.startsWith("tg:") -> id.removePrefix("tg:")
-            id.startsWith("td:") -> id.removePrefix("td:")
+            isTd -> id.removePrefix("td:")
             else -> return null
         }
         val s = stripped.split(":")
-        return if (s.size == 3) Triple(s[0], s[1].toIntOrNull() ?: return null, s[2].toIntOrNull() ?: return null) else null
+        if (s.size != 3 || s[0].isEmpty()) return null
+        val msgId = s[1].toIntOrNull() ?: return null
+        val mediaIndex = s[2].toIntOrNull() ?: return null
+        return SidParts(isTd = isTd, target = s[0], msgId = msgId, mediaIndex = mediaIndex)
     }
+
+    private fun parts(id: String): Triple<String, Int, Int>? =
+        parseSid(id)?.let { Triple(it.target, it.msgId, it.mediaIndex) }
     fun detailFromPost(id: String, p: TGPost, mediaIndex: Int, channelTitle: String?): HGSeriesDetail {
         val m = p.media.getOrNull(mediaIndex) ?: throw ProviderException("视频不存在")
         val url = m.video ?: throw ProviderException("视频过大，网页预览不提供直链，请登录 TDLib 或在 Telegram 中打开")

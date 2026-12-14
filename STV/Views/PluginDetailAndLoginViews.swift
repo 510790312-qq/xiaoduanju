@@ -20,6 +20,7 @@ struct PluginSubscriptionDetailView: View {
     @State private var pending: PendingInstall?
     @State private var batch: BatchInstall?
     @State private var busy: String?
+    @State private var busyLabel = "正在下载插件…"
     @State private var message: String?
     @State private var confirmDelete = false
 
@@ -235,7 +236,7 @@ struct PluginSubscriptionDetailView: View {
             }
         }
         .dsToast($message)
-        .overlay { if busy == "prepare" { DSBusyOverlay(label: "正在校验插件…") } }
+        .overlay { if busy == "prepare" { DSBusyOverlay(label: busyLabel) } }
         .dsConfirm("删除此订阅源？", isPresented: $confirmDelete, message: "仅移除订阅地址，已安装的插件不会受影响。", confirm: "删除") {
             store.removeSubscription(subURL)
             dismiss()
@@ -311,6 +312,7 @@ struct PluginSubscriptionDetailView: View {
     }
 
     private func prepareOne(manifestURL: String, origin: String) {
+        busyLabel = "正在下载插件…"
         busy = "prepare"; message = nil
         Task {
             do { pending = try await Task.detached { try await PluginInstaller.prepare(manifestURL: manifestURL, origin: origin) }.value }
@@ -320,15 +322,45 @@ struct PluginSubscriptionDetailView: View {
     }
 
     private func installBatch(_ entries: [PluginSubscription.Entry], subURL: String) {
+        let total = entries.count
+        busyLabel = "正在下载插件 0/\(total)…"
         busy = "prepare"; message = nil
         Task {
-            var prepared: [PendingInstall] = []
-            var failures: [String] = []
-            for e in entries {
-                let targetURL = resolvedSubManifestURL(e.manifest, base: subURL)
-                do { prepared.append(try await Task.detached { try await PluginInstaller.prepare(manifestURL: targetURL, origin: "订阅：" + subURL) }.value) }
-                catch { failures.append("\(e.name)：\(error.localizedDescription)") }
+            var preparedByIndex: [Int: PendingInstall] = [:]
+            var failuresByIndex: [Int: String] = [:]
+            var completed = 0
+            await withTaskGroup(of: (Int, Result<PendingInstall, Error>).self) { tg in
+                var next = 0
+                func enqueue() -> Bool {
+                    guard next < entries.count else { return false }
+                    let idx = next
+                    let e = entries[idx]
+                    let targetURL = resolvedSubManifestURL(e.manifest, base: subURL)
+                    let origin = "订阅：" + subURL
+                    next += 1
+                    tg.addTask {
+                        do {
+                            let p = try await PluginInstaller.prepare(manifestURL: targetURL, origin: origin)
+                            return (idx, .success(p))
+                        } catch {
+                            return (idx, .failure(error))
+                        }
+                    }
+                    return true
+                }
+                for _ in 0..<6 { if !enqueue() { break } }
+                for await (idx, result) in tg {
+                    completed += 1
+                    busyLabel = "正在下载插件 \(completed)/\(total)…"
+                    switch result {
+                    case .success(let p): preparedByIndex[idx] = p
+                    case .failure(let err): failuresByIndex[idx] = "\(entries[idx].name)：\(err.localizedDescription)"
+                    }
+                    _ = enqueue()
+                }
             }
+            let prepared = preparedByIndex.keys.sorted().compactMap { preparedByIndex[$0] }
+            let failures = failuresByIndex.keys.sorted().compactMap { failuresByIndex[$0] }
             busy = nil
             if prepared.isEmpty { message = "安装失败：" + (failures.first ?? "未知错误"); return }
             batch = BatchInstall(items: prepared, failed: failures)

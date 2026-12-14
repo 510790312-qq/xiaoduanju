@@ -50,10 +50,11 @@ class PluginImageFetcher(private val ref: String, private val options: Options) 
             }
         }
         var url = r.url.toHttpUrlOrNull() ?: error("图片地址无效")
+        val direct = store.manifest(r.plugin)?.prefersDirect == true
         var bytes: ByteArray? = null
         for (hop in 0..5) {
             check(url)
-            val http = PluginImageHttp.clientForAuthorizedUrl(url)
+            val http = PluginImageHttp.clientForAuthorizedUrl(url, direct)
             var next: String? = null
             var lastError: Exception? = null
             for (attempt in 0..2) {

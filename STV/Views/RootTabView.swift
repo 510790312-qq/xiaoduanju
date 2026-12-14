@@ -92,9 +92,17 @@ struct RootTabView: View {
         GeometryReader { geo in
             let metrics = LayoutMetrics(width: geo.size.width, height: geo.size.height)
             let navItems = Self.visibleItems(showTVBox: gate.showTVBoxTab, showMusic: gate.showMusicTab, showNovel: gate.showNovelTab)
+            let useNativeLiquidTabBar: Bool = {
+                #if compiler(>=6.2)
+                if #available(iOS 26.0, *) {
+                    return theme.visualTheme == .liquidGlass
+                }
+                #endif
+                return false
+            }()
             let showNav = RootTabNavVisibility.shouldShowNav(pathIsEmpty: paths[tab].isEmpty, atRoot: atRoot[tab])
-            let showRail = showNav && metrics.useRail
-            let showBottomBar = showNav && !metrics.useRail
+            let showRail = showNav && metrics.useRail && !useNativeLiquidTabBar
+            let showBottomBar = showNav && !metrics.useRail && !useNativeLiquidTabBar
             let rootBg = STVTheme.bg
             let playerExpanded = musicPlayer.showFullPlayer
             let clampedDrag = min(max(musicDragProgress, 0), 1)
@@ -103,75 +111,63 @@ struct RootTabView: View {
             let rootDim: Double = playerExpanded ? (0.30 * Double(1 - clampedDrag)) : 0
             ZStack {
                 ZStack(alignment: .leading) {
-                    // Deterministic lazy-mounted tab container: avoids UIKit TabView(.toolbar(.hidden)) selection
-                    // desyncs on iOS 18/26 while keeping each visited tab's NavigationStack and scroll state alive.
-                    ZStack {
-                        let railInset: CGFloat = metrics.useRail ? metrics.railWidth : 0
-                        tabSlot(0, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { HomeView() }
-                        if gate.showTVBoxTab {
-                            tabSlot(Self.tvboxTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { TVBoxHubView() }
+                    Group {
+                        #if compiler(>=6.2)
+                        if #available(iOS 26.0, *), useNativeLiquidTabBar {
+                            nativeLiquidTabView(navItems: navItems, playerExpanded: playerExpanded)
+                        } else {
+                            customTabContainer(metrics: metrics)
                         }
-                        tabSlot(2, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { CategoryView() }
-                        if gate.showMusicTab {
-                            tabSlot(Self.musicTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { MusicHomeView(isRootTab: true) }
-                        }
-                        if gate.showNovelTab {
-                            tabSlot(Self.novelTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { NovelHomeView(embedded: false) }
-                        }
-                        tabSlot(Self.profileTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { ProfileView() }
-                        tabSlot(Self.searchTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { SearchView() }
+                        #else
+                        customTabContainer(metrics: metrics)
+                        #endif
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(rootBg.ignoresSafeArea())
                     .tint(STVTheme.accent)
                     .overlay(alignment: .bottom) {
-                        // On asymmetric horizontal-cutout screens (e.g. iPhone Duo folded outer display with a
-                        // top-right cutout), center the bottom dock across the full physical width since the
-                        // bottom edge has no cutout, and lock mini-bars to GlassTabBar's exact 440pt max width.
-                        let fullBottomWidth = geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing
-                        let bottomCenterShift = (geo.safeAreaInsets.trailing - geo.safeAreaInsets.leading) * 0.5
-                        ZStack(alignment: .bottom) {
-                            // Keep GlassTabBar stably mounted on compact widths instead of tearing down /
-                            // re-inserting LiquidGlassGroup mid-swipe-back, which can leave the bar invisible on iOS 18/26.
-                            if !metrics.useRail {
-                                GlassTabBar(selection: $tab, items: navItems) { i in
-                                    handleTabReselect(i)
+                        if !useNativeLiquidTabBar {
+                            ZStack(alignment: .bottom) {
+                                // Keep GlassTabBar stably mounted on compact widths instead of tearing down /
+                                // re-inserting LiquidGlassGroup mid-swipe-back, which can leave the bar invisible on iOS 18/26.
+                                if !metrics.useRail {
+                                    GlassTabBar(selection: $tab, items: navItems) { i in
+                                        handleTabReselect(i)
+                                    }
+                                    .opacity(showBottomBar ? 1 : 0)
+                                    .offset(y: showBottomBar ? 0 : (reduceMotion ? 0 : 96))
+                                    .allowsHitTesting(showBottomBar)
+                                    .accessibilityHidden(!showBottomBar)
+                                    .animation(DS.motion(DS.select, reduce: reduceMotion), value: showBottomBar)
                                 }
-                                .opacity(showBottomBar ? 1 : 0)
-                                .offset(y: showBottomBar ? 0 : (reduceMotion ? 0 : 96))
-                                .allowsHitTesting(showBottomBar)
-                                .accessibilityHidden(!showBottomBar)
-                                .animation(DS.motion(DS.select, reduce: reduceMotion), value: showBottomBar)
+                                if !metrics.useRail && novelAudio.shouldShowGlobalMiniBar && !playerExpanded {
+                                    NovelAudioMiniPlayerBar()
+                                        .frame(maxWidth: 440)
+                                        .padding(.horizontal, 16)
+                                        .padding(.bottom, showBottomBar ? 64 : 10)
+                                        .transition(DS.transition(.move(edge: .bottom).combined(with: .opacity), reduce: reduceMotion))
+                                        .animation(DS.motion(DS.select, reduce: reduceMotion), value: showBottomBar)
+                                } else if !metrics.useRail && musicPlayer.shouldShowGlobalMiniBar && !playerExpanded {
+                                    MusicMiniPlayerBar(playerNS: musicPlayerNS)
+                                        .frame(maxWidth: 440)
+                                        .padding(.horizontal, 16)
+                                        .padding(.bottom, showBottomBar ? 64 : 10)
+                                        .transition(DS.transition(.move(edge: .bottom).combined(with: .opacity), reduce: reduceMotion))
+                                        .animation(DS.motion(DS.select, reduce: reduceMotion), value: showBottomBar)
+                                }
                             }
-                            if !metrics.useRail && novelAudio.shouldShowGlobalMiniBar && !playerExpanded {
-                                NovelAudioMiniPlayerBar()
-                                    .frame(maxWidth: 440)
-                                    .padding(.horizontal, 16)
-                                    .padding(.bottom, showBottomBar ? 64 : 10)
-                                    .transition(DS.transition(.move(edge: .bottom).combined(with: .opacity), reduce: reduceMotion))
-                                    .animation(DS.motion(DS.select, reduce: reduceMotion), value: showBottomBar)
-                            } else if !metrics.useRail && musicPlayer.shouldShowGlobalMiniBar && !playerExpanded {
-                                MusicMiniPlayerBar(playerNS: musicPlayerNS)
-                                    .frame(maxWidth: 440)
-                                    .padding(.horizontal, 16)
-                                    .padding(.bottom, showBottomBar ? 64 : 10)
-                                    .transition(DS.transition(.move(edge: .bottom).combined(with: .opacity), reduce: reduceMotion))
-                                    .animation(DS.motion(DS.select, reduce: reduceMotion), value: showBottomBar)
-                            }
+                            .animation(DS.motion(DS.select, reduce: reduceMotion), value: musicPlayer.shouldShowGlobalMiniBar)
+                            .animation(DS.motion(DS.select, reduce: reduceMotion), value: novelAudio.shouldShowGlobalMiniBar)
                         }
-                        .frame(width: fullBottomWidth)
-                        .offset(x: bottomCenterShift)
-                        .animation(DS.motion(DS.select, reduce: reduceMotion), value: musicPlayer.shouldShowGlobalMiniBar)
-                        .animation(DS.motion(DS.select, reduce: reduceMotion), value: novelAudio.shouldShowGlobalMiniBar)
                     }
                     .overlay(alignment: .bottomTrailing) {
-                        if metrics.useRail && novelAudio.shouldShowGlobalMiniBar && !playerExpanded {
+                        if !useNativeLiquidTabBar && metrics.useRail && novelAudio.shouldShowGlobalMiniBar && !playerExpanded {
                             NovelAudioMiniPlayerBar()
                                 .frame(maxWidth: 360)
                                 .padding(.trailing, 20)
                                 .padding(.bottom, 16)
                                 .transition(DS.transition(.move(edge: .bottom).combined(with: .opacity), reduce: reduceMotion))
-                        } else if metrics.useRail && musicPlayer.shouldShowGlobalMiniBar && !playerExpanded {
+                        } else if !useNativeLiquidTabBar && metrics.useRail && musicPlayer.shouldShowGlobalMiniBar && !playerExpanded {
                             MusicMiniPlayerBar(playerNS: musicPlayerNS)
                                 .frame(maxWidth: 560)
                                 .padding(.trailing, 20)
@@ -202,7 +198,7 @@ struct RootTabView: View {
                     .compatOnChange(of: colorScheme) { _ in
                         StatusBarGate.shared.refreshAppearance()
                     }
-                    if metrics.useRail {
+                    if !useNativeLiquidTabBar && metrics.useRail {
                         GlassNavigationRail(selection: $tab, items: navItems, searchTag: Self.searchTabId) { i in
                             handleTabReselect(i)
                         }
@@ -287,6 +283,97 @@ struct RootTabView: View {
     }
 
     @ViewBuilder
+    private func customTabContainer(metrics: LayoutMetrics) -> some View {
+        // Deterministic lazy-mounted tab container for iOS 16–25, Doodle theme, and wide-screen rail mode.
+        ZStack {
+            let railInset: CGFloat = metrics.useRail ? metrics.railWidth : 0
+            tabSlot(0, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { HomeView() }
+            if gate.showTVBoxTab {
+                tabSlot(Self.tvboxTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { TVBoxHubView() }
+            }
+            tabSlot(2, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { CategoryView() }
+            if gate.showMusicTab {
+                tabSlot(Self.musicTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { MusicHomeView(isRootTab: true) }
+            }
+            if gate.showNovelTab {
+                tabSlot(Self.novelTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { NovelHomeView(embedded: false) }
+            }
+            tabSlot(Self.profileTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { ProfileView() }
+            tabSlot(Self.searchTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { SearchView() }
+        }
+    }
+
+    #if compiler(>=6.2)
+    @available(iOS 26.0, *)
+    @ViewBuilder
+    private func nativeLiquidTabView(navItems: [TabItem], playerExpanded: Bool) -> some View {
+        let selectionBinding = Binding<Int>(
+            get: { tab },
+            set: { next in
+                if next == tab {
+                    handleTabReselect(next)
+                } else {
+                    tab = next
+                }
+            }
+        )
+        let showNovelMini = novelAudio.shouldShowGlobalMiniBar && !playerExpanded
+        let showMusicMini = !showNovelMini && musicPlayer.shouldShowGlobalMiniBar && !playerExpanded
+        let hasAccessory = showNovelMini || showMusicMini
+
+        TabView(selection: selectionBinding) {
+            ForEach(navItems) { item in
+                Tab(item.title, systemImage: item.symbol, value: item.id) {
+                    nativeTabStack(item.id)
+                }
+            }
+        }
+        .tabViewStyle(.sidebarAdaptable)
+        .tabBarMinimizeBehavior(.onScrollDown)
+        .modifier(NativeLiquidTabAccessoryModifier(
+            isEnabled: hasAccessory,
+            showNovelMini: showNovelMini,
+            musicPlayerNS: musicPlayerNS
+        ))
+    }
+
+    @available(iOS 26.0, *)
+    @ViewBuilder
+    private func nativeTabStack(_ idx: Int) -> some View {
+        let active = tab == idx
+        Stack(
+            path: $paths[idx],
+            isActive: active,
+            hideSystemTabBar: false,
+            reserveBottomBar: false,
+            leadingRail: 0,
+            scrollTopTick: scrollTopTick[idx],
+            onAtRootChange: { isAtRoot in
+                if atRoot[idx] != isAtRoot { atRoot[idx] = isAtRoot }
+            }
+        ) {
+            nativeTabRootContent(idx)
+        }
+        .environment(\.rootTabActive, active)
+        .toolbar((!paths[idx].isEmpty || !atRoot[idx]) ? .hidden : .automatic, for: .tabBar)
+    }
+
+    @available(iOS 26.0, *)
+    @ViewBuilder
+    private func nativeTabRootContent(_ idx: Int) -> some View {
+        switch idx {
+        case 0: HomeView()
+        case Self.tvboxTabId: TVBoxHubView()
+        case 2: CategoryView()
+        case Self.musicTabId: MusicHomeView(isRootTab: true)
+        case Self.novelTabId: NovelHomeView(embedded: false)
+        case Self.profileTabId: ProfileView()
+        default: SearchView()
+        }
+    }
+    #endif
+
+    @ViewBuilder
     private func tabSlot<V: View>(_ idx: Int, reserveBottomBar: Bool, leadingRail: CGFloat, @ViewBuilder content: () -> V) -> some View {
         if mountedTabs.contains(idx) || tab == idx {
             let active = tab == idx
@@ -313,6 +400,39 @@ struct RootTabView: View {
     }
 }
 
+#if compiler(>=6.2)
+@available(iOS 26.0, *)
+private struct NativeLiquidTabAccessoryModifier: ViewModifier {
+    let isEnabled: Bool
+    let showNovelMini: Bool
+    let musicPlayerNS: Namespace.ID
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26.1, *) {
+            content.tabViewBottomAccessory(isEnabled: isEnabled) {
+                accessoryContent
+            }
+        } else if isEnabled {
+            content.tabViewBottomAccessory {
+                accessoryContent
+            }
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder
+    private var accessoryContent: some View {
+        if showNovelMini {
+            NovelAudioMiniPlayerBar(embeddedInTabAccessory: true)
+        } else {
+            MusicMiniPlayerBar(playerNS: musicPlayerNS, embeddedInTabAccessory: true)
+        }
+    }
+}
+#endif
+
 private struct UnclippedOrRoundedShape: Shape {
     var radius: CGFloat
     var animatableData: CGFloat {
@@ -331,6 +451,7 @@ private struct Stack<V: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     @Binding var path: NavigationPath
     var isActive: Bool = true
+    var hideSystemTabBar: Bool = true
     var reserveBottomBar: Bool = true
     var leadingRail: CGFloat = 0
     var scrollTopTick: Int = 0
@@ -342,9 +463,13 @@ private struct Stack<V: View>: View {
             content
                 .environment(\.railLeadingInset, leadingRail)
                 .padding(.leading, leadingRail)
-                .toolbar(.hidden, for: .tabBar)
+                .toolbar(hideSystemTabBar ? .hidden : .automatic, for: .tabBar)
                 .toolbarColorScheme(colorScheme, for: .navigationBar)
-                .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: reserveBottomBar ? GlassTabBar.clearance : 0) }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if reserveBottomBar {
+                        Color.clear.frame(height: GlassTabBar.clearance)
+                    }
+                }
                 .background(
                     NavRootLifecycleObserver(
                         isActive: isActive,

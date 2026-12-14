@@ -1,8 +1,6 @@
 package app.iduanju.tvbox
 
-import android.content.Context
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -17,12 +15,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -41,11 +41,10 @@ import androidx.compose.ui.unit.sp
 import app.iduanju.IdjApp
 import app.iduanju.core.tvbox.DepotRecord
 import app.iduanju.core.tvbox.SiteKind
+import app.iduanju.core.tvbox.SpiderErrors
 import app.iduanju.core.tvbox.TVBoxDepotEntry
-import app.iduanju.core.tvbox.TVBoxNet
 import app.iduanju.core.tvbox.TVBoxUrl
 import app.iduanju.core.tvbox.Trust
-import app.iduanju.core.util.ProviderException
 import app.iduanju.tvbox.runtime.PyRuntime
 import app.iduanju.ui.components.BackButton
 import app.iduanju.ui.components.CapsuleButton
@@ -84,9 +83,15 @@ fun TVBoxConfigScreen(onBack: () -> Unit) {
     var busy by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var pasting by remember { mutableStateOf(false) }
+    var pastePrefill by remember { mutableStateOf("") }
+    var importSheetOpen by remember { mutableStateOf(false) }
     var addingManual by remember { mutableStateOf(false) }
     var depot by remember { mutableStateOf<DepotPick?>(null) }
     var asking by remember { mutableStateOf<TVBoxRepo?>(null) }
+    var pairingFiles by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingPairTarget by remember { mutableStateOf<String?>(null) }
+    var pendingTrustAfterPair by remember { mutableStateOf<TVBoxRepo?>(null) }
+    var clipboardCandidate by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf<TVBoxRepo?>(null) }
     var renaming by remember { mutableStateOf<TVBoxRepo?>(null) }
     var removing by remember { mutableStateOf<TVBoxRepo?>(null) }
@@ -95,9 +100,13 @@ fun TVBoxConfigScreen(onBack: () -> Unit) {
     var sandboxBytes by remember { mutableStateOf(0L) }
     var tab by remember { mutableStateOf("点播站点") }
     val settings = IdjApp.instance.settings
+    LaunchedEffect(Unit) {
+        clipboardCandidate = readClipboardTvBoxCandidate(ctx)
+    }
     LaunchedEffect(store.repos.size, settings.allowTVBoxJar) {
         sandboxBytes = store.jarSandboxBytes()
     }
+    val missingJars = remember(repo, store.localFilesVersion) { store.missingLocalJars(repo) }
     var query by remember { mutableStateOf("") }
     val adult = IdjApp.instance.cms.adultUnlocked
     val shown = remember(repo?.sites, adult, query) {
@@ -113,27 +122,113 @@ fun TVBoxConfigScreen(onBack: () -> Unit) {
             try {
                 when (val r = work()) {
                     is ImportResult.Imported -> {
-                        url = ""; pasting = false; addingManual = false; depot = null
-                        notice = "已导入「${r.repo.name}」：${r.repo.sites.size} 个站点 · ${r.repo.lives.size} 个直播源" to false
-                        if (r.repo.needsTrust) asking = r.repo
+                        url = ""; pasting = false; addingManual = false; depot = null; importSheetOpen = false; clipboardCandidate = null
+                        val missing = store.missingLocalJars(r.repo)
+                        notice = if (missing.isEmpty()) {
+                            "已导入「${r.repo.name}」：${r.repo.sites.size} 个站点 · ${r.repo.lives.size} 个直播源" to false
+                        } else {
+                            "已导入「${r.repo.name}」，还缺少本地文件：${missing.joinToString("、") { "./$it" }}" to true
+                        }
+                        if (missing.isNotEmpty()) {
+                            pairingFiles = missing
+                            if (r.repo.needsTrust) pendingTrustAfterPair = r.repo
+                        } else if (r.repo.needsTrust) {
+                            asking = r.repo
+                        }
                     }
-                    is ImportResult.Depot -> { url = ""; pasting = false; depot = DepotPick(r.depot, owner ?: r.depot, r.nested) }
-                    is ImportResult.Attachment -> { pasting = false; notice = "已保存 ${r.name}，本地配置可以用 ./${r.name} 引用它" to false }
+                    is ImportResult.Depot -> { url = ""; pasting = false; importSheetOpen = false; clipboardCandidate = null; depot = DepotPick(r.depot, owner ?: r.depot, r.nested) }
+                    is ImportResult.Attachment -> { pasting = false; importSheetOpen = false; notice = "已保存 ${r.name}，本地配置可以用 ./${r.name} 引用它" to false }
                 }
-            } catch (e: CancellationException) { throw e } catch (e: Exception) { notice = errorText(e) to true } finally { busy = null }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = errorText(e)
+                notice = msg to true
+                SpiderErrors.missingLocalFile(msg)?.let { pairingFiles = listOf(it) }
+            } finally {
+                busy = null
+            }
         }
     }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) run("正在读取文件…", { val (name, bytes) = withContext(Dispatchers.IO) { readFile(ctx, uri) }; store.importLocal(bytes, name) })
+    val multiPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            run(if (uris.size > 1) "正在导入 ${uris.size} 个本地文件…" else "正在读取文件…", {
+                val files = withContext(Dispatchers.IO) { uris.map { readPickedTvBoxFile(ctx, it) } }
+                store.importLocalBatch(files)
+            })
+        }
+    }
+    val pairPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val expected = pendingPairTarget
+        pendingPairTarget = null
+        if (uri != null && !expected.isNullOrBlank()) {
+            if (busy != null) return@rememberLauncherForActivityResult
+            busy = "正在配对 $expected…"
+            notice = null
+            scope.launch {
+                try {
+                    val (pickedName, bytes) = withContext(Dispatchers.IO) { readPickedTvBoxFile(ctx, uri) }
+                    val res = store.importPairedLocalFile(bytes, expected)
+                    val remaining = store.missingLocalJars(store.activeRepo)
+                    pairingFiles = remaining
+                    notice = if (pickedName.equals(res.name, ignoreCase = true)) {
+                        "已导入并配对本地文件 ./${res.name}" to false
+                    } else {
+                        "已导入「$pickedName」并自动配对为 ./${res.name}" to false
+                    }
+                    if (remaining.isEmpty()) {
+                        pendingTrustAfterPair?.takeIf { it.needsTrust }?.let { asking = it }
+                        pendingTrustAfterPair = null
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    notice = errorText(e) to true
+                } finally {
+                    busy = null
+                }
+            }
+        }
     }
     var pendingLanImportUrl by remember { mutableStateOf<String?>(null) }
     val localNetPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
         val target = pendingLanImportUrl
         pendingLanImportUrl = null
         if (!target.isNullOrBlank()) {
-            run("正在获取配置…", { store.importUrl(target) })
+            run("正在获取配置…", { store.importInput(target) })
         }
+    }
+
+    fun importUnifiedText(raw: String) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return
+        focus.clearFocus()
+        importSheetOpen = false
+        if (store.isUrlInput(trimmed) && LanNetworkBinding.shouldRequestLocalNetworkPermission(ctx, trimmed)) {
+            pendingLanImportUrl = trimmed
+            localNetPermissionLauncher.launch(LanNetworkBinding.PERMISSION_ACCESS_LOCAL_NETWORK)
+        } else {
+            run(if (store.isUrlInput(trimmed)) "正在获取配置…" else "正在解析配置…", { store.importInput(trimmed) })
+        }
+    }
+
+    fun importFromClipboard() {
+        val text = readClipboardRawText(ctx)
+        if (text.isNullOrBlank()) {
+            importSheetOpen = false
+            pastePrefill = ""
+            pasting = true
+            notice = "剪贴板为空，请直接粘贴配置地址或内容" to false
+        } else {
+            importUnifiedText(text)
+        }
+    }
+
+    fun launchPairFile(expected: String) {
+        pairingFiles = emptyList()
+        pendingPairTarget = expected
+        pairPicker.launch(arrayOf("*/*"))
     }
 
     DSPage {
@@ -142,28 +237,42 @@ fun TVBoxConfigScreen(onBack: () -> Unit) {
             LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(top = 8.dp, bottom = 48.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item(key = "import") {
                     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        val submit = {
-                            val trimmed = url.trim()
-                            if (trimmed.isNotEmpty()) {
-                                focus.clearFocus()
-                                if (LanNetworkBinding.shouldRequestLocalNetworkPermission(ctx, trimmed)) {
-                                    pendingLanImportUrl = trimmed
-                                    localNetPermissionLauncher.launch(LanNetworkBinding.PERMISSION_ACCESS_LOCAL_NETWORK)
-                                } else {
-                                    run("正在获取配置…", { store.importUrl(trimmed) })
+                        clipboardCandidate?.let { clip ->
+                            val isLink = store.isUrlInput(clip)
+                            val preview = if (isLink) clip else "检测到配置 / 直播文本（${clip.length} 字）"
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.card).clickable(enabled = busy == null) { importUnifiedText(clip) }.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(Icons.Rounded.Bolt, null, Modifier.size(18.dp), tint = c.accent)
+                                Column(Modifier.weight(1f)) {
+                                    Text(if (isLink) "剪贴板有订阅地址" else "剪贴板有配置内容", color = c.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    Text(preview, color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
+                                MiniButton("一键导入") { importUnifiedText(clip) }
                             }
                         }
-                        TvField(url, { url = it }, "配置、多仓或直播列表地址", icon = Icons.Rounded.Link, ime = ImeAction.Go, keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri), onAction = submit) {
+                        val submit = { importUnifiedText(url) }
+                        TvField(url, { url = it }, "输入或粘贴订阅地址、多仓、配置内容", icon = Icons.Rounded.Link, ime = ImeAction.Go, keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri), onAction = submit) {
                             PillButton(if (busy != null) "…" else "导入", small = true, enabled = busy == null && url.isNotBlank(), onClick = submit)
                         }
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            CapsuleButton("粘贴内容", Icons.Rounded.ContentPaste) { pasting = true }
-                            CapsuleButton("本地文件", Icons.Rounded.Description) { picker.launch(arrayOf("*/*")) }
+                            CapsuleButton("一键导入", Icons.Rounded.Bolt) { importSheetOpen = true }
+                            CapsuleButton("剪贴板直导", Icons.Rounded.ContentPaste) { importFromClipboard() }
+                            CapsuleButton("本地文件", Icons.Rounded.Description) { multiPicker.launch(arrayOf("*/*")) }
                             CapsuleButton("手动加站", Icons.Rounded.Add) { addingManual = true }
                         }
                         busy?.let { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { TvSpinner(14); Text(it, color = c.secondary, fontSize = 13.sp) } }
-                        notice?.let { (text, bad) -> Text(text, color = if (bad) c.accentWarm else c.secondary, fontSize = 13.sp, lineHeight = 19.sp) }
+                        notice?.let { (text, bad) ->
+                            val missingFromNotice = remember(text) { SpiderErrors.missingLocalFile(text) }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(text, color = if (bad) c.accentWarm else c.secondary, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.weight(1f))
+                                if (bad && missingFromNotice != null) {
+                                    MiniButton("去导入") { pairingFiles = listOf(missingFromNotice) }
+                                }
+                            }
+                        }
                     }
                 }
                 if (store.state.depots.isNotEmpty()) item(key = "depots") {
@@ -193,6 +302,18 @@ fun TVBoxConfigScreen(onBack: () -> Unit) {
                     if (repo.config.notice.isNotBlank()) item(key = "notice") { TvGroup("公告", modifier = Section) { Text(repo.config.notice, color = c.secondary, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(14.dp)) } }
                     item(key = "active") {
                         TvGroup("当前配置 · ${repo.name}", modifier = Section) {
+                            if (missingJars.isNotEmpty()) {
+                                TvRow(
+                                    "缺少本地文件：${missingJars.joinToString("、") { "./$it" }}",
+                                    "导入对应文件后自动配对，支持从手机文件直接挑选",
+                                    warn = true,
+                                    leading = { Icon(Icons.Rounded.WarningAmber, null, Modifier.size(18.dp), tint = c.accentWarm) },
+                                    onClick = { pairingFiles = missingJars },
+                                ) {
+                                    MiniButton("去导入") { pairingFiles = missingJars }
+                                }
+                                TvDivider()
+                            }
                             if (repo.config.hasCode) {
                                 TvRow("信任这个配置", if (PyRuntime.INCLUDED || repo.sites.none { it.site.kind == SiteKind.Py }) "允许运行其中的 JAR / JS / Python 站点" else "允许运行其中的 JAR / JS 站点（此版本未包含 Python 运行时）") {
                                     TvSwitch(repo.trusted, "信任这个配置") { on -> if (on) asking = repo else store.setTrust(repo.id, Trust.Denied) }
@@ -277,9 +398,31 @@ fun TVBoxConfigScreen(onBack: () -> Unit) {
         }
     }
 
+    if (importSheetOpen) {
+        TvSheet("选择导入来源", { importSheetOpen = false }) {
+            TvRow("从剪贴板一键导入", "自动识别订阅地址、多仓、JSON 或 M3U / TXT 直播，一步导入", leading = { Icon(Icons.Rounded.ContentPaste, null, Modifier.size(20.dp), tint = c.accent) }, onClick = { importFromClipboard() })
+            TvDivider()
+            TvRow("选择本地文件（支持多选）", "可一次同时选中配置 JSON 与配套的 .jar 文件自动配对", leading = { Icon(Icons.Rounded.Description, null, Modifier.size(20.dp), tint = c.secondary) }, onClick = { importSheetOpen = false; multiPicker.launch(arrayOf("*/*")) })
+            TvDivider()
+            TvRow("粘贴多行配置文本", "手动编辑或粘贴大段 JSON / M3U / TXT 内容", leading = { Icon(Icons.Rounded.Link, null, Modifier.size(20.dp), tint = c.secondary) }, onClick = { importSheetOpen = false; pastePrefill = readClipboardRawText(ctx).orEmpty(); pasting = true })
+            TvDivider()
+            TvRow("手动添加苹果 CMS 站点", "直接填入单个 http(s):// 采集接口地址", leading = { Icon(Icons.Rounded.Add, null, Modifier.size(20.dp), tint = c.secondary) }, onClick = { importSheetOpen = false; addingManual = true })
+        }
+    }
+    if (pairingFiles.isNotEmpty()) {
+        LocalJarPairDialog(
+            missingFiles = pairingFiles,
+            onPickFile = { expected -> launchPairFile(expected) },
+            onDismiss = {
+                pairingFiles = emptyList()
+                pendingTrustAfterPair?.takeIf { it.needsTrust }?.let { asking = it }
+                pendingTrustAfterPair = null
+            },
+        )
+    }
     if (pasting) {
-        var text by remember { mutableStateOf("") }
-        TvDialog("粘贴内容", if (busy != null) "正在解析…" else "导入", { run("正在解析…", { store.importText(text) }) }, { pasting = false }, enabled = busy == null && text.isNotBlank()) {
+        var text by remember(pastePrefill) { mutableStateOf(pastePrefill) }
+        TvDialog("粘贴内容", if (busy != null) "正在解析…" else "导入", { importUnifiedText(text) }, { pasting = false }, enabled = busy == null && text.isNotBlank()) {
             TvField(text, { text = it }, "配置 JSON、M3U / TXT 频道列表或地址", singleLine = false, minHeight = 140, modifier = Modifier.heightIn(max = 280.dp))
             notice?.takeIf { it.second }?.let { Text(it.first, color = c.accentWarm, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp)) }
         }
@@ -373,9 +516,3 @@ private fun BridgeGroup(store: TVBoxStore) {
 }
 
 private fun date(at: Long) = if (at <= 0) "未更新" else SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(at))
-
-private fun readFile(ctx: Context, uri: Uri): Pair<String, ByteArray> {
-    val name = ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "config.json"
-    val bytes = ctx.contentResolver.openInputStream(uri)?.use { TVBoxNet.capped(it, 48 shl 20) } ?: throw ProviderException.invalid("无法读取文件")
-    return name to bytes
-}

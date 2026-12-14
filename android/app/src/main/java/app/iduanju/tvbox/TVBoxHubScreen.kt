@@ -1,6 +1,8 @@
 package app.iduanju.tvbox
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -50,6 +53,7 @@ import app.iduanju.IdjApp
 import app.iduanju.core.tvbox.LiveGroup
 import app.iduanju.core.tvbox.LiveKey
 import app.iduanju.core.tvbox.SiteKind
+import app.iduanju.core.tvbox.SpiderErrors
 import app.iduanju.core.tvbox.TVBoxEngine
 import app.iduanju.core.tvbox.TVBoxId
 import app.iduanju.core.tvbox.TVBoxSite
@@ -78,7 +82,10 @@ import app.iduanju.ui.components.pressClick
 import app.iduanju.ui.theme.IdjThemeColors
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val DockSpace = 112.dp
 
@@ -86,6 +93,8 @@ private val DockSpace = 112.dp
 @Composable
 fun TVBoxHubScreen(onOpenConfig: () -> Unit, onOpenDetail: (sid: String) -> Unit, onPlay: (sid: String, index: Int) -> Unit) {
     val store = IdjApp.instance.tvbox
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val model = viewModel<TVBoxHubModel>()
     val adult = IdjApp.instance.cms.adultUnlocked
     val repo = store.activeRepo
@@ -93,11 +102,40 @@ fun TVBoxHubScreen(onOpenConfig: () -> Unit, onOpenDetail: (sid: String) -> Unit
     remember(repo?.id, repo?.record?.updatedAt, repo?.record?.trust) { model.sync(repo); true }
     val sites = remember(repo, adult) { repo?.let { store.visibleSites(it, adult) }.orEmpty() }
     val lives = remember(repo) { repo?.let { store.visibleLives(it) }.orEmpty() }
+    val missingJars = remember(repo, store.localFilesVersion) { store.missingLocalJars(repo) }
     val site = sites.firstOrNull { it.uid == store.state.lastSite[repo?.id] } ?: sites.firstOrNull { !it.site.kind.isCode || repo?.trusted == true } ?: sites.firstOrNull()
     val live = lives.firstOrNull { it.uid == store.state.lastLive[repo?.id] } ?: lives.firstOrNull()
     LaunchedEffect(repo?.id, sites.isEmpty(), lives.isEmpty()) { if (sites.isEmpty() && lives.isNotEmpty()) model.mode = 1 else if (lives.isEmpty() && sites.isNotEmpty()) model.mode = 0 }
     var picker by remember { mutableStateOf(false) }
     var asking by remember(repo?.id) { mutableStateOf(false) }
+    var pairingFiles by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingPairTarget by remember { mutableStateOf<String?>(null) }
+    var pendingPairRetry by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val pairPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val expected = pendingPairTarget
+        val retryAfter = pendingPairRetry
+        pendingPairTarget = null
+        pendingPairRetry = null
+        if (uri != null && !expected.isNullOrBlank()) {
+            scope.launch {
+                try {
+                    val (_, bytes) = withContext(Dispatchers.IO) { readPickedTvBoxFile(ctx, uri) }
+                    store.importPairedLocalFile(bytes, expected)
+                    retryAfter?.invoke()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    model.message = errorText(e)
+                }
+            }
+        }
+    }
+
+    val requestImportLocal: (String, (() -> Unit)?) -> Unit = { fileName, onPaired ->
+        pairingFiles = listOf(fileName)
+        pendingPairRetry = onPaired
+    }
 
     DSPage(cool = model.mode == 1) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -114,13 +152,19 @@ fun TVBoxHubScreen(onOpenConfig: () -> Unit, onOpenDetail: (sid: String) -> Unit
                 repo == null -> TvEmpty("还没有 TVBox 配置", "支持 CMS、T4、JS、Python、JAR 站点和 M3U / TXT 直播，也支持多仓与加密配置。", "添加配置", onAction = onOpenConfig)
                 else -> {
                     if (repo.needsTrust) TrustBanner(repo) { asking = true }
+                    if (missingJars.isNotEmpty()) {
+                        MissingJarBanner(missingJars) {
+                            pairingFiles = missingJars
+                            pendingPairRetry = { site?.let { model.site(it.uid).load(true) } }
+                        }
+                    }
                     if (repo.error != null) TvEmpty("配置无法读取", repo.error, "去配置管理", onAction = onOpenConfig)
                     else if (model.mode == 0) {
                         if (site == null) TvEmpty("没有可用的点播站点", "可以在配置里启用站点，或换一个配置。", "去配置管理", onAction = onOpenConfig)
-                        else VodSection(model, repo, site, sites, onOpenDetail, onPlay, onTrust = { asking = true })
+                        else VodSection(model, repo, site, sites, onOpenDetail, onPlay, onTrust = { asking = true }, onImportLocal = requestImportLocal)
                     } else {
                         if (live == null) TvEmpty("没有直播源", "当前配置没有启用的直播列表。", "去配置管理", onAction = onOpenConfig)
-                        else key(live.uid) { LiveSection(model.live(live.uid), live, onPlay) }
+                        else key(live.uid) { LiveSection(model.live(live.uid), live, onPlay, onImportLocal = requestImportLocal) }
                     }
                 }
             }
@@ -132,7 +176,50 @@ fun TVBoxHubScreen(onOpenConfig: () -> Unit, onOpenDetail: (sid: String) -> Unit
         else LivePicker(repo, lives, live?.uid, onDismiss = { picker = false }, onConfig = { picker = false; onOpenConfig() }) { picker = false; store.setLastLive(repo.id, it) }
     }
     if (asking && repo != null) TrustDialog(repo, { ok -> asking = false; store.setTrust(repo.id, if (ok) Trust.Trusted else Trust.Denied) }, { asking = false; store.setTrust(repo.id, Trust.Denied) })
-    model.message?.let { m -> TvDialog("提示", "知道了", { model.message = null }, { model.message = null }, dismiss = null) { TvText(m) } }
+    if (pairingFiles.isNotEmpty()) {
+        LocalJarPairDialog(
+            missingFiles = pairingFiles,
+            onPickFile = { expected ->
+                pairingFiles = emptyList()
+                pendingPairTarget = expected
+                pairPicker.launch(arrayOf("*/*"))
+            },
+            onDismiss = {
+                pairingFiles = emptyList()
+                pendingPairRetry = null
+            },
+        )
+    }
+    model.message?.let { m ->
+        val missingFromMsg = SpiderErrors.missingLocalFile(m)
+        if (missingFromMsg != null) {
+            TvDialog(
+                "缺少本地文件",
+                "去导入本地文件",
+                {
+                    model.message = null
+                    requestImportLocal(missingFromMsg) { site?.let { model.site(it.uid).load(true) } }
+                },
+                { model.message = null },
+                dismiss = "知道了",
+            ) { TvText(m) }
+        } else {
+            TvDialog("提示", "知道了", { model.message = null }, { model.message = null }, dismiss = null) { TvText(m) }
+        }
+    }
+}
+
+@Composable
+private fun MissingJarBanner(missingFiles: List<String>, onPair: () -> Unit) {
+    val c = IdjThemeColors
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(16.dp)).background(c.warmSoft).clickable(onClick = onPair).padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(Icons.Rounded.WarningAmber, null, Modifier.size(18.dp), tint = c.accentWarm)
+        Text("缺少本地文件 ${missingFiles.joinToString("、") { "./$it" }}，导入后自动配对", color = c.text, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        MiniButton("去导入", onPair)
+    }
 }
 
 @Composable
@@ -151,7 +238,16 @@ private fun TrustBanner(repo: TVBoxRepo, onAsk: () -> Unit) {
 // ---------------------------------------------------------------------------------------------------------------- vod
 
 @Composable
-private fun VodSection(model: TVBoxHubModel, repo: TVBoxRepo, site: TVBoxSiteRef, sites: List<TVBoxSiteRef>, onOpenDetail: (String) -> Unit, onPlay: (String, Int) -> Unit, onTrust: () -> Unit) {
+private fun VodSection(
+    model: TVBoxHubModel,
+    repo: TVBoxRepo,
+    site: TVBoxSiteRef,
+    sites: List<TVBoxSiteRef>,
+    onOpenDetail: (String) -> Unit,
+    onPlay: (String, Int) -> Unit,
+    onTrust: () -> Unit,
+    onImportLocal: (String, (() -> Unit)?) -> Unit,
+) {
     val focus = LocalFocusManager.current
     val search = model.search
     val pane = model.site(site.uid)
@@ -182,14 +278,14 @@ private fun VodSection(model: TVBoxHubModel, repo: TVBoxRepo, site: TVBoxSiteRef
         when {
             search.active -> SearchResults(search, site, open)
             blocked -> TvEmpty("${site.site.kind.badge} 站点尚未启用", "这个站点的代码需要你先信任「${repo.name}」才会运行。", "信任配置", onAction = onTrust)
-            pane.folders.isNotEmpty() -> FolderList(pane, open)
-            else -> SiteContent(model, pane, site, open, onPlay)
+            pane.folders.isNotEmpty() -> FolderList(pane, open, onImportLocal)
+            else -> SiteContent(model, pane, site, open, onPlay, onImportLocal)
         }
     }
 }
 
 @Composable
-private fun SiteContent(model: TVBoxHubModel, pane: SitePane, site: TVBoxSiteRef, open: (VodItem) -> Unit, onPlay: (String, Int) -> Unit) {
+private fun SiteContent(model: TVBoxHubModel, pane: SitePane, site: TVBoxSiteRef, open: (VodItem) -> Unit, onPlay: (String, Int) -> Unit, onImportLocal: (String, (() -> Unit)?) -> Unit) {
     val home = pane.home
     var filterFor by remember(pane) { mutableStateOf<String?>(null) }
     val tabs = remember(home, pane.loading, pane.category.isEmpty()) { buildList { if (home == null || home.items.isNotEmpty() || pane.loading && pane.category.isEmpty()) add("" to "推荐"); home?.categories?.forEach { add(it.id to it.name) } } }
@@ -209,24 +305,24 @@ private fun SiteContent(model: TVBoxHubModel, pane: SitePane, site: TVBoxSiteRef
             item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
                 SectionHeader2("推荐", site.site.name, inset = 0.dp, modifier = Modifier.padding(top = 4.dp)) { if (pane.loading && items.isNotEmpty()) TvSpinner(16) else MoreLink("刷新", Icons.Rounded.Refresh) { pane.refresh() } }
             }
-        }, footer = { ListStatus(pane.loading, items.isEmpty(), pane.error, "这个站点没有推荐内容", { pane.load(true) }) })
+        }, footer = { ListStatus(pane.loading, items.isEmpty(), pane.error, "这个站点没有推荐内容", { pane.load(true) }, onImportLocal = onImportLocal) })
     } else {
         val list = pane.list(pane.category, pane.picked(pane.category))
         LaunchedEffect(list) { pane.show(list) }
-        key(list) { PagedList(list) { open(it) } }
+        key(list) { PagedList(list, open, onImportLocal) }
     }
     filterFor?.let { tid -> FilterSheet(pane, tid) { filterFor = null } }
 }
 
 @Composable
-private fun PagedList(list: VodListState, open: (VodItem) -> Unit) {
+private fun PagedList(list: VodListState, open: (VodItem) -> Unit, onImportLocal: (String, (() -> Unit)?) -> Unit) {
     LaunchedEffect(list) { list.ensure() }
     LoadMore(list.grid, !list.loading && list.error == null) { list.load() }
-    PosterGrid(list.grid, list.items, landscape = list.items.firstOrNull()?.landscape == true, open = open, footer = { ListStatus(list.loading, list.items.isEmpty(), list.error, "这里还没有内容", { if (list.items.isEmpty()) list.load(true) else list.load() }) })
+    PosterGrid(list.grid, list.items, landscape = list.items.firstOrNull()?.landscape == true, open = open, footer = { ListStatus(list.loading, list.items.isEmpty(), list.error, "这里还没有内容", { if (list.items.isEmpty()) list.load(true) else list.load() }, onImportLocal = onImportLocal) })
 }
 
 @Composable
-private fun FolderList(pane: SitePane, open: (VodItem) -> Unit) {
+private fun FolderList(pane: SitePane, open: (VodItem) -> Unit, onImportLocal: (String, (() -> Unit)?) -> Unit) {
     val c = IdjThemeColors
     val current = pane.folders.last()
     val list = pane.list(current.id)
@@ -238,7 +334,7 @@ private fun FolderList(pane: SitePane, open: (VodItem) -> Unit) {
             Text(f.title, color = if (i == pane.folders.lastIndex) c.text else c.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).clickable { while (pane.folders.size > i + 1) pane.folders.removeAt(pane.folders.lastIndex) })
         }
     }
-    key(list) { PagedList(list, open) }
+    key(list) { PagedList(list, open, onImportLocal) }
 }
 
 @Composable
@@ -300,13 +396,30 @@ private fun PosterCell(item: VodItem, landscape: Boolean, label: String?, open: 
 }
 
 @Composable
-private fun ListStatus(loading: Boolean, empty: Boolean, error: String?, nothing: String, onRetry: (() -> Unit)?) {
+private fun ListStatus(
+    loading: Boolean,
+    empty: Boolean,
+    error: String?,
+    nothing: String,
+    onRetry: (() -> Unit)?,
+    onImportLocal: ((String, (() -> Unit)?) -> Unit)? = null,
+) {
     val c = IdjThemeColors
+    val missingFile = remember(error) { SpiderErrors.missingLocalFile(error) }
     Box(Modifier.fillMaxWidth().padding(vertical = if (empty) 48.dp else 16.dp), contentAlignment = Alignment.Center) {
         when {
-            error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            error != null -> Column(
+                Modifier.padding(horizontal = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(error, color = c.secondary, fontSize = 13.sp, lineHeight = 19.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                if (onRetry != null) MiniButton("重试", onRetry)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (missingFile != null && onImportLocal != null) {
+                        PillButton("去导入 $missingFile", small = true) { onImportLocal(missingFile, onRetry) }
+                    }
+                    if (onRetry != null) MiniButton("重试", onRetry)
+                }
             }
             loading -> TvSpinner()
             empty -> Text(nothing, color = c.secondary, fontSize = 13.sp)
@@ -420,7 +533,7 @@ private fun LivePicker(repo: TVBoxRepo, lives: List<TVBoxLiveRef>, current: Stri
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun LiveSection(pane: LivePane, live: TVBoxLiveRef, onPlay: (String, Int) -> Unit) {
+private fun LiveSection(pane: LivePane, live: TVBoxLiveRef, onPlay: (String, Int) -> Unit, onImportLocal: (String, (() -> Unit)?) -> Unit) {
     val c = IdjThemeColors
     val store = IdjApp.instance.tvbox
     val scope = rememberCoroutineScope()
@@ -477,7 +590,7 @@ private fun LiveSection(pane: LivePane, live: TVBoxLiveRef, onPlay: (String, Int
                 }
             }
             item(key = "footer") {
-                ListStatus(pane.loading && shown.isEmpty(), shown.isEmpty(), pane.error?.takeIf { shown.isEmpty() || pane.data == null }, if (pane.group == LivePane.FAVORITES && query.isBlank()) "还没有收藏的频道" else "没有频道", { pane.load(true) })
+                ListStatus(pane.loading && shown.isEmpty(), shown.isEmpty(), pane.error?.takeIf { shown.isEmpty() || pane.data == null }, if (pane.group == LivePane.FAVORITES && query.isBlank()) "还没有收藏的频道" else "没有频道", { pane.load(true) }, onImportLocal = onImportLocal)
             }
         }
     }

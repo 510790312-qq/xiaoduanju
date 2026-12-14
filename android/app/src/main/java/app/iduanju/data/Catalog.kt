@@ -9,10 +9,12 @@ import app.iduanju.core.hongguo.HGStream
 import app.iduanju.core.plugin.PluginException
 import app.iduanju.core.plugin.PluginVideo
 import app.iduanju.core.util.ProviderException
+import app.iduanju.core.tg.TGPost
 import app.iduanju.core.tg.TGVideo
 import app.iduanju.core.tvbox.LiveKey
 import app.iduanju.core.tvbox.TVBoxId
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
@@ -172,8 +174,30 @@ object Catalog {
      * [detail] off the main thread. A TVBox lookup ends together with its caller: the site may have only one thread, and what
      * the user opens next must not wait for what was left.
      */
-    suspend fun load(sid: String): HGSeriesDetail =
-        if (TVBoxId.isTVBox(sid)) runInterruptible(Dispatchers.IO) { detail(sid, web = false) } else withContext(Dispatchers.IO) { detail(sid, web = false) }
+    suspend fun load(sid: String): HGSeriesDetail {
+        if (TGVideo.isTG(sid) && cachedDetail(sid) == null) {
+            ensureTGPost(sid)
+        }
+        return if (TVBoxId.isTVBox(sid)) runInterruptible(Dispatchers.IO) { detail(sid, web = false) } else withContext(Dispatchers.IO) { detail(sid, web = false) }
+    }
+
+    private suspend fun ensureTGPost(sid: String) {
+        val app = IdjApp.instance
+        val cached = app.tdlib.cachedPost(sid) ?: app.tg.findPost(sid)
+        val td = app.tdlib
+        val canUseTdlib = td.engineAvailable && (td.authState.isReady || td.authState.isStarting || td.hasLocalSession)
+        resolveTGPostIfNeeded(
+            sid = sid,
+            cached = cached,
+            canUseTdlib = canUseTdlib,
+            ensureStarted = {
+                if (!td.authState.isReady && !td.authState.isStarting && td.hasLocalSession) {
+                    runCatching { td.bootstrap() }
+                }
+            },
+            resolveViaTdlib = { s -> runCatching { td.resolvePost(s) }.getOrNull() },
+        )
+    }
 
     /** Second-pass official web enrichment for Hongguo (cast / tags / rating), mirroring iOS Catalog.enriched. */
     fun enrich(sid: String, base: HGSeriesDetail): HGSeriesDetail? {
@@ -197,7 +221,15 @@ object Catalog {
         app.iduanju.core.huangguo.HuangguoClient.isHuangguo(ep.vid) -> IdjApp.instance.huangguo.resolve(ep)
         TGVideo.isTG(ep.vid) -> {
             val app = IdjApp.instance
-            val cached = app.tdlib.cachedPost(ep.vid) ?: app.tg.findPost(ep.vid)
+            var cached = app.tdlib.cachedPost(ep.vid) ?: app.tg.findPost(ep.vid)
+            val idx = TGVideo.parseSid(ep.vid)?.mediaIndex ?: -1
+            if (cached?.media?.getOrNull(idx)?.video == null &&
+                app.tdlib.engineAvailable &&
+                (app.tdlib.authState.isReady || app.tdlib.authState.isStarting || app.tdlib.hasLocalSession)
+            ) {
+                runCatching { runBlocking(Dispatchers.IO) { ensureTGPost(ep.vid) } }
+                cached = app.tdlib.cachedPost(ep.vid) ?: app.tg.findPost(ep.vid)
+            }
             TGVideo.resolve(app.tg.client, ep, cached)
         }
         else -> {
@@ -209,4 +241,19 @@ object Catalog {
             }
         }
     }
+}
+
+/** Resolves a TG/TD post via TDLib when the in-memory channel/TD cache has no playable video at [sid]'s media index. */
+internal suspend fun resolveTGPostIfNeeded(
+    sid: String,
+    cached: TGPost?,
+    canUseTdlib: Boolean,
+    ensureStarted: suspend () -> Unit = {},
+    resolveViaTdlib: suspend (String) -> TGPost?,
+): TGPost? {
+    val parsed = TGVideo.parseSid(sid) ?: return cached
+    if (cached?.media?.getOrNull(parsed.mediaIndex)?.video != null) return cached
+    if (!canUseTdlib) return cached
+    ensureStarted()
+    return resolveViaTdlib(sid) ?: cached
 }

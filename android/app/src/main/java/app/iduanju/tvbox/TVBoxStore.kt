@@ -123,6 +123,9 @@ class TVBoxStore(private val ctx: Context) {
     /** False until the persisted configs have been read. */
     var loaded by mutableStateOf(false)
         private set
+    /** Incremented whenever a local attachment (such as `./xxx.jar`) is imported so UI missing-file banners re-evaluate. */
+    var localFilesVersion by mutableStateOf(0)
+        private set
     /** Milliseconds per site uid (-1 = failed), filled while a speed test runs. */
     val latency = mutableStateMapOf<String, Int>()
     var bridgeAddress by mutableStateOf<String?>(null)
@@ -279,6 +282,22 @@ class TVBoxStore(private val ctx: Context) {
         return accept(l.parsed, l.text, l.url, name, depot, nested)
     }
 
+    /** True when [raw] looks like a single-line subscription/config URL rather than raw JSON / M3U text. */
+    fun isUrlInput(raw: String): Boolean {
+        val t = raw.trim()
+        if (t.isEmpty() || t.contains('\n')) return false
+        if (TVBoxUrl.isHttp(t) || TVBoxUrl.isLocal(t)) return true
+        if (t.startsWith("{") || t.startsWith("[") || t.startsWith("#EXTM3U", ignoreCase = true) || t.contains("#genre#")) return false
+        return !t.any { it.isWhitespace() } && t.contains('.')
+    }
+
+    /** Unified importer for any pasted/typed source: auto-detects URL vs JSON / M3U / TXT content. */
+    suspend fun importInput(raw: String, name: String = ""): ImportResult {
+        val t = raw.trim()
+        if (t.isEmpty()) throw ProviderException.invalid("请输入配置地址或内容")
+        return if (isUrlInput(t)) importUrl(t, name = name) else importText(t, name = name)
+    }
+
     /** Pasted text: a config, a channel list, or just an address. */
     suspend fun importText(text: String, name: String = ""): ImportResult {
         ready.await()
@@ -290,23 +309,89 @@ class TVBoxStore(private val ctx: Context) {
     /** A picked file: configs and lists are imported, anything else is kept for local configs to reference as `./name`. */
     suspend fun importLocal(bytes: ByteArray, fileName: String, name: String = fileName.substringBeforeLast('.')): ImportResult {
         ready.await()
-        val safe = fileName.replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_").takeLast(80).ifEmpty { "config.json" }
+        val safe = sanitizeLocalName(fileName)
         if (bytes.size > 48 shl 20) throw ProviderException.invalid("文件过大")
         val url = "clan://localhost/$safe"
         val file = File(localDir, safe)
         if (safe.substringAfterLast('.').lowercase() in ATTACHMENTS) {
-            val changed = withContext(disk) { (file.isFile && !file.readBytes().contentEquals(bytes)).also { localDir.mkdirs(); file.writeBytes(bytes) } }
-            // other code under the name a trusted config refers to: that trust was given to something else
-            if (changed) {
-                repos.filter { it.trusted && it.refersTo(safe) }.forEach { setTrust(it.id, Trust.Ask) }
-                jar.invalidate()
-            }
-            return ImportResult.Attachment(safe)
+            return saveLocalAttachment(bytes, safe)
         }
         // an earlier file of that name is only replaced by something that can be read
         val (text, parsed) = withContext(Dispatchers.Default) { runCatching { TVBoxDecoder.decode(bytes) }.getOrDefault("").let { it to TVBoxConfig.parse(it, url) } }
         withContext(disk) { localDir.mkdirs(); file.writeBytes(bytes) }
+        localFilesVersion += 1
         return accept(parsed, text, url, name, null, false)
+    }
+
+    /**
+     * Imports one or more locally selected files in one flow. Attachments (`.jar`, `.js`, `.py`, etc.) are stored first
+     * so a config file selected alongside its `./xxx.jar` pairs immediately without a second step.
+     */
+    suspend fun importLocalBatch(files: List<Pair<String, ByteArray>>): ImportResult {
+        ready.await()
+        if (files.isEmpty()) throw ProviderException.invalid("没有选择文件")
+        val (attachments, configs) = files.partition { (name, _) ->
+            sanitizeLocalName(name).substringAfterLast('.').lowercase() in ATTACHMENTS
+        }
+        var lastResult: ImportResult? = null
+        for ((name, bytes) in attachments) {
+            lastResult = importLocal(bytes, name)
+        }
+        for ((name, bytes) in configs) {
+            lastResult = importLocal(bytes, name)
+        }
+        return lastResult ?: throw ProviderException.invalid("没有可导入的文件")
+    }
+
+    /**
+     * Saves a picked local file under the exact [expectedName] referenced by a config (e.g. `./spider.jar`),
+     * automatically pairing even if Android/browser renamed the downloaded file (e.g. `spider (1).jar`).
+     */
+    suspend fun importPairedLocalFile(bytes: ByteArray, expectedName: String): ImportResult.Attachment {
+        ready.await()
+        if (bytes.size > 48 shl 20) throw ProviderException.invalid("文件过大")
+        val targetName = sanitizeLocalName(expectedName.substringAfterLast('/'))
+        val result = saveLocalAttachment(bytes, targetName)
+        val affected = repos.filter { it.refersTo(targetName) }
+        withContext(Dispatchers.IO) {
+            affected.forEach { r ->
+                engine.restart(r.id)
+                r.sites.forEach { engine.clearCache(it.uid) }
+            }
+        }
+        pushEngine()
+        return result
+    }
+
+    /** Missing local JAR/library filenames (e.g. `fan.jar`) referenced via `./xxx.jar` in [repo]. */
+    fun missingLocalJars(repo: TVBoxRepo?): List<String> {
+        if (repo == null) return emptyList()
+        val refs = buildList {
+            if (repo.config.spider.isNotBlank()) add(repo.config.spider)
+            repo.config.sites.forEach { if (it.jar.isNotBlank()) add(it.jar) }
+            repo.config.lives.forEach { if (it.jar.isNotBlank()) add(it.jar) }
+        }
+        return refs.mapNotNull { raw ->
+            val clean = raw.substringBefore(";md5;").trim()
+            if (!TVBoxUrl.isLocal(clean)) return@mapNotNull null
+            if (net.localFile(clean) != null) return@mapNotNull null
+            TVBoxUrl.fileName(clean).takeIf { it.isNotEmpty() }
+        }.distinct()
+    }
+
+    private fun sanitizeLocalName(fileName: String): String =
+        fileName.replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_").takeLast(80).ifEmpty { "config.json" }
+
+    private suspend fun saveLocalAttachment(bytes: ByteArray, safe: String): ImportResult.Attachment {
+        val file = File(localDir, safe)
+        val changed = withContext(disk) { (file.isFile && !file.readBytes().contentEquals(bytes)).also { localDir.mkdirs(); file.writeBytes(bytes) } }
+        // other code under the name a trusted config refers to: that trust was given to something else
+        if (changed) {
+            repos.filter { it.trusted && it.refersTo(safe) }.forEach { setTrust(it.id, Trust.Ask) }
+        }
+        jar.invalidate()
+        localFilesVersion += 1
+        return ImportResult.Attachment(safe)
     }
 
     /** A single 苹果 CMS site, collected in a config of its own (1:1 with iOS TVBoxStore.addManualSite). */

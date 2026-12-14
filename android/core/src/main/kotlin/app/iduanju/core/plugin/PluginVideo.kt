@@ -256,10 +256,15 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
         }
         val actorNames = if (cast.isNotEmpty()) cast.map { it.name } else PluginOut.strings(o.opt("actors"))
         val epLabel = PluginOut.s(o.opt("episodeLabel"), 40)
+        val nested = if (PluginOut.s(o.opt("mode"), 20).equals("list", ignoreCase = true)) {
+            PluginOut.objs(o.opt("items"), 120).mapNotNull(::series).distinctBy { it.seriesId }
+        } else emptyList()
+        val resolvedCover = cover(PluginOut.url(o.opt("cover")), PluginOut.headers(o.opt("coverHeaders")), transformOf(o.opt("coverTransform")))
+            .ifEmpty { nested.firstOrNull { it.cover.isNotEmpty() }?.cover.orEmpty() }
         return HGSeriesDetail(
             seriesId = seriesSid,
             title = title,
-            cover = cover(PluginOut.url(o.opt("cover")), PluginOut.headers(o.opt("coverHeaders")), transformOf(o.opt("coverTransform"))),
+            cover = resolvedCover,
             desc = org.jsoup.parser.Parser.unescapeEntities(PluginOut.s(o.opt("desc"), 4000), false).replace(Regex("[\\s\\u00a0]+"), " ").trim(),
             author = PluginOut.s(o.opt("director") ?: o.opt("author"), 80),
             actors = actorNames,
@@ -272,11 +277,13 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             favoriteCount = o.optLong("favoriteCount", 0L),
             episodeLabel = epLabel.ifEmpty {
                 when {
+                    nested.isNotEmpty() -> "共 ${nested.size} 部作品"
                     eps.size > 1 -> "共${eps.size}集"
                     m.type == PluginType.shortdrama -> if (eps.isNotEmpty()) "共${eps.size}集" else "短剧"
                     else -> "长视频"
                 }
             },
+            releaseTime = o.optLong("releaseTime", 0L),
             rating = o.optDouble("rating", 0.0).let { if (it.isNaN()) 0.0 else it },
             ratingCount = PluginOut.s(o.opt("ratingCount"), 40),
             hotText = PluginOut.s(o.opt("hotText"), 40),
@@ -291,9 +298,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                 log = { inst.host.log(it) },
                 onCheckHost = { h -> allowsMediaHost(h) },
             ),
-            nestedItems = if (PluginOut.s(o.opt("mode"), 20).equals("list", ignoreCase = true)) {
-                PluginOut.objs(o.opt("items"), 120).mapNotNull(::series).distinctBy { it.seriesId }
-            } else emptyList(),
+            nestedItems = nested,
         )
     }
 
@@ -500,7 +505,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             }
             val out = ArrayList<HGDetailBlock>()
             for ((idx, item) in list.withIndex()) {
-                when (PluginOut.s(item.opt("type"), 20).lowercase()) {
+                when (val blockType = PluginOut.s(item.opt("type"), 20).lowercase()) {
                     "text" -> {
                         val rawText = (item.opt("text") as? String)?.trim()?.take(12000).orEmpty()
                         if (rawText.isEmpty() || ContentFilter.isBlocked(listOf(rawText))) continue
@@ -515,7 +520,8 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                         if (caption != null && ContentFilter.isBlocked(listOf(caption))) continue
                         out += HGDetailBlock.Image(id = "b$idx", url = ref, caption = caption)
                     }
-                    "video" -> {
+                    "video", "audio" -> {
+                        val isAudio = blockType == "audio"
                         val u = PluginOut.url(item.opt("url"))
                         val uri = runCatching { java.net.URI(u) }.getOrNull()
                         val host = uri?.host
@@ -523,11 +529,11 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                             (uri.port != -1 && uri.port != 443) || !hostAllowed(host) ||
                             (!skipDns && NetGuard.resolvesToBlocked(host))
                         ) {
-                            log("✕ 丢弃非公网或未授权的详情视频块 ${host ?: u.take(40)}")
+                            log("✕ 丢弃非公网或未授权的详情媒体块 ${host ?: u.take(40)}")
                             continue
                         }
                         val fmt = PluginOut.s(item.opt("format"), 16).lowercase().ifEmpty {
-                            if (u.lowercase().contains(".m3u8")) "hls" else "mp4"
+                            if (u.lowercase().contains(".m3u8")) "hls" else if (isAudio) "mp3" else "mp4"
                         }
                         val posterUrl = PluginOut.url(item.opt("poster"))
                         val posterRef = if (posterUrl.isNotEmpty()) {
@@ -543,14 +549,25 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                         }
                         val caption = PluginOut.s(item.opt("caption"), 300).ifEmpty { null }
                         if (caption != null && ContentFilter.isBlocked(listOf(caption))) continue
-                        out += HGDetailBlock.Video(
-                            id = "b$idx",
-                            url = u,
-                            format = fmt,
-                            poster = posterRef,
-                            headers = hdrs,
-                            caption = caption,
-                        )
+                        out += if (isAudio) {
+                            HGDetailBlock.Audio(
+                                id = "b$idx",
+                                url = u,
+                                format = fmt,
+                                poster = posterRef,
+                                headers = hdrs,
+                                caption = caption,
+                            )
+                        } else {
+                            HGDetailBlock.Video(
+                                id = "b$idx",
+                                url = u,
+                                format = fmt,
+                                poster = posterRef,
+                                headers = hdrs,
+                                caption = caption,
+                            )
+                        }
                     }
                 }
             }

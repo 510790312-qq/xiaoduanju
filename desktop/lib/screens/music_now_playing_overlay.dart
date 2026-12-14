@@ -1930,6 +1930,39 @@ class _DesktopMusicAlternativesDialogState extends State<_DesktopMusicAlternativ
                   ),
                 ],
               ),
+              const SizedBox(height: 14),
+              Text('默认请求音质', style: TextStyle(color: c.secondary, fontSize: 11.5, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: const [
+                  ('standard', '标准 128k'),
+                  ('high', '极高 320k'),
+                  ('lossless', '无损 FLAC'),
+                  ('hires', 'Hi-Res'),
+                ].map((q) {
+                  final on = widget.ctrl.settings.musicPreferredQuality == q.$1;
+                  return YMControlSurface(
+                    radius: 999,
+                    height: 30,
+                    focused: on,
+                    padding: const EdgeInsets.symmetric(horizontal: 11),
+                    onTap: () async {
+                      Navigator.of(context).pop();
+                      await widget.ctrl.setMusicPreferredQuality(q.$1, reResolveCurrent: true);
+                    },
+                    child: Text(
+                      q.$2,
+                      style: TextStyle(
+                        color: on ? c.accent : c.text,
+                        fontSize: 12,
+                        fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
               if (widget.lxSources.isNotEmpty) ...[
                 const SizedBox(height: 14),
                 Text('快捷切换洛雪音源', style: TextStyle(color: c.secondary, fontSize: 11.5, fontWeight: FontWeight.w700)),

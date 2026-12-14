@@ -270,7 +270,7 @@ struct PluginsView: View {
         }
         .dsNavigation(batchMode ? "已选 \(selectedIDs.count) 项" : "插件") { navTrailing(allVisible: allVisible, updatableCount: updIDs.count) }
         .dsToast($message)
-        .overlay { if busy == "prepare" { DSBusyOverlay(label: "正在校验插件…") } }
+        .overlay { if busy == "prepare" { DSBusyOverlay(label: "正在准备插件…") } }
         .animation(DS.panel, value: busy)
         .animation(DS.panel, value: batchMode)
         .dsConfirm(
@@ -931,9 +931,32 @@ struct PluginsView: View {
 
         Group {
             if !allSubs.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(STVTheme.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("自动更新订阅源")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(STVTheme.text)
+                        Text("启动或回到前台时每 6 小时静默刷新一次")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(STVTheme.tertiary)
+                    }
+                    Spacer(minLength: 8)
+                    Toggle("", isOn: $store.autoRefreshSubscriptions)
+                        .labelsHidden()
+                        .tint(STVTheme.accent)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(STVTheme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+
                 DSTextField("搜索订阅源名称或域名…", text: $subQuery, icon: "magnifyingglass")
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .padding(.horizontal, 16).padding(.top, 12)
+                    .padding(.horizontal, 16).padding(.top, 10)
 
                 HStack(spacing: 8) {
                     ScrollView(.horizontal, showsIndicators: false) {

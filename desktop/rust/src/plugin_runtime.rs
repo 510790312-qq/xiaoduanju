@@ -931,7 +931,10 @@ impl HostBridgeState {
             .unwrap_or(18_000)
             .clamp(1_000, 55_000);
         let follow = a.get("redirect").and_then(|v| v.as_str()).unwrap_or("follow") != "manual";
-        let direct = a.get("direct").and_then(|v| v.as_bool()).unwrap_or(false);
+        let direct = a
+            .get("direct")
+            .and_then(|v| v.as_bool())
+            .unwrap_or_else(|| self.plugin.manifest.permissions.prefers_direct());
         let extra_cookies = sanitize_cookie_map(a.get("cookies"), &self.plugin.settings);
 
         let mut req_headers: Vec<(String, String)> = Vec::new();

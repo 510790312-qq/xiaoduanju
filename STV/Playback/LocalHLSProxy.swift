@@ -43,6 +43,8 @@ final class LocalHLSProxy: @unchecked Sendable {
         var chunk = BufferSettings.mp4Chunk
         /// TVBox: address policy of the playlist and of everything it names (see `LanPolicy`).
         var lan: Bool? = nil
+        /// Bypass system proxy for upstream fetches (declared by plugins with `permissions.proxy: "direct"`).
+        var direct: Bool = false
         /// Insertion order for bounded FIFO eviction (never wipes active routes wholesale).
         var seq: UInt64 = 0
     }
@@ -67,6 +69,17 @@ final class LocalHLSProxy: @unchecked Sendable {
         c.httpCookieStorage = .shared
         return URLSession(configuration: c)
     }()
+    private let directSession: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 20
+        c.httpCookieStorage = nil
+        c.httpShouldSetCookies = false
+        c.connectionProxyDictionary = [
+            "HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0,
+            "HTTPProxy": "", "HTTPSProxy": "", "SOCKSProxy": "",
+        ]
+        return URLSession(configuration: c)
+    }()
     /// Dedicated high-priority session for tiny control requests (m3u8 playlists & AES-128 keys),
     /// isolated from bulk `.ts` prefetch traffic so keys never stall with CoreMedia -16833.
     private let controlSession: URLSession = {
@@ -76,6 +89,21 @@ final class LocalHLSProxy: @unchecked Sendable {
         c.httpCookieStorage = .shared
         return URLSession(configuration: c)
     }()
+    private let directControlSession: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 15
+        c.httpMaximumConnectionsPerHost = 6
+        c.httpCookieStorage = nil
+        c.httpShouldSetCookies = false
+        c.connectionProxyDictionary = [
+            "HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0,
+            "HTTPProxy": "", "HTTPSProxy": "", "SOCKSProxy": "",
+        ]
+        return URLSession(configuration: c)
+    }()
+
+    private func upstreamSession(direct: Bool) -> URLSession { direct ? directSession : session }
+    private func upstreamControlSession(direct: Bool) -> URLSession { direct ? directControlSession : controlSession }
 
     /// Restricted source media route. Other existing playback routes keep their previous behavior.
     /// Every manifest/key/segment/range/redirect is constrained to the resolved media host and public DNS.
@@ -93,10 +121,10 @@ final class LocalHLSProxy: @unchecked Sendable {
         return local
     }
     private func data(for req:URLRequest,route:Route)async throws->(Data,URLResponse){
-        guard let net=route.guardedNet else{return try await session.data(for:req)}
+        guard let net=route.guardedNet else{return try await upstreamSession(direct: route.direct).data(for:req)}
         if let url=req.url{_ = try LegadoMedia.checkedURL(url.absoluteString)}
         return try await Task.detached(priority:.userInitiated){
-            let r=try net.perform(req)
+            let r=try net.perform(req, direct: route.direct)
             guard let response=HTTPURLResponse(url:r.url,statusCode:r.status,httpVersion:nil,headerFields:r.headers) else{throw URLError(.badServerResponse)}
             return(r.body,response as URLResponse)
         }.value
@@ -104,8 +132,8 @@ final class LocalHLSProxy: @unchecked Sendable {
 
     /// Proxy URL for an upstream m3u8 (nil if the listener can't start).
     /// When `hlsKey` (16-byte AES-128 key) is supplied, `#EXT-X-KEY` URIs are rewritten to `/<token>/k.key`.
-    func playlistURL(_ upstream: String, headers: [String: String], strip: Bool = true, budget: Int = 0, hlsKey: Data? = nil, lan: Bool? = nil, inlineManifest: String? = nil) -> String? {
-        guard let u = register(upstream, headers: headers, strip: strip, budget: budget, kind: "p.m3u8", lan: lan) else { return nil }
+    func playlistURL(_ upstream: String, headers: [String: String], strip: Bool = true, budget: Int = 0, hlsKey: Data? = nil, lan: Bool? = nil, inlineManifest: String? = nil, direct: Bool = false) -> String? {
+        guard let u = register(upstream, headers: headers, strip: strip, budget: budget, kind: "p.m3u8", lan: lan, direct: direct) else { return nil }
         if let token = Self.token(of: u) {
             lock.lock()
             if let hlsKey, hlsKey.count == 16 { routes[token]?.hlsKey = hlsKey }
@@ -119,14 +147,14 @@ final class LocalHLSProxy: @unchecked Sendable {
     }
 
     /// Proxy URL for a progressive MP4 (Range requests served chunk-wise from the prefetch cache).
-    func mp4URL(_ upstream: String, headers: [String: String], budget: Int) -> String? {
-        register(upstream, headers: headers, strip: false, budget: budget, kind: "v.mp4")
+    func mp4URL(_ upstream: String, headers: [String: String], budget: Int, direct: Bool = false) -> String? {
+        register(upstream, headers: headers, strip: false, budget: budget, kind: "v.mp4", direct: direct)
     }
 
     /// Proxy URL for an encrypted (CENC AES-CTR) progressive MP4, decrypted range by range as it is served,
     /// so playback starts without downloading the whole file. Call `prepareCENC` before handing it out.
-    func cencMP4URL(_ upstream: String, headers: [String: String], key: String, budget: Int) -> String? {
-        guard let u = register(upstream, headers: headers, strip: false, budget: budget, kind: "v.mp4"),
+    func cencMP4URL(_ upstream: String, headers: [String: String], key: String, budget: Int, direct: Bool = false) -> String? {
+        guard let u = register(upstream, headers: headers, strip: false, budget: budget, kind: "v.mp4", direct: direct),
               let token = Self.token(of: u) else { return nil }
         lock.lock(); routes[token]?.cencKey = key; routes[token]?.chunk = 262_144; lock.unlock()
         return u
@@ -182,10 +210,10 @@ final class LocalHLSProxy: @unchecked Sendable {
 
     func tdSession(_ token: String) -> TDStreamSession? { route(token)?.td }
 
-    private func register(_ upstream: String, headers: [String: String], strip: Bool, budget: Int, kind: String,strongToken:Bool=false, lan: Bool? = nil) -> String? {
+    private func register(_ upstream: String, headers: [String: String], strip: Bool, budget: Int, kind: String,strongToken:Bool=false, lan: Bool? = nil, direct: Bool = false) -> String? {
         guard let port = start() else { return nil }
         let token = strongToken ? UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased() : String(UUID().uuidString.prefix(8)).lowercased()
-        let pf = budget > 0 ? makePrefetcher(token, budget, headers, strip, lan) : nil
+        let pf = budget > 0 ? makePrefetcher(token, budget, headers, strip, lan, direct) : nil
         lock.lock()
         var evicted: [(String, Route)] = []
         if routes.count >= 64 {
@@ -196,7 +224,7 @@ final class LocalHLSProxy: @unchecked Sendable {
             }
         }
         nextSeq &+= 1
-        routes[token] = Route(headers: headers, strip: strip, prefetcher: pf, lan: lan, seq: nextSeq)
+        routes[token] = Route(headers: headers, strip: strip, prefetcher: pf, lan: lan, direct: direct, seq: nextSeq)
         lock.unlock()
         for (k, r) in evicted {
             r.prefetcher?.stop()
@@ -207,8 +235,8 @@ final class LocalHLSProxy: @unchecked Sendable {
         return "http://127.0.0.1:\(port)/\(token)/\(kind)?u=\(Self.b64(upstream))"
     }
 
-    private func makePrefetcher(_ token: String, _ budget: Int, _ headers: [String: String], _ strip: Bool, _ lan: Bool?) -> Prefetcher {
-        let session = self.session
+    private func makePrefetcher(_ token: String, _ budget: Int, _ headers: [String: String], _ strip: Bool, _ lan: Bool?, _ direct: Bool = false) -> Prefetcher {
+        let session = upstreamSession(direct: direct)
         // Segments whose bytes must be patched (fake image header) can only be served complete.
         let follow: @Sendable (PrefetchUnit, [String: String]) -> SegmentFeed = { unit, headers in
             SegmentFeed(session: session, request: LocalHLSProxy.request(unit.url, headers), lan: lan)
@@ -544,7 +572,7 @@ final class LocalHLSProxy: @unchecked Sendable {
         let activePort = locked { port != 0 ? port : preferredPort }
         let headers = rt.headers
         if segs[1] == "v.mp4" || (rt.guardedNet != nil && segs[1].hasPrefix("v.")) { return await serveMP4(c, token: segs[0], url: url, route: rt, range: rangeHeader, head: isHead) }
-        let session = self.session, lan = rt.lan
+        let session = upstreamSession(direct: rt.direct), controlSession = upstreamControlSession(direct: rt.direct), lan = rt.lan
         if segs[1] == "p.m3u8", let inline = rt.inlineManifest, rt.rootUpstream == upstream {
             guard Self.isValidPlaylist(inline) else {
                 return reply(c, 502, "text/plain", Data("upstream did not return a valid HLS playlist".utf8), head: isHead)
@@ -914,11 +942,12 @@ final class LocalHLSProxy: @unchecked Sendable {
             _ = await t.value
             return
         }
+        let isDirect = routes[token]?.direct ?? false
         let task = Task<(mime: String, data: Data)?, Never>(priority: .userInitiated) { [weak self] in
             guard let self else { return nil }
             guard (try? await LanPolicy.check(key, lan: lan)) != nil else { return nil }
             let req = Self.request(url, headers)
-            guard let got = try? await self.fetchWithRetry(req, session: self.controlSession, limit: 256 << 10, lan: lan, attempts: 3),
+            guard let got = try? await self.fetchWithRetry(req, session: self.upstreamControlSession(direct: isDirect), limit: 256 << 10, lan: lan, attempts: 3),
                   got.data.count <= (256 << 10) else { return nil }
             let mime = got.response.mimeType ?? "application/octet-stream"
             let entry = (mime: mime, data: got.data)

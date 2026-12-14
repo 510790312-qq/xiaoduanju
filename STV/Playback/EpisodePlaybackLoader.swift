@@ -39,7 +39,19 @@ enum EpisodePlaybackLoader {
         return out
     }
 
-    static func playableFile(vid: String, stream: HGStream) async throws -> URL {
+    private static let directSession: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 15
+        c.httpCookieStorage = nil
+        c.httpShouldSetCookies = false
+        c.connectionProxyDictionary = [
+            "HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0,
+            "HTTPProxy": "", "HTTPSProxy": "", "SOCKSProxy": "",
+        ]
+        return URLSession(configuration: c)
+    }()
+
+    static func playableFile(vid: String, stream: HGStream, direct: Bool = false) async throws -> URL {
         if let existing = cachedFile(vid: vid, stream: stream) {
             return existing
         }
@@ -50,11 +62,11 @@ enum EpisodePlaybackLoader {
 
             let tmp: URL
             do {
-                tmp = try await download(src, headers: stream.headers)
+                tmp = try await download(src, headers: stream.headers, direct: direct)
             } catch {
                 try Task.checkCancellation()
                 guard let backup = stream.backupURL else { throw error }
-                tmp = try await download(backup, headers: stream.headers)
+                tmp = try await download(backup, headers: stream.headers, direct: direct)
             }
             defer { try? FileManager.default.removeItem(at: tmp) }
             try Task.checkCancellation()
@@ -72,10 +84,11 @@ enum EpisodePlaybackLoader {
         }
     }
 
-    private static func download(_ url: URL, headers: [String: String]) async throws -> URL {
+    private static func download(_ url: URL, headers: [String: String], direct: Bool = false) async throws -> URL {
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.allHTTPHeaderFields = headers
-        let (file, response) = try await URLSession.shared.download(for: request)
+        let session = direct ? directSession : URLSession.shared
+        let (file, response) = try await session.download(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             try? FileManager.default.removeItem(at: file)
             throw URLError(.badServerResponse)

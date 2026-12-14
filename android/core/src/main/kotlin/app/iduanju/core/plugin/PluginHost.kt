@@ -499,7 +499,7 @@ class PluginHost(
         }
         val timeout = (a.optInt("timeout", 20_000) / 1000L).coerceIn(1, 60)
         val follow = a.optString("redirect", "follow") != "manual"
-        val direct = a.optBoolean("direct", false)
+        val direct = if (a.has("direct") && !a.isNull("direct")) a.optBoolean("direct", false) else manifest.prefersDirect
         val extraCookies = sanitizeCookieMap(a.optJSONObject("cookies"))
         val respType = a.optString("responseType", "text")
         val cfMode = a.optString("cloudflare", "auto")

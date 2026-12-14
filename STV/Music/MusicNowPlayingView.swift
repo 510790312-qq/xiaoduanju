@@ -26,8 +26,27 @@ private extension View {
 
 // MARK: - Coda Floating Liquid Glass Mini Player Bar (iPhone 52pt Capsule / iPad 64pt Docked Glass Bar)
 
+private struct MiniBarChromeModifier: ViewModifier {
+    let embedded: Bool
+    let concentric: Bool
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if embedded {
+            content.onGlassSurface(true)
+        } else if concentric {
+            content
+                .ymDockSurface(Capsule(style: .continuous))
+                .codaConcentricCapsuleContainer()
+        } else {
+            content.ymDockSurface(Capsule(style: .continuous))
+        }
+    }
+}
+
 struct MusicMiniPlayerBar: View {
     var playerNS: Namespace.ID? = nil
+    /// True when hosted inside iOS 26+ `.tabViewBottomAccessory`: skip outer glass capsule to avoid glass-on-glass.
+    var embeddedInTabAccessory: Bool = false
     @ObservedObject private var player = MusicPlayerEngine.shared
     @ObservedObject private var store = MusicStore.shared
     @Environment(\.colorScheme) private var scheme
@@ -113,11 +132,10 @@ struct MusicMiniPlayerBar: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.leading, 8)
-        .padding(.trailing, 8)
-        .frame(height: 56)
-        .ymDockSurface(Capsule(style: .continuous))
-        .codaConcentricCapsuleContainer()
+        .padding(.leading, embeddedInTabAccessory ? 10 : 8)
+        .padding(.trailing, embeddedInTabAccessory ? 10 : 8)
+        .frame(height: embeddedInTabAccessory ? 48 : 56)
+        .modifier(MiniBarChromeModifier(embedded: embeddedInTabAccessory, concentric: true))
         .musicContinuityMatch("music.container", in: playerNS)
         .offset(x: reduceMotion ? 0 : dragX)
         .gesture(

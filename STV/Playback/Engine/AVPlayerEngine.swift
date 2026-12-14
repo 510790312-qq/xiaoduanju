@@ -253,22 +253,41 @@ import UIKit
         let r = ranges.first { $0.start.seconds <= t + 1 && ($0.start + $0.duration).seconds >= t } ?? ranges.first
         return r.map { ($0.start + $0.duration).seconds } ?? 0
     }
+    /// True when the inline AVPlayerLayer is mounted on screen and must actually display decoded video frames.
+    private var requiresVisibleVideoFrame: Bool {
+        expectsVideo
+            && view.window != nil
+            && !isPiPActive
+            && pipController?.isPictureInPictureActive != true
+            && view.playerLayer.player === player
+    }
     var presentationSize: CGSize { player.currentItem?.presentationSize ?? .zero }
     var hasRenderedFrame: Bool {
         guard let item = player.currentItem, item.status == .readyToPlay else { return false }
         guard player.timeControlStatus == .playing else { return false }
         if expectsVideo, item.presentationSize.width <= 0 { return false }
+        if requiresVisibleVideoFrame {
+            return view.playerLayer.isReadyForDisplay && item.presentationSize.width > 0
+        }
         if currentTime > loadedStart + 0.05 { return true }
         return view.playerLayer.isReadyForDisplay && (!expectsVideo || item.presentationSize.width > 0)
     }
     var droppedVideoTrack: Bool {
         guard expectsVideo, let item = player.currentItem, item.status == .readyToPlay else { return false }
-        guard item.presentationSize.width <= 0, player.timeControlStatus == .playing else { return false }
+        guard player.timeControlStatus == .playing else { return false }
         let elapsed = currentTime - loadedStart
-        if elapsed > 0.65 { return true }
-        if elapsed > 0.35, !item.tracks.isEmpty {
-            let hasEnabledVideo = item.tracks.contains { $0.isEnabled && $0.assetTrack?.mediaType == .video }
-            if !hasEnabledVideo { return true }
+        if item.presentationSize.width <= 0 {
+            if elapsed > 0.65 { return true }
+            if elapsed > 0.35, !item.tracks.isEmpty {
+                let hasEnabledVideo = item.tracks.contains { $0.isEnabled && $0.assetTrack?.mediaType == .video }
+                if !hasEnabledVideo { return true }
+            }
+            return false
+        }
+        // Container metadata declared dimensions (e.g. 4K 3840x2160), yet audio keeps advancing while
+        // the visible AVPlayerLayer never became ready to display a single decoded frame.
+        if requiresVisibleVideoFrame, !view.playerLayer.isReadyForDisplay, elapsed > 1.2 {
+            return true
         }
         return false
     }

@@ -319,8 +319,16 @@ class TVBoxEngineTest {
 
     @Test fun failuresReadAsOneChineseLine() {
         assertEquals("无法解析域名 cms.invalid", SpiderErrors.text(java.net.UnknownHostException("Unable to resolve host \"cms.invalid\": No address associated with hostname")))
-        assertEquals("与当前版本不兼容：缺少类 Nothing", SpiderErrors.text(java.lang.reflect.InvocationTargetException(NoClassDefFoundError("com/github/catvod/bean/Nothing"))))
-        assertTrue(SpiderErrors.text(NoSuchMethodError("No virtual method foo()V in class Lokhttp3/X;")).startsWith("与当前版本不兼容"))
+        assertEquals(
+            "与当前版本不兼容：缺少类 Nothing（${SpiderErrors.INCOMPATIBLE_SPIDER_HINT}）",
+            SpiderErrors.text(java.lang.reflect.InvocationTargetException(NoClassDefFoundError("com/github/catvod/bean/Nothing"))),
+        )
+        val noMethod = SpiderErrors.text(NoSuchMethodError("No virtual method foo()V in class Lokhttp3/X;"))
+        assertTrue(noMethod.startsWith("与当前版本不兼容：缺少接口"))
+        assertTrue(noMethod.contains(SpiderErrors.INCOMPATIBLE_SPIDER_HINT))
+        assertEquals("spider.jar", SpiderErrors.missingLocalFile("本地文件不存在：spider.jar（请先导入该文件）"))
+        assertEquals("fan.jar", SpiderErrors.missingLocalFile("本地库不存在：fan.jar"))
+        assertNull(SpiderErrors.missingLocalFile("网络超时"))
         assertEquals("站点：x", SpiderErrors.text(RuntimeException(ProviderException("站点：x")))); assertEquals("网络超时", SpiderErrors.text(java.net.SocketTimeoutException("timeout")))
     }
 

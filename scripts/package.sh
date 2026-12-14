@@ -18,6 +18,9 @@ xcodebuild "${common[@]}" -sdk iphoneos -destination 'generic/platform=iOS' -der
 APP_PLIST=DerivedDataRelease/Build/Products/Release-iphoneos/STV.app/Info.plist
 [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP_PLIST")" == "$VER" ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP_PLIST")" == "$BUILD" ]]
+BUILT_SDK=$(/usr/libexec/PlistBuddy -c 'Print DTSDKName' "$APP_PLIST" 2>/dev/null || true)
+BUILT_XCODE=$(/usr/libexec/PlistBuddy -c 'Print DTXcode' "$APP_PLIST" 2>/dev/null || true)
+echo "Built with DTSDKName=${BUILT_SDK:-unknown} DTXcode=${BUILT_XCODE:-unknown}"
 if [[ "${STV_BUILD_SIMULATOR:-1}" == "1" || "${STV_RUN_TESTS:-0}" == "1" ]]; then
 SIM_ARCH=$(uname -m)
 xcodebuild "${common[@]}" -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS="$SIM_ARCH" ONLY_ACTIVE_ARCH=YES ENABLE_TESTABILITY=YES -derivedDataPath DerivedDataRelease build 2>&1 | tee "$LOG_DIR/simulator.log"

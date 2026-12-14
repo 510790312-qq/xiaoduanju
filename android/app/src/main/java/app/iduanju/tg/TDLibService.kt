@@ -332,6 +332,28 @@ class TDLibService(
         return found
     }
 
+    /** Resolves either a public `tg:<channel>:<msgId>:<idx>` or private `td:<chatId>:<msgId>:<idx>` post via TDLib and caches it. */
+    suspend fun resolvePost(sid: String): TGPost? {
+        val parts = TGVideo.parseSid(sid) ?: return null
+        if (!parts.isTd) return resolvePost(parts.target, parts.msgId)
+        val chatId = parts.target.toLongOrNull() ?: return null
+        if (authState.isStarting) waitUntilSettled()
+        val e = requireReady()
+        val channelTag = "td$chatId"
+        val direct = withContext(Dispatchers.IO) {
+            runCatching { e.getPost(chatId, channelTag, parts.msgId) }.getOrNull()
+        }
+        if (direct != null) {
+            cachePosts(listOf(direct), chatId)
+            return direct
+        }
+        val page = runCatching { history(chatId, channelTag, before = parts.msgId + 1) }.getOrNull()
+        val found = page?.firstOrNull { it.msgId == parts.msgId }
+            ?: runCatching { history(chatId, channelTag, before = 0) }.getOrNull()?.firstOrNull { it.msgId == parts.msgId }
+        if (found != null) cachePosts(listOf(found), chatId)
+        return found
+    }
+
     suspend fun file(ref: String, userDownload: Boolean = false): File {
         if (authState.isStarting) waitUntilSettled()
         val parsed = TDFileRef.parse(ref) ?: throw IllegalArgumentException("无效的 TDLib 文件地址：$ref")

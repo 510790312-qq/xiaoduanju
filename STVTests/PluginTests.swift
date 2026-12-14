@@ -255,6 +255,11 @@ final class PluginTests: XCTestCase {
             return try PluginManifest.decode(try JSONSerialization.data(withJSONObject: o))
         }
         XCTAssertEqual(try m([:]).problems(appVersion: "1.5"), [])
+        XCTAssertFalse(try m([:]).prefersDirect)
+        XCTAssertTrue(try m(["permissions": ["http": ["example.com"], "proxy": "direct"]]).prefersDirect)
+        XCTAssertEqual(try m(["permissions": ["http": ["example.com"], "proxy": "direct"]]).problems(appVersion: "1.5"), [])
+        XCTAssertEqual(try m(["permissions": ["http": ["example.com"], "proxy": "system"]]).problems(appVersion: "1.5"), [])
+        XCTAssertFalse(try m(["permissions": ["http": ["example.com"], "proxy": "socks5"]]).problems(appVersion: "1.5").isEmpty)
         XCTAssertThrowsError(try m(["compat": "catvod"]), "CatVod compat mode is not supported")
         XCTAssertFalse(try m(["id": "Bad Id"]).problems(appVersion: "1.5").isEmpty)
         XCTAssertFalse(try m(["permissions": ["http": ["*"]]]).problems(appVersion: "1.5").isEmpty)

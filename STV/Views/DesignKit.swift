@@ -98,6 +98,7 @@ private struct DSCardGround: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.onGlass) private var onGlass
+    @Environment(\.appVisualTheme) private var visualTheme
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         content.background {
@@ -112,10 +113,17 @@ private struct DSCardGround: ViewModifier {
                 shape.fill(STVTheme.card)
             }
             if !onGlass || contrast == .increased {
-                shape.strokeBorder(
-                    contrast == .increased ? STVTheme.secondary.opacity(0.5) : STVTheme.cardBorder,
-                    style: StrokeStyle(lineWidth: 1.05, lineCap: .round, dash: [6, 4])
-                )
+                if visualTheme == .liquidGlass {
+                    shape.strokeBorder(
+                        contrast == .increased ? STVTheme.secondary.opacity(0.5) : STVTheme.cardBorder,
+                        lineWidth: 0.8
+                    )
+                } else {
+                    shape.strokeBorder(
+                        contrast == .increased ? STVTheme.secondary.opacity(0.5) : STVTheme.cardBorder,
+                        style: StrokeStyle(lineWidth: 1.05, lineCap: .round, dash: [6, 4])
+                    )
+                }
             }
         }
     }
@@ -166,15 +174,18 @@ private struct DSAmbient: ViewModifier {
     let visible: Bool
     @Environment(\.railLeadingInset) private var railInset
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appVisualTheme) private var visualTheme
     func body(content: Content) -> some View {
         content
             .background(alignment: .top) {
-                AmbientGlow(cool: cool)
-                    .opacity(visible ? 1 : 0)
-                    .animation(DS.motion(.easeOut(duration: 0.25), reduce: reduceMotion), value: visible)
-                    .padding(.leading, -railInset)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
+                if visualTheme != .liquidGlass {
+                    AmbientGlow(cool: cool)
+                        .opacity(visible ? 1 : 0)
+                        .animation(DS.motion(.easeOut(duration: 0.25), reduce: reduceMotion), value: visible)
+                        .padding(.leading, -railInset)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
             }
             .background {
                 STVTheme.bg

@@ -81,8 +81,13 @@ impl CoreEngine {
                     .or_insert_with(|| "https://www.kugou.com/".to_string());
             }
         }
+        let prefers_direct = plugin.manifest.permissions.prefers_direct();
         let needs_cover_crypto = cover_pipeline_required(&lower_u);
-        let force_proxy = crate::net_proxy::should_proxy_external_media();
+        let force_proxy = if prefers_direct {
+            crate::net_proxy::should_proxy_external_streams()
+        } else {
+            crate::net_proxy::should_proxy_external_media()
+        };
         if headers.is_empty() && transform.is_none() && !needs_cover_crypto && !force_proxy {
             return u.to_string();
         }
@@ -91,6 +96,7 @@ impl CoreEngine {
             headers,
             format: "image".into(),
             image_transform: transform,
+            direct: prefers_direct,
             ..Default::default()
         })
     }

@@ -392,7 +392,7 @@ extension AppControllerComicMusicExt on AppController {
       final res = await core!.invoke('music.resolve', {
         'pluginId': track.pluginId,
         'track': track.toJson(),
-        'quality': 'high',
+        'quality': settings.musicPreferredQuality,
       }) as Map<String, dynamic>;
       final url = (res['proxiedUrl'] ?? res['url'] ?? '').toString();
       if (url.isEmpty) throw const RpcException('E_PLAY', '未能解析歌曲直链');
@@ -451,7 +451,7 @@ extension AppControllerComicMusicExt on AppController {
       final res = await core!.invoke('music.alternatives', {
         'pluginId': track.pluginId,
         'track': track.toJson(),
-        'quality': 'high',
+        'quality': settings.musicPreferredQuality,
       }) as Map<String, dynamic>;
       return ((res['alternatives'] as List?) ?? const [])
           .whereType<Map>()
@@ -497,7 +497,7 @@ extension AppControllerComicMusicExt on AppController {
         final res = await core!.invoke('music.resolve', {
           'pluginId': track.pluginId,
           'track': track.toJson(),
-          'quality': 'high',
+          'quality': settings.musicPreferredQuality,
         }) as Map<String, dynamic>;
         final url = (res['proxiedUrl'] ?? res['url'] ?? '').toString();
         if (url.isNotEmpty) {
@@ -540,6 +540,47 @@ extension AppControllerComicMusicExt on AppController {
       }
     }
     return '';
+  }
+
+  Future<void> setMusicPreferredQuality(String quality, {bool reResolveCurrent = false}) async {
+    final normalized = switch (quality) {
+      'standard' || 'high' || 'lossless' || 'hires' => quality,
+      _ => 'high',
+    };
+    await updateSettings(settings.copyWith(musicPreferredQuality: normalized));
+    final label = switch (normalized) {
+      'hires' => 'Hi-Res 母带',
+      'lossless' => '无损 FLAC',
+      'high' => '极高 320k',
+      _ => '标准 128k',
+    };
+    final track = currentTrack;
+    if (reResolveCurrent && track != null && core != null) {
+      try {
+        final resumePos = musicPosition;
+        final res = await core!.invoke('music.resolve', {
+          'pluginId': track.pluginId,
+          'track': track.toJson(),
+          'quality': normalized,
+        }) as Map<String, dynamic>;
+        final url = (res['proxiedUrl'] ?? res['url'] ?? '').toString();
+        if (url.isNotEmpty) {
+          currentAudioQuality = (res['quality'] ?? '').toString();
+          currentAudioSource = (res['actualSource'] ?? currentAudioSource).toString();
+          await videoPlayer.pause();
+          await _applyMusicEqPreset(settings.musicEqPreset);
+          await musicPlayer.open(Media(url));
+          if (resumePos.inMilliseconds > 1500) {
+            await Future.delayed(const Duration(milliseconds: 220));
+            await musicPlayer.seek(resumePos);
+          }
+          notifyListeners();
+          showToast('默认音质已设为 $label（当前：$currentAudioQuality）');
+          return;
+        }
+      } catch (_) {}
+    }
+    showToast('默认音质已设为 $label');
   }
 
   Future<void> setMusicEqPreset(String preset) async {

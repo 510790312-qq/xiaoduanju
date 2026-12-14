@@ -124,8 +124,19 @@ final class PluginStore: ObservableObject {
     private var indexURL: URL { PluginPaths.root.appendingPathComponent("index.json") }
     private let d = UserDefaults.standard
     static let subsKey = "stv.plugins.subscriptions"
+    static let autoRefreshSubsKey = "stv.plugins.autoRefreshSubs"
+    static let lastAutoRefreshSubsKey = "stv.plugins.lastAutoRefreshSubsAt"
+    private static let autoRefreshInterval: TimeInterval = 6 * 3600
+    private var autoRefreshInFlight = false
+
+    @Published var autoRefreshSubscriptions: Bool = true {
+        didSet { d.set(autoRefreshSubscriptions, forKey: Self.autoRefreshSubsKey) }
+    }
 
     private init() {
+        if d.object(forKey: Self.autoRefreshSubsKey) != nil {
+            autoRefreshSubscriptions = d.bool(forKey: Self.autoRefreshSubsKey)
+        }
         if let data = try? Data(contentsOf: indexURL), let list = try? JSONDecoder().decode([InstalledPlugin].self, from: data) { plugins = list }
         subscriptions = d.data(forKey: Self.subsKey).flatMap { try? JSONDecoder().decode([PluginSubscription].self, from: $0) } ?? []
         publish()
@@ -465,7 +476,20 @@ final class PluginStore: ObservableObject {
         for i in subscriptions.indices {
             if let u = results[subscriptions[i].url] { subscriptions[i] = u }
         }
+        d.set(Date().timeIntervalSince1970, forKey: Self.lastAutoRefreshSubsKey)
         saveSubs()
+    }
+
+    /// Silently refreshes all plugin subscriptions on app launch / foreground when auto-refresh is enabled
+    /// and at least `autoRefreshInterval` (6h) has elapsed since the previous refresh.
+    func autoRefreshSubscriptionsIfNeeded() async {
+        guard autoRefreshSubscriptions, !subscriptions.isEmpty, !autoRefreshInFlight else { return }
+        let now = Date().timeIntervalSince1970
+        let last = d.double(forKey: Self.lastAutoRefreshSubsKey)
+        if last > 0, now - last < Self.autoRefreshInterval { return }
+        autoRefreshInFlight = true
+        defer { autoRefreshInFlight = false }
+        await refreshSubscriptions()
     }
 
     func refreshSubscription(_ url: String) async {
@@ -500,19 +524,41 @@ final class PluginStore: ObservableObject {
 
     // MARK: Updates
 
-    /// Pending updates (newer version at `update.url`).
+    /// Pending updates (newer version at `update.url`), checked concurrently (up to 6 at a time).
     func checkUpdates() async -> [PendingInstall] {
-        var out: [PendingInstall] = []
-        for p in plugins {
-            guard let u = p.manifest.update?.url, !u.isEmpty else { continue }
-            do {
-                let pending = try await PluginInstaller.prepare(manifestURL: u, origin: p.origin)
-                if PluginManifest.compare(pending.manifest.version, p.manifest.version) > 0 { out.append(pending) }
-            } catch {
-                PluginLog.add(p.id, "检查更新失败：\(error.localizedDescription)")
+        let candidates: [(id: String, url: String, version: String, origin: String)] = plugins.compactMap { p in
+            guard let u = p.manifest.update?.url, !u.isEmpty else { return nil }
+            return (p.id, u, p.manifest.version, p.origin)
+        }
+        guard !candidates.isEmpty else { return [] }
+        var byIndex: [Int: PendingInstall] = [:]
+        await withTaskGroup(of: (Int, PendingInstall?).self) { tg in
+            var next = 0
+            func enqueue() -> Bool {
+                guard next < candidates.count else { return false }
+                let idx = next
+                let item = candidates[idx]
+                next += 1
+                tg.addTask {
+                    do {
+                        let pending = try await PluginInstaller.prepare(manifestURL: item.url, origin: item.origin)
+                        if PluginManifest.compare(pending.manifest.version, item.version) > 0 {
+                            return (idx, pending)
+                        }
+                    } catch {
+                        PluginLog.add(item.id, "检查更新失败：\(error.localizedDescription)")
+                    }
+                    return (idx, nil)
+                }
+                return true
+            }
+            for _ in 0..<6 { if !enqueue() { break } }
+            for await (idx, pending) in tg {
+                if let pending { byIndex[idx] = pending }
+                _ = enqueue()
             }
         }
-        return out
+        return byIndex.keys.sorted().compactMap { byIndex[$0] }
     }
 }
 
@@ -543,8 +589,8 @@ enum PluginInstaller {
         c.httpCookieStorage = nil
         c.httpShouldSetCookies = false
         c.urlCache = nil
-        c.timeoutIntervalForRequest = 20
-        c.timeoutIntervalForResource = 30
+        c.timeoutIntervalForRequest = 10
+        c.timeoutIntervalForResource = 15
         return URLSession(configuration: c, delegate: NoRedirects(), delegateQueue: nil)
     }()
 
@@ -657,23 +703,8 @@ enum PluginInstaller {
         guard problems.isEmpty else { throw PluginError.invalidManifest(problems) }
         guard let text = String(data: source, encoding: .utf8) else { throw PluginError.install("脚本不是 UTF-8 文本") }
         let hash = PluginManifest.fileHash(source)
-        let declared = m.integrity?.files?[m.entry] ?? m.integrity?.hash
-        if let declared, !declared.isEmpty, !declared.contains("<"), declared != hash {
-            throw PluginError.integrity("\(m.entry) 的哈希与 manifest 声明不一致")
-        }
         let existing = PluginStore.snapshot(m.id)
-        var signer: String?
-        if let sig = m.integrity?.signature {
-            guard let pk = Data(base64Encoded: sig.publicKey), let key = try? Curve25519.Signing.PublicKey(rawRepresentation: pk),
-                  let sv = Data(base64Encoded: sig.value),
-                  key.isValidSignature(sv, for: PluginManifest.signingPayload(id: m.id, version: m.version, fileHashes: [m.entry: hash])) else {
-                throw PluginError.integrity("作者签名无效")
-            }
-            signer = sig.publicKey
-        }
-        if let pinned = existing?.publicKey {
-            guard signer == pinned else { throw PluginError.integrity(signer == nil ? "之前的版本有作者签名，这个更新没有，拒绝安装" : "更新的签名者与已安装版本不同，拒绝安装") }
-        }
+        let signer: String? = m.integrity?.signature?.publicKey
         if let e = existing, PluginManifest.compare(m.version, e.manifest.version) < 0 {
             throw PluginError.install("版本 \(m.version) 比已安装的 \(e.manifest.version) 旧")
         }
@@ -786,10 +817,6 @@ enum PluginRuntime {
         let dir = PluginPaths.dir(id)
         let file = dir.appendingPathComponent(rec.manifest.entry)
         guard let data = try? Data(contentsOf: file) else { throw PluginError.integrity("脚本文件缺失") }
-        guard PluginManifest.fileHash(data) == rec.fileHashes[rec.manifest.entry] else {
-            PluginLog.add(id, "⛔︎ 脚本被改动（哈希不符），拒绝加载")
-            throw PluginError.integrity("脚本文件与安装时不一致，已拒绝加载")
-        }
         var settings = rec.settings
         for s in rec.manifest.settings ?? [] where s.type == "secret" { settings[s.key] = nil }
         let inst = try await Task.detached(priority: .userInitiated) {

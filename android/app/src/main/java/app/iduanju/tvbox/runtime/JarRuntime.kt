@@ -158,7 +158,13 @@ class JarRuntime(
             if (System.currentTimeMillis() - cached.lastModified() >= FRESH_MS) Refresher.run("jar|" + ref.id) { try { store(http, ref, "", cached) } catch (_: Exception) { cached.setLastModified(System.currentTimeMillis()) } }
             return cached
         }
-        return try { store(http, ref, given, cached) } catch (e: IOException) { cached ?: throw ProviderException.upstream("JAR 下载失败：${SpiderErrors.text(e)}") }
+        return try {
+            store(http, ref, given, cached)
+        } catch (e: IOException) {
+            if (cached != null) cached
+            else if (TVBoxUrl.isLocal(ref.url)) throw ProviderException.invalid(SpiderErrors.text(e))
+            else throw ProviderException.upstream("JAR 下载失败：${SpiderErrors.text(e)}")
+        }
     }
 
     private fun files(ref: SpiderRef): List<File> = dir.listFiles { f -> f.name.startsWith(ref.id + "-") && f.name.endsWith(".jar") }?.sortedByDescending { it.lastModified() }.orEmpty()

@@ -508,6 +508,8 @@ pub struct ProxyTicket {
     /// route (nested spider localProxy playlists) regain the
     /// `siteKey` the route needs to find the spider host.
     pub site_key: Option<String>,
+    /// Bypass system and manual upstream proxy (e.g. plugin declares `permissions.proxy: "direct"`).
+    pub direct: bool,
 }
 
 #[derive(Clone)]
@@ -700,11 +702,16 @@ impl ProxyServer {
         incoming: &HeaderMap,
         identity_encoding: bool,
         max_attempts: usize,
+        direct: bool,
     ) -> Result<reqwest::Response, reqwest::Error> {
         let attempts = max_attempts.max(1);
         let mut last_err = None;
-        let active_client = self.client.read().clone();
-        let manual_proxy = crate::net_proxy::is_manual_proxy_active();
+        let active_client = if direct {
+            self.direct_client.clone()
+        } else {
+            self.client.read().clone()
+        };
+        let manual_proxy = !direct && crate::net_proxy::is_manual_proxy_active();
         for attempt in 0..attempts {
             let req = apply_headers_ext(
                 active_client.request(method.clone(), url),
@@ -725,7 +732,7 @@ impl ProxyServer {
                 Err(e) => {
                     // Only fall back to direct when using ambient env/system proxy (in case a stale HTTP_PROXY
                     // was left behind); when the user explicitly chose manual proxy, surface proxy errors cleanly.
-                    if e.is_connect() && !manual_proxy {
+                    if !direct && e.is_connect() && !manual_proxy {
                         let direct_req = apply_headers_ext(
                             self.direct_client.request(method.clone(), url),
                             headers,
@@ -782,7 +789,10 @@ impl ProxyServer {
     }
 
     pub fn register_image(&self, ticket: ProxyTicket) -> String {
-        let dedup_key = format!("{}|{:?}|{:?}", ticket.url, ticket.headers, ticket.image_transform);
+        let dedup_key = format!(
+            "{}|{:?}|{:?}|{}",
+            ticket.url, ticket.headers, ticket.image_transform, ticket.direct
+        );
         if let Some(existing_token) = self.image_dedup.read().get(&dedup_key).cloned() {
             if self.image_tickets.read().contains_key(&existing_token) {
                 return format!("http://127.0.0.1:{}/image/{}", self.port, existing_token);
@@ -886,7 +896,11 @@ impl ProxyServer {
                 img_headers.insert("Accept".to_string(), IMAGE_ACCEPT_NO_HEIC.to_string());
             }
 
-            let active_client = self.client.read().clone();
+            let active_client = if ticket.direct {
+                self.direct_client.clone()
+            } else {
+                self.client.read().clone()
+            };
             let fetch_once = |target_url: String, hdrs: HashMap<String, String>, max_attempts: usize| {
                 let client = active_client.clone();
                 async move {
@@ -1149,6 +1163,7 @@ impl ProxyServer {
                         &HeaderMap::new(),
                         true,
                         3,
+                        ticket.direct,
                     )
                     .await
                 {
@@ -1274,6 +1289,7 @@ impl ProxyServer {
                             &HeaderMap::new(),
                             false,
                             2,
+                            ticket.direct,
                         )
                         .await
                     else {
@@ -1332,6 +1348,7 @@ impl ProxyServer {
                             &HeaderMap::new(),
                             true,
                             2,
+                            ticket.direct,
                         )
                         .await
                     else {
@@ -1406,6 +1423,7 @@ impl ProxyServer {
                     &range_hdrs,
                     true,
                     2,
+                    ticket.direct,
                 )
                 .await
             else {
@@ -1683,6 +1701,7 @@ async fn handle_stream(
                 &HeaderMap::new(),
                 false,
                 3,
+                ticket.direct,
             )
             .await
         {
@@ -1774,6 +1793,7 @@ async fn handle_stream(
                         &HeaderMap::new(),
                         true,
                         2,
+                        ticket.direct,
                     )
                     .await
                 {
@@ -1879,6 +1899,7 @@ async fn handle_stream(
                                     &tail_hdrs,
                                     true,
                                     2,
+                                    ticket.direct,
                                 )
                                 .await
                             {
@@ -1927,6 +1948,7 @@ async fn handle_stream(
                             &tail_hdrs,
                             true,
                             2,
+                            ticket.direct,
                         )
                         .await
                     {
@@ -1965,6 +1987,7 @@ async fn handle_stream(
                 &incoming,
                 true,
                 2,
+                ticket.direct,
             )
             .await
         {
@@ -2011,6 +2034,7 @@ async fn handle_stream(
             upstream_incoming,
             true,
             3,
+            ticket.direct,
         )
         .await
     {
@@ -2216,6 +2240,7 @@ async fn handle_segment(
             &incoming,
             true,
             3,
+            ticket.direct,
         )
         .await
     {

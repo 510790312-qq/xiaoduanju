@@ -813,7 +813,7 @@ private fun MusicImportLXDialog(
 }
 
 @Composable
-private fun MusicImportMFDialog(
+internal fun MusicImportMFDialog(
     onDismiss: () -> Unit,
     onImported: (String) -> Unit,
 ) {

@@ -694,6 +694,7 @@ class MediaDetail {
   final String hotText;
   final int favoriteCount;
   final String episodeLabel;
+  final int releaseTime;
   final int totalEps;
   final List<String> tags;
   final List<String> actors;
@@ -716,6 +717,7 @@ class MediaDetail {
     this.hotText = '',
     this.favoriteCount = 0,
     this.episodeLabel = '',
+    this.releaseTime = 0,
     this.totalEps = 0,
     required this.tags,
     required this.actors,
@@ -741,6 +743,7 @@ class MediaDetail {
     hotText: (j['hotText'] ?? '').toString(),
     favoriteCount: (j['favoriteCount'] as num?)?.toInt() ?? 0,
     episodeLabel: (j['episodeLabel'] ?? '').toString(),
+    releaseTime: (j['releaseTime'] as num?)?.toInt() ?? 0,
     totalEps: (j['totalEps'] as num?)?.toInt() ?? 0,
     tags: ((j['tags'] as List?) ?? const []).map((e) => e.toString()).toList(),
     actors: ((j['actors'] as List?) ?? const []).map((e) => e.toString()).toList(),
@@ -1573,6 +1576,7 @@ class AppSettings {
   final int prebufferEpisodes;
   final String fontPreset; // 'bundled' | 'system'
   final String musicEqPreset; // 'flat' | 'bass' | 'pop' | 'rock' | 'jazz' | 'surround' | 'vocal'
+  final String musicPreferredQuality; // 'standard' | 'high' | 'lossless' | 'hires'
   final String musicPlayMode; // 'loop' | 'single' | 'shuffle'
   final bool closeToTray;
   final bool onboardingCompleted;
@@ -1621,6 +1625,7 @@ class AppSettings {
     this.prebufferEpisodes = 2,
     this.fontPreset = 'bundled',
     this.musicEqPreset = 'flat',
+    this.musicPreferredQuality = 'high',
     this.musicPlayMode = 'loop',
     this.closeToTray = false,
     this.onboardingCompleted = false,
@@ -1670,6 +1675,7 @@ class AppSettings {
     int? prebufferEpisodes,
     String? fontPreset,
     String? musicEqPreset,
+    String? musicPreferredQuality,
     String? musicPlayMode,
     bool? closeToTray,
     bool? onboardingCompleted,
@@ -1717,6 +1723,7 @@ class AppSettings {
     prebufferEpisodes: prebufferEpisodes ?? this.prebufferEpisodes,
     fontPreset: fontPreset ?? this.fontPreset,
     musicEqPreset: musicEqPreset ?? this.musicEqPreset,
+    musicPreferredQuality: musicPreferredQuality ?? this.musicPreferredQuality,
     musicPlayMode: musicPlayMode ?? this.musicPlayMode,
     closeToTray: closeToTray ?? this.closeToTray,
     onboardingCompleted: onboardingCompleted ?? this.onboardingCompleted,
@@ -1766,6 +1773,7 @@ class AppSettings {
     'prebufferEpisodes': prebufferEpisodes,
     'fontPreset': fontPreset,
     'musicEqPreset': musicEqPreset,
+    'musicPreferredQuality': musicPreferredQuality,
     'musicPlayMode': musicPlayMode,
     'closeToTray': closeToTray,
     'onboardingCompleted': onboardingCompleted,
@@ -1825,6 +1833,7 @@ class AppSettings {
     prebufferEpisodes: (j['prebufferEpisodes'] as num?)?.toInt() ?? 2,
     fontPreset: (j['fontPreset'] ?? 'bundled').toString(),
     musicEqPreset: (j['musicEqPreset'] ?? 'flat').toString(),
+    musicPreferredQuality: (j['musicPreferredQuality'] ?? 'high').toString(),
     musicPlayMode: (j['musicPlayMode'] ?? 'loop').toString(),
     closeToTray: j['closeToTray'] == true,
     onboardingCompleted: j['onboardingCompleted'] == true,

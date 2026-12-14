@@ -247,7 +247,7 @@ fun YMRankBadge(rank: Int, modifier: Modifier = Modifier) {
     }
 }
 
-private object DirectMusicCoil {
+internal object DirectMusicCoil {
     @Volatile
     private var cached: coil.ImageLoader? = null
 

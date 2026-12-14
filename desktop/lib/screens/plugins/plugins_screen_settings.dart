@@ -377,6 +377,56 @@ extension _PluginsScreenSettingsExt on _PluginsScreenState {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
+                          '默认音乐音质',
+                          style: TextStyle(color: c.text, fontSize: 14, fontWeight: FontWeight.w600),
+                        ),
+                        Text(
+                          switch (ctrl.settings.musicPreferredQuality) {
+                            'hires' => 'Hi-Res 母带',
+                            'lossless' => '无损 FLAC',
+                            'high' => '极高 320k',
+                            _ => '标准 128k',
+                          },
+                          style: IdjFonts.monoStyle(color: c.accent, fontSize: 12, fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: const [
+                        ('standard', '标准 128k'),
+                        ('high', '极高 320k'),
+                        ('lossless', '无损 FLAC'),
+                        ('hires', 'Hi-Res'),
+                      ].map((q) {
+                        final on = ctrl.settings.musicPreferredQuality == q.$1;
+                        return YMControlSurface(
+                          radius: 999,
+                          height: 30,
+                          focused: on,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          onTap: () => ctrl.setMusicPreferredQuality(q.$1, reResolveCurrent: ctrl.currentTrack != null),
+                          child: Center(
+                            widthFactor: 1.0,
+                            child: Text(
+                              q.$2,
+                              style: TextStyle(
+                                color: on ? c.accent : c.secondary,
+                                fontSize: 12,
+                                fontWeight: on ? FontWeight.w800 : FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
                           '默认音乐音效 (EQ)',
                           style: TextStyle(color: c.text, fontSize: 14, fontWeight: FontWeight.w600),
                         ),

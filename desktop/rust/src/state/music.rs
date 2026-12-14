@@ -1077,8 +1077,9 @@ impl CoreEngine {
                 "wy".to_string()
             };
             let lx_quality = match quality.as_str() {
+                "hires" | "flac24bit" => "flac24bit",
                 "lossless" | "flac" => "flac",
-                "high" => "320k",
+                "high" | "exhigh" | "320k" => "320k",
                 _ => "128k",
             };
             let song_info = json!({
@@ -1337,8 +1338,9 @@ impl CoreEngine {
                 "wy".to_string()
             };
             let lx_quality = match quality.as_str() {
+                "hires" | "flac24bit" => "flac24bit",
                 "lossless" | "flac" => "flac",
-                "high" => "320k",
+                "high" | "exhigh" | "320k" => "320k",
                 _ => "128k",
             };
             let song_info = json!({

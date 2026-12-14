@@ -232,7 +232,7 @@ extension PlaybackCoordinator {
             return
         }
         if !hasFirstFrame, (!waiting && !stopped && engine.hasRenderedFrame)
-            || (!waiting && !stopped && (openedContainer == .audio || s.width > 0) && t > startPosition + 0.15) {
+            || (!waiting && !stopped && openedContainer == .audio && t > startPosition + 0.15) {
             hasFirstFrame = true
             watchdog?.cancel()
             if let i = readyIndex { attempts[i]?.engines = [] }
@@ -249,7 +249,7 @@ extension PlaybackCoordinator {
                 blackScreenSeconds = 0
                 surfaceRecoveryAttempted = false
                 if !isLive { carryPosition = (i, t) }
-                if canTryOtherEngine(i, src, openedContainer) {
+                if canTryOtherEngine(i, src, openedContainer) || PlayerEngineSettings.isLocked() {
                     playbackFailed(i, src: src, container: openedContainer, engine: engine.kind, error: AVError(.decoderNotFound), stalled: false)
                 } else {
                     var a = attempts[i] ?? Attempts()

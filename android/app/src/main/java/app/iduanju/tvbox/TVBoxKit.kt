@@ -1,5 +1,9 @@
 package app.iduanju.tvbox
 
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -22,6 +26,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.iduanju.core.tvbox.SiteKind
+import app.iduanju.core.tvbox.TVBoxNet
+import app.iduanju.core.tvbox.TVBoxUrl
+import app.iduanju.core.util.ProviderException
 import app.iduanju.ui.components.ButtonTone
 import app.iduanju.ui.components.DSStatus
 import app.iduanju.ui.components.DialogAction
@@ -146,4 +153,61 @@ fun TrustDialog(repo: TVBoxRepo, onAnswer: (Boolean) -> Unit, onDismiss: () -> U
         Spacer(Modifier.height(8.dp))
         TvText("不信任时这些站点不会加载，CMS、T4 和直播照常使用；之后可以在配置管理里随时更改。")
     })
+}
+
+/** Dialog prompting the user to pick and auto-pair a missing `./xxx.jar` (or local attachment) file. */
+@Composable
+fun LocalJarPairDialog(
+    missingFiles: List<String>,
+    onPickFile: (expectedName: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val target = missingFiles.firstOrNull().orEmpty()
+    if (target.isEmpty()) return
+    val isJar = target.endsWith(".jar", ignoreCase = true) || target.endsWith(".dex", ignoreCase = true)
+    val others = missingFiles.drop(1)
+    TvDialog(
+        title = if (isJar) "缺少本地 JAR 文件" else "缺少本地文件",
+        confirm = "去导入本地文件",
+        onConfirm = { onPickFile(target) },
+        onDismiss = onDismiss,
+        dismiss = "稍后再说",
+    ) {
+        TvText("当前配置引用了 ./$target，但还没有导入到本地目录。")
+        Spacer(Modifier.height(8.dp))
+        TvText("点击「去导入本地文件」从手机中选择对应文件（优先找同名文件 $target；即使文件名带有编号，也会自动配对为 ./$target）。")
+        if (others.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            TvText("此外还缺少：${others.joinToString("、") { "./$it" }}")
+        }
+    }
+}
+
+internal fun readPickedTvBoxFile(ctx: Context, uri: Uri): Pair<String, ByteArray> {
+    val name = ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        ?: "config.json"
+    val bytes = ctx.contentResolver.openInputStream(uri)?.use { TVBoxNet.capped(it, 48 shl 20) }
+        ?: throw ProviderException.invalid("无法读取文件")
+    return name to bytes
+}
+
+internal fun readClipboardRawText(ctx: Context): String? = runCatching {
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runCatching null
+    val clip = cm.primaryClip ?: return@runCatching null
+    if (clip.itemCount <= 0) return@runCatching null
+    clip.getItemAt(0).coerceToText(ctx)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+}.getOrNull()
+
+/** Returns clipboard text only when it clearly looks like a TVBox subscription URL, JSON config, or M3U/TXT list. */
+internal fun readClipboardTvBoxCandidate(ctx: Context): String? {
+    val raw = readClipboardRawText(ctx) ?: return null
+    if (raw.length > 512 * 1024) return null
+    val firstLine = raw.lineSequence().firstOrNull()?.trim().orEmpty()
+    return when {
+        !raw.contains('\n') && (TVBoxUrl.isHttp(raw) || TVBoxUrl.isLocal(raw)) -> raw
+        firstLine.startsWith("{") && (raw.contains("\"sites\"") || raw.contains("\"urls\"") || raw.contains("\"storeHouse\"") || raw.contains("\"lives\"") || raw.contains("\"spider\"")) -> raw
+        firstLine.startsWith("#EXTM3U", ignoreCase = true) || raw.contains("#genre#") -> raw
+        else -> null
+    }
 }

@@ -182,14 +182,22 @@ private struct LiquidGlassFallback<S: Shape>: ViewModifier {
                     } else {
                         shape.fill(tone == .panel ? Material.regularMaterial : Material.ultraThinMaterial).environment(\.colorScheme, dark ? .dark : .light)
                         shape.fill(wash)
+                        // Subtle top specular sheen so pre-iOS 26 glass reads luminous instead of flat frosted.
+                        shape.fill(
+                            LinearGradient(
+                                colors: [Color.white.opacity(dark ? 0.14 : 0.42), Color.white.opacity(0.0)],
+                                startPoint: .top,
+                                endPoint: .center
+                            )
+                        )
                     }
                 }
             }
             .overlay {
                 shape.stroke(
-                    LinearGradient(colors: [.white.opacity(dark ? 0.30 : 0.75), .white.opacity(dark ? 0.06 : 0.22), .white.opacity(dark ? 0.14 : 0.45)],
+                    LinearGradient(colors: [.white.opacity(dark ? 0.34 : 0.85), .white.opacity(dark ? 0.08 : 0.22), .white.opacity(dark ? 0.18 : 0.50)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing),
-                    lineWidth: 0.7)
+                    lineWidth: 0.75)
                 .allowsHitTesting(false)
             }
             .clipShape(shape)
@@ -197,10 +205,10 @@ private struct LiquidGlassFallback<S: Shape>: ViewModifier {
 
     private var wash: Color {
         switch tone {
-        // Light: dense enough that grey labels stay readable over covers (the tab bar), as on Android.
-        case .regular: return dark ? Color.white.opacity(0.06) : Color.white.opacity(0.52)
-        case .panel: return dark ? Color.black.opacity(0.36) : Color.white.opacity(0.45)
-        case .clear: return onMedia ? Color.black.opacity(0.26) : (dark ? Color.black.opacity(0.10) : Color.white.opacity(0.12))
+        // Light: translucent enough to show depth while keeping labels readable over covers.
+        case .regular: return dark ? Color.white.opacity(0.06) : Color.white.opacity(0.36)
+        case .panel: return dark ? Color.black.opacity(0.34) : Color.white.opacity(0.40)
+        case .clear: return onMedia ? Color.black.opacity(0.24) : (dark ? Color.black.opacity(0.10) : Color.white.opacity(0.10))
         case .tinted(let c): return c.opacity(0.85)
         }
     }

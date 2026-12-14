@@ -131,6 +131,7 @@ struct HGDetailBlock: Identifiable, Hashable {
         case text(String, heading: Bool)
         case image(url: String, caption: String?)
         case video(url: String, format: String, poster: String?, headers: [String: String], caption: String?)
+        case audio(url: String, format: String, poster: String?, headers: [String: String], caption: String?)
     }
     let id: String
     let kind: Kind
@@ -154,6 +155,8 @@ struct HGSeriesDetail: Hashable {
     var tags: [String] = []
     var favoriteCount: Int = 0
     var episodeLabel: String = ""
+    /// Scheduled release timestamp (epoch seconds) for upcoming / reserved series (e.g. Hongguo next season).
+    var releaseTime: Int = 0
     /// 观众评分 / 评分人数 / 全网热度 (官网 seriesSocialInfo)
     var rating: Double = 0
     var ratingCount: String = ""
@@ -166,6 +169,40 @@ struct HGSeriesDetail: Hashable {
     var blocks: [HGDetailBlock] = []
     /// Optional secondary list items returned by `detail({ mode: "list", items })`.
     var nestedItems: [HGSeries] = []
+
+    /// Effective scheduled release timestamp (epoch seconds): prefers `releaseTime`, falls back to parsing `"预计 YYYY-MM-DD 上线"` from `episodeLabel`.
+    var effectiveReleaseTime: Int {
+        if releaseTime > 0 { return releaseTime }
+        return Self.parseReleaseDateFromLabel(episodeLabel)
+    }
+
+    var isUpcoming: Bool {
+        guard episodes.isEmpty else { return false }
+        let ts = effectiveReleaseTime
+        if ts > Int(Date().timeIntervalSince1970) { return true }
+        return episodeLabel.contains("预约") || episodeLabel.contains("暂未上线")
+    }
+
+    var releaseDateLabel: String? {
+        let ts = effectiveReleaseTime
+        guard ts > 0 else { return nil }
+        let cal = Calendar.current
+        let date = Date(timeIntervalSince1970: TimeInterval(ts))
+        let comps = cal.dateComponents([.year, .month, .day], from: date)
+        let nowYear = cal.component(.year, from: Date())
+        guard let y = comps.year, let m = comps.month, let d = comps.day else { return nil }
+        return y == nowYear ? "预计 \(m) 月 \(d) 日上线" : "预计 \(y) 年 \(m) 月 \(d) 日上线"
+    }
+
+    static func parseReleaseDateFromLabel(_ label: String) -> Int {
+        guard let r = label.range(of: #"\b(20\d{2})-(\d{1,2})-(\d{1,2})\b"#, options: .regularExpression) else { return 0 }
+        let parts = label[r].split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return 0 }
+        var comps = DateComponents()
+        comps.year = parts[0]; comps.month = parts[1]; comps.day = parts[2]; comps.hour = 10; comps.minute = 0
+        guard let d = Calendar.current.date(from: comps) else { return 0 }
+        return Int(d.timeIntervalSince1970)
+    }
 }
 
 /// A celebrity (actor) from a plugin or catalog source. `pluginID` identifies which plugin owns `id`.

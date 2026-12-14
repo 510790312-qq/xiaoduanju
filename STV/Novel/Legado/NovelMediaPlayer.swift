@@ -582,7 +582,21 @@ final class NovelAudioEngine: ObservableObject {
 
 /// 54pt liquid-glass floating mini bar matching `MusicMiniPlayerBar` so users can control,
 /// reopen, or explicitly stop background audiobook playback after closing the full-screen player.
+private struct NovelMiniBarChromeModifier: ViewModifier {
+    let embedded: Bool
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if embedded {
+            content.onGlassSurface(true)
+        } else {
+            content.ymDockSurface(Capsule(style: .continuous))
+        }
+    }
+}
+
 struct NovelAudioMiniPlayerBar: View {
+    /// True when hosted inside iOS 26+ `.tabViewBottomAccessory`: skip outer glass capsule to avoid glass-on-glass.
+    var embeddedInTabAccessory: Bool = false
     @ObservedObject private var engine = NovelAudioEngine.shared
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -660,10 +674,10 @@ struct NovelAudioMiniPlayerBar: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("停止听书")
             }
-            .padding(.leading, 8)
-            .padding(.trailing, 10)
-            .frame(height: 54)
-            .ymDockSurface(Capsule(style: .continuous))
+            .padding(.leading, embeddedInTabAccessory ? 10 : 8)
+            .padding(.trailing, embeddedInTabAccessory ? 10 : 10)
+            .frame(height: embeddedInTabAccessory ? 48 : 54)
+            .modifier(NovelMiniBarChromeModifier(embedded: embeddedInTabAccessory))
             .offset(x: reduceMotion ? 0 : dragX)
             .gesture(
                 DragGesture(minimumDistance: 16)

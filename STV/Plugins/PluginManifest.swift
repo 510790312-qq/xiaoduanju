@@ -30,6 +30,8 @@ struct PluginManifest: Codable, Hashable {
         var storage: Bool?
         var login: Bool?
         var cookieShare: [CookieShareRule]?
+        /// Optional proxy policy: `"system"` (default) or `"direct"` (bypass system/app proxy).
+        var proxy: String?
     }
     struct Setting: Codable, Hashable, Identifiable {
         var key: String
@@ -95,6 +97,7 @@ struct PluginManifest: Codable, Hashable {
     var allowsStorage: Bool { permissions.storage ?? false }
     var allowsLogin: Bool { permissions.login ?? false }
     var cookieShareRules: [Permissions.CookieShareRule] { permissions.cookieShare ?? [] }
+    var prefersDirect: Bool { permissions.proxy?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "direct" }
 
     static func decode(_ data: Data) throws -> PluginManifest {
         if let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let c = o["compat"] as? String, c != "idj1" {
@@ -131,6 +134,12 @@ struct PluginManifest: Codable, Hashable {
                 if !httpPolicy.allows(h) { p.append("loginUrl 域名未在 permissions.http 中声明：\(h)") }
             } else {
                 p.append("loginUrl 必须是合法的 https 地址")
+            }
+        }
+        if let pxy = permissions.proxy?.trimmingCharacters(in: .whitespacesAndNewlines), !pxy.isEmpty {
+            let norm = pxy.lowercased()
+            if norm != "system" && norm != "direct" {
+                p.append("permissions.proxy 只能是 system 或 direct：\(pxy)")
             }
         }
         if !cookieShareRules.isEmpty {
