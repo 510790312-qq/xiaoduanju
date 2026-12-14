@@ -10,6 +10,7 @@ import '../theme/doodle_kit.dart';
 import '../theme/idj_theme.dart';
 import '../theme/skeleton_kit.dart';
 import '../widgets/desktop_chrome.dart';
+import '../widgets/hero_poster_module.dart';
 import '../widgets/pc_management_dialogs.dart';
 
 // ==================== 1. TVBox & Live TV (with Fullscreen Immersive Theater Mode) ====================
@@ -238,6 +239,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
   bool _vodLoadingMore = false;
   String? _vodError;
   String? _vodLoadedKey;
+  int _vodHeroIdx = 0;
   int _vodGen = 0;
   bool _immersiveHudVisible = true;
   bool _immersiveChannelDrawer = false;
@@ -390,16 +392,39 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     unawaited(_loadVodHome(site));
   }
 
+  void _resetVodScroll() {
+    if (_vodScrollCtrl.hasClients) _vodScrollCtrl.jumpTo(0);
+  }
+
+  /// 焦点海报数据：复用当前已加载列表（站点推荐/当前分类）前 5 条
+  /// 有封面者，不额外发请求；无封面数据时为空，海报模块不显示。
+  List<MediaItem> _vodHeroPicks() {
+    final seen = <String>{};
+    final picks = <MediaItem>[];
+    for (final item in _vodItems) {
+      if (item.cover.isEmpty || !seen.add(item.id)) continue;
+      picks.add(item);
+      if (picks.length >= 5) break;
+    }
+    return picks;
+  }
+
+  String get _vodRelatedNote => _vodQuery.isNotEmpty
+      ? '搜索结果'
+      : _vodCategories.where((cat) => cat.id == _vodCatId).firstOrNull?.name ?? '';
+
   Future<void> _loadVodHome(MacCmsSite site) async {
     final ctrl = widget.ctrl;
     if (ctrl.core == null) return;
     final gen = ++_vodGen;
+    _resetVodScroll();
     setState(() {
       _vodLoading = true;
       _vodError = null;
       _vodQuery = '';
       _vodPage = 1;
       _vodHasMore = false;
+      _vodHeroIdx = 0;
     });
     try {
       final res = await ctrl.core!.invoke('plugin.home', {'pluginId': site.key})
@@ -437,12 +462,14 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     final ctrl = widget.ctrl;
     if (ctrl.core == null) return;
     final g = gen ?? ++_vodGen;
+    if (gen == null) _resetVodScroll();
     setState(() {
       _vodCatId = catId;
       _vodQuery = '';
       _vodPage = 1;
       _vodLoading = true;
       _vodError = null;
+      _vodHeroIdx = 0;
     });
     try {
       final res = await ctrl.core!.invoke('plugin.category', {
@@ -477,11 +504,13 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
       return;
     }
     final gen = ++_vodGen;
+    _resetVodScroll();
     setState(() {
       _vodQuery = q;
       _vodPage = 1;
       _vodLoading = true;
       _vodError = null;
+      _vodHeroIdx = 0;
     });
     try {
       final res = await ctrl.core!.invoke('plugin.search', {
@@ -1453,7 +1482,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     );
   }
 
-  Widget _buildVodPane(IdjColors c, AppController ctrl, List<MacCmsSite> sites) {
+  Widget _buildVodPane(IdjColors c, AppController ctrl, List<MacCmsSite> sites, IdjLayoutMetrics metrics) {
     if (sites.isEmpty) {
       final configId = _selectedConfigId(ctrl);
       final hasAdultHidden =
@@ -1462,28 +1491,31 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
             (s) => s.belongsToConfig(configId) && s.adult && !s.hide,
           ) &&
           !ctrl.settings.showAdult;
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              hasAdultHidden
+      return Padding(
+        padding: EdgeInsets.only(left: metrics.contentLeft, right: metrics.contentRight, bottom: 24),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                hasAdultHidden
                   ? '当前配置的点播站点均为成人站点，已按成人内容开关隐藏'
                   : configId == null
                       ? '暂无点播站点，点击下方按钮导入 TVBox 配置，或直接拖入 .json 文件'
                       : '当前配置「${_configName(ctrl, configId)}」没有点播站点，可打开菜单切换其他配置，或再导入带 sites 的 TVBox 配置',
-              style: TextStyle(color: c.secondary, fontSize: 14),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 14),
-            YMAsyncButton(
-              label: '导入直播源 / TVBox',
-              icon: Icons.add_rounded,
-              filled: true,
-              height: 38,
-              onPressed: _openAddLiveDialog,
-            ),
-          ],
+                style: TextStyle(color: c.secondary, fontSize: 14),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 14),
+              YMAsyncButton(
+                label: '导入直播源 / TVBox',
+                icon: Icons.add_rounded,
+                filled: true,
+                height: 38,
+                onPressed: _openAddLiveDialog,
+              ),
+            ],
+          ),
         ),
       );
     }
@@ -1497,59 +1529,114 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
       });
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (site == null)
-          Expanded(
-            child: Center(
-              child: Text(
-                '当前配置没有桌面端可用的点播站点；\nCMS / T4 / JAR / Python / JS 站点可在桌面端直接浏览播放',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: c.secondary, fontSize: 13.5, height: 1.6),
+    if (site == null) {
+      return Padding(
+        padding: EdgeInsets.only(left: metrics.contentLeft, right: metrics.contentRight, bottom: 24),
+        child: Center(
+          child: Text(
+            '当前配置没有桌面端可用的点播站点；\nCMS / T4 / JAR / Python / JS 站点可在桌面端直接浏览播放',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: c.secondary, fontSize: 13.5, height: 1.6),
+          ),
+        ),
+      );
+    }
+
+    // 网站条下方、分类/海报墙上方加首页同款焦点推荐海报模块
+    // （共享 HeroPosterModule，样式尺寸交互与首页一致），数据取
+    // 当前列表前 5 条有封面者，不额外发请求；搜索结果态不显示，
+    // 无封面数据不显示。整页滚动，海报随页面滚走（同首页）。
+    final heroPicks = _vodQuery.isEmpty ? _vodHeroPicks() : const <MediaItem>[];
+    final showCats = _vodQuery.isEmpty && _vodCategories.isNotEmpty;
+    return LayoutBuilder(
+      builder: (_, box) {
+        final contentW = box.maxWidth - metrics.contentLeft - metrics.contentRight;
+        return CustomScrollView(
+          controller: _vodScrollCtrl,
+          slivers: [
+            if (heroPicks.isNotEmpty)
+              SliverToBoxAdapter(
+                child: HeroPosterModule(
+                  picks: heroPicks,
+                  activeIdx: _vodHeroIdx,
+                  viewportWidth: box.maxWidth,
+                  leftInset: metrics.contentLeft,
+                  sourceName: site.name,
+                  onSelect: (i) => setState(() => _vodHeroIdx = i),
+                  onPlay: ctrl.openMedia,
+                  onOpenDetail: (item) => ctrl.openDetail(
+                    item,
+                    relatedItems: _vodItems,
+                    relatedNote: _vodRelatedNote,
+                  ),
+                  isFavorited: (item) => ctrl.isFavorited(item.sid),
+                  onToggleFavorite: ctrl.toggleFavoriteItem,
+                ),
               ),
-            ),
-          )
-        else ...[
-          // 当前站名行已删除（站名在上方网站条高亮、搜索词在顶栏
-          // 搜索框，刷新/清除搜索也在顶栏搜索框后面），分类与
-          // 海报墙直接上移贴近网站条。
-          if (_vodQuery.isEmpty && _vodCategories.isNotEmpty) ...[
-            HorizontalWheelScrollView(
-              height: 32,
-              child: Row(
-                children: [
-                  for (final cat in _vodCategories)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: YMControlSurface(
-                        radius: 999,
-                        focused: cat.id == _vodCatId,
-                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-                        onTap: () => _loadVodCategory(site, cat.id),
-                        child: Text(
-                          cat.name,
-                          style: TextStyle(
-                            color: cat.id == _vodCatId ? c.accent : c.secondary,
-                            fontSize: 12,
+            if (showCats)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    metrics.contentLeft,
+                    heroPicks.isNotEmpty ? 14 : 4,
+                    metrics.contentRight,
+                    12,
+                  ),
+                  child: HorizontalWheelScrollView(
+                    height: 32,
+                    child: Row(
+                      children: [
+                        for (final cat in _vodCategories)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: YMControlSurface(
+                              radius: 999,
+                              focused: cat.id == _vodCatId,
+                              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                              onTap: () => _loadVodCategory(site, cat.id),
+                              child: Text(
+                                cat.name,
+                                style: TextStyle(
+                                  color: cat.id == _vodCatId ? c.accent : c.secondary,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
+                      ],
                     ),
-                ],
+                  ),
+                ),
               ),
+            ..._buildVodGridSlivers(
+              c,
+              ctrl,
+              site,
+              metrics,
+              contentW,
+              showCats ? 0 : (heroPicks.isNotEmpty ? 14 : 4),
             ),
-            const SizedBox(height: 12),
           ],
-          Expanded(child: _buildVodGrid(c, ctrl, site)),
-        ],
-      ],
+        );
+      },
     );
   }
 
-  Widget _buildVodGrid(IdjColors c, AppController ctrl, MacCmsSite site) {
+  List<Widget> _buildVodGridSlivers(
+    IdjColors c,
+    AppController ctrl,
+    MacCmsSite site,
+    IdjLayoutMetrics metrics,
+    double contentW,
+    double topPadding,
+  ) {
     if (_vodLoading && _vodItems.isEmpty) {
-      return Center(
+      return [
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: Padding(
+            padding: EdgeInsets.only(left: metrics.contentLeft, right: metrics.contentRight, bottom: 24),
+            child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1565,10 +1652,18 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
             ],
           ],
         ),
-      );
+            ),
+          ),
+        ),
+      ];
     }
     if (_vodError != null && _vodItems.isEmpty) {
-      return Center(
+      return [
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: Padding(
+            padding: EdgeInsets.only(left: metrics.contentLeft, right: metrics.contentRight, bottom: 24),
+            child: Center(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 32),
           child: Column(
@@ -1596,11 +1691,19 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
             ],
           ),
         ),
-      );
+            ),
+          ),
+        ),
+      ];
     }
     if (_vodItems.isEmpty) {
       final onlyLatest = _vodCategories.length <= 1;
-      return Center(
+      return [
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: Padding(
+            padding: EdgeInsets.only(left: metrics.contentLeft, right: metrics.contentRight, bottom: 24),
+            child: Center(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 32),
           child: Column(
@@ -1634,22 +1737,24 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
             ],
           ),
         ),
-      );
+            ),
+          ),
+        ),
+      ];
     }
-    return LayoutBuilder(
-      builder: (_, box) {
-        final cols = (box.maxWidth / 168).floor().clamp(3, 9);
-        return GridView.builder(
-          controller: _vodScrollCtrl,
-          padding: const EdgeInsets.only(bottom: 24),
+    final cols = (contentW / 168).floor().clamp(3, 9);
+    return [
+      SliverPadding(
+        padding: EdgeInsets.fromLTRB(metrics.contentLeft, topPadding, metrics.contentRight, 24),
+        sliver: SliverGrid(
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: cols,
             crossAxisSpacing: 14,
             mainAxisSpacing: 16,
             childAspectRatio: 0.58,
           ),
-          itemCount: _vodItems.length + (_vodHasMore || _vodLoadingMore ? 1 : 0),
-          itemBuilder: (_, i) {
+          delegate: SliverChildBuilderDelegate(
+            (_, i) {
             if (i >= _vodItems.length) {
               return Center(
                 child: _vodLoadingMore
@@ -1670,9 +1775,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                 onTap: () => ctrl.openDetail(
                   item,
                   relatedItems: _vodItems,
-                  relatedNote: _vodQuery.isNotEmpty
-                      ? '搜索结果'
-                      : _vodCategories.where((cat) => cat.id == _vodCatId).firstOrNull?.name ?? '',
+                  relatedNote: _vodRelatedNote,
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1734,10 +1837,12 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                 ),
               ),
             );
-          },
-        );
-      },
-    );
+            },
+            childCount: _vodItems.length + (_vodHasMore || _vodLoadingMore ? 1 : 0),
+          ),
+        ),
+      ),
+    ];
   }
 
   /// 直播源条：与 ☰ 菜单图标同一行（页面顶部），左缘对齐顶栏
@@ -1808,15 +1913,17 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
     List<String> groups,
     String? activeGroup,
     List<TvChannel> filtered,
+    IdjLayoutMetrics metrics,
   ) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-            const SizedBox(height: 2),
             Expanded(
               child: liveSrc == null
-                  ? Center(
-                      child: Column(
+                  ? Padding(
+                      padding: EdgeInsets.only(left: metrics.contentLeft),
+                      child: Center(
+                        child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
@@ -1834,17 +1941,22 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                             onPressed: _openAddLiveDialog,
                           ),
                         ],
+                        ),
                       ),
                     )
                   : Row(
                       children: [
                         // Left 300px Channel Groups + Channel List
                         SizedBox(
-                          width: 300,
+                          width: metrics.contentLeft + 300,
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              HorizontalWheelScrollView(
+                              // 类目栏左缘对齐顶栏 logo、上贴直播源条
+                              // （外层间距已收小）；频道列表仍避开左侧导航栏。
+                              Padding(
+                                padding: EdgeInsets.only(left: metrics.logoLeft),
+                                child: HorizontalWheelScrollView(
                                 height: 32,
                                 child: Row(
                                   children: groups.map((g) {
@@ -1861,10 +1973,13 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                                     );
                                   }).toList(),
                                 ),
+                                ),
                               ),
                               const SizedBox(height: 12),
                               Expanded(
-                                child: _loadingLiveId == liveSrc.id
+                                child: Padding(
+                                  padding: EdgeInsets.only(left: metrics.contentLeft),
+                                  child: _loadingLiveId == liveSrc.id
                                     ? Center(
                                         child: Column(
                                           mainAxisSize: MainAxisSize.min,
@@ -1930,6 +2045,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                                               );
                                             },
                                           ),
+                                ),
                               ),
                             ],
                           ),
@@ -2489,15 +2605,16 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
       focusNode: _focusNode,
       onKeyEvent: (n, e) => _handleKey(n, e, filtered),
       child: Padding(
-        // 左缩进不在此处统一给：顶部网站条行左缘对齐顶栏 logo
-        // 左缘（metrics.logoLeft，与首页文件夹条同一对齐线），
-        // 下方内容仍用 contentLeft 避开左侧悬浮导航栏。
-        padding: EdgeInsets.fromLTRB(0, metrics.titlebarHeight + 2, IdjLayout.contentRight, 24),
+        // 左右/下缩进不在此处统一给：顶部网站条行左缘对齐顶栏
+        // logo 左缘（metrics.logoLeft，与首页文件夹条同一对齐线）；
+        // 点播海报模块全幅、分类/海报墙与直播频道/监视器在各自
+        // 面板内用 contentLeft 避开左侧悬浮导航栏。
+        padding: EdgeInsets.only(top: metrics.titlebarHeight + 2),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Padding(
-              padding: EdgeInsets.only(left: metrics.logoLeft),
+              padding: EdgeInsets.only(left: metrics.logoLeft, right: IdjLayout.contentRight),
               child: Row(
                 children: [
                   Expanded(
@@ -2535,14 +2652,15 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                 ],
               ),
             ),
-            const SizedBox(height: 8),
+            // 点播海报/直播类目栏上贴网站条，只留 4 间距。
+            const SizedBox(height: 4),
             Expanded(
-              child: Padding(
-                padding: const EdgeInsets.only(left: IdjLayout.contentLeft),
-                child: mode == 0
-                    ? _buildVodPane(c, ctrl, vodSites)
-                    : _buildLivePane(c, ctrl, liveSources, liveSrc, groups, activeGroup, filtered),
-              ),
+              child: mode == 0
+                  ? _buildVodPane(c, ctrl, vodSites, metrics)
+                  : Padding(
+                      padding: const EdgeInsets.only(right: IdjLayout.contentRight, bottom: 24),
+                      child: _buildLivePane(c, ctrl, liveSources, liveSrc, groups, activeGroup, filtered, metrics),
+                    ),
             ),
           ],
         ),
