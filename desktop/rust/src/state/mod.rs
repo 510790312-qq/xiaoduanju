@@ -1,4 +1,4 @@
-use crate::jar_runtime::{JarProxyReply, JarRuntime};
+use crate::jar_runtime::{DetailHint, JarProxyReply, JarRuntime};
 use crate::library::{read_file_bytes, LibraryStore};
 use crate::maccms_tvbox::{
     cms_site_key, extract_tvbox_depot_urls, normalize_maccms_api, parse_live_channels,
@@ -833,7 +833,15 @@ impl CoreEngine {
             "plugin.detail" => {
                 let pid = str_p("pluginId");
                 let id = str_p("id");
-                self.run_detail(&pid, &id).await
+                // The clicked list item's fields: direct-play XBPQ
+                // sites have no detail page, so without these the
+                // detail comes back coverless with a generic title.
+                let hint = DetailHint {
+                    title: str_p("title"),
+                    cover: str_p("cover"),
+                    remarks: str_p("remarks"),
+                };
+                self.run_detail(&pid, &id, &hint).await
             }
             "plugin.play" => {
                 let pid = str_p("pluginId");

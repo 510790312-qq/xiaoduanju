@@ -2,6 +2,7 @@ use super::helpers::{
     infer_actor_gender, opt_str_field, parse_danmaku_value, parse_danmaku_xml, str_field, str_vec,
 };
 use super::CoreEngine;
+use crate::jar_runtime::DetailHint;
 use crate::crypto_host::decode_bytes;
 use crate::maccms_tvbox::{
     maccms_category, maccms_detail, maccms_home, maccms_search, t4_category, t4_detail, t4_home,
@@ -570,11 +571,16 @@ impl CoreEngine {
         }))
     }
 
-    pub(super) async fn run_detail(&self, pid: &str, id: &str) -> Result<Value, (String, String)> {
+    pub(super) async fn run_detail(
+        &self,
+        pid: &str,
+        id: &str,
+        hint: &DetailHint,
+    ) -> Result<Value, (String, String)> {
         if let Some(site) = self.vod_site(pid) {
             let site = site?;
             let result = if site.kind == "jar" {
-                self.jar.detail(&site, id).await
+                self.jar.detail_with_hint(&site, id, hint).await
             } else if site.kind == "t4" {
                 t4_detail(&site, id).await
             } else {
@@ -582,6 +588,17 @@ impl CoreEngine {
             };
             return result
                 .map(|mut r| {
+                    // Same empty-field backfill as the jar path, for
+                    // t4/maccms details missing vod_pic/vod_name/简介.
+                    if r.title.trim().is_empty() {
+                        r.title = hint.title.trim().to_string();
+                    }
+                    if r.cover.trim().is_empty() {
+                        r.cover = hint.cover.trim().to_string();
+                    }
+                    if r.desc.trim().is_empty() {
+                        r.desc = hint.remarks.trim().to_string();
+                    }
                     r.cover = self.proxy_plain_external_image_if_needed(&r.cover);
                     json!(r)
                 })
@@ -967,11 +984,37 @@ impl CoreEngine {
                 } else {
                     "mp4"
                 };
+                // Route header-carrying (or app-proxied) streams through the
+                // local proxy like plugin streams: Dart drops httpHeaders for
+                // loopback URLs and the proxy injects the rule headers on
+                // every upstream request (master/variant playlist reloads,
+                // init segment and media segments alike). Handing the raw URL
+                // plus headers to libmpv instead leaves header delivery to
+                // mpv/ffmpeg HLS internals, which live playlists with a
+                // 2-3 segment window do not survive when a reload or segment
+                // request goes out without (or with mangled) headers.
+                let lower_url = url.to_ascii_lowercase();
+                let is_remote_http =
+                    lower_url.starts_with("http://") || lower_url.starts_with("https://");
+                let proxied_url = if !local_proxy
+                    && is_remote_http
+                    && (!headers.is_empty()
+                        || crate::net_proxy::should_proxy_external_streams())
+                {
+                    self.proxy.register_stream(ProxyTicket {
+                        url: url.clone(),
+                        headers: headers.clone(),
+                        format: fmt.into(),
+                        ..Default::default()
+                    })
+                } else {
+                    url.clone()
+                };
                 return Ok(json!(PlayResult {
                     streams: vec![StreamItem {
                         name: "默认画质".into(),
-                        url: url.clone(),
-                        proxied_url: Some(url),
+                        url,
+                        proxied_url: Some(proxied_url),
                         format: fmt.into(),
                         headers,
                         key: None,

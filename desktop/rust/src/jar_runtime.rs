@@ -372,6 +372,36 @@ impl ProcPool {
     }
 }
 
+/// List-item fields the UI already has when opening a detail.
+/// 直接播放 (direct-play) XBPQ rules have no detail page at all —
+/// the list link is the stream address — so the engine can only
+/// synthesize a bare detail (generic title, no cover/desc) unless
+/// the clicked item's title/cover/副标题 travel with the request.
+/// The same backfill covers rule/spider details that come back
+/// with empty vod_pic/vod_name/vod_content.
+#[derive(Debug, Clone, Default)]
+pub struct DetailHint {
+    pub title: String,
+    pub cover: String,
+    pub remarks: String,
+}
+
+/// Fill only the fields the detail itself left empty (or generic:
+/// the direct-play branch's 直播， the rule parser's 详情 fallback);
+/// a real detail title/cover/desc always wins over the list item.
+fn apply_detail_hint(detail: &mut MediaDetail, hint: &DetailHint) {
+    let title = hint.title.trim();
+    if !title.is_empty() && matches!(detail.title.trim(), "" | "直播" | "详情") {
+        detail.title = title.to_string();
+    }
+    if detail.cover.trim().is_empty() && !hint.cover.trim().is_empty() {
+        detail.cover = hint.cover.trim().to_string();
+    }
+    if detail.desc.trim().is_empty() && !hint.remarks.trim().is_empty() {
+        detail.desc = hint.remarks.trim().to_string();
+    }
+}
+
 pub struct JarRuntime {
     data_dir: PathBuf,
     proxy_port: u16,
@@ -1705,9 +1735,22 @@ impl JarRuntime {
         site: &MacCmsSite,
         vod_id: &str,
     ) -> Result<MediaDetail, String> {
+        self.detail_with_hint(site, vod_id, &DetailHint::default())
+            .await
+    }
+
+    pub async fn detail_with_hint(
+        self: &Arc<Self>,
+        site: &MacCmsSite,
+        vod_id: &str,
+        hint: &DetailHint,
+    ) -> Result<MediaDetail, String> {
         let engine_diag = if Self::is_xbpq_site(site) {
             match self.engine_detail(site, vod_id).await {
-                Ok(detail) => return Ok(detail),
+                Ok(mut detail) => {
+                    apply_detail_hint(&mut detail, hint);
+                    return Ok(detail);
+                }
                 Err(diag) => Some(diag),
             }
         } else {
@@ -1757,6 +1800,7 @@ impl JarRuntime {
         // Episode ids are opaque spider tokens resolved via playerContent.
         let mut detail = detail_from_vod(site, vod_id, first, true);
         detail.cover = self.rewrite_cover(site, &detail.cover);
+        apply_detail_hint(&mut detail, hint);
         Ok(detail)
     }
 
@@ -7812,6 +7856,70 @@ mod tests {
         assert_eq!(category.items.len(), 2, "{:?}", category.items);
         assert_eq!(category.items[0].title, "接口主播甲");
         assert!(category.items[0].cover.ends_with("/i1.jpg"));
+    }
+
+    #[tokio::test]
+    async fn direct_play_detail_carries_list_item_hint() {
+        // 直接播放 rule: no detail page exists, the list link is the
+        // stream. Without the clicked item's fields the synthesized
+        // detail was title=直播 with empty cover/desc.
+        let rule = json!({
+            "主页url": "https://example.com",
+            "分类": "女主播$girls",
+            "分类url": "{{主页url}}/api/models?tag={cateId}&offset={catePg}",
+            "数组": "j:models",
+            "标题": "j:username",
+            "图片": "j:snapshotUrl",
+            "副标题": "j:gender",
+            "直接播放": "1"
+        })
+        .to_string();
+        let site = MacCmsSite {
+            key: "tv_xbpq_direct".to_string(),
+            name: "Chat直播(XBPQ)".to_string(),
+            api: "csp_XBPQ".to_string(),
+            kind: "jar".to_string(),
+            ext: rule,
+            ..Default::default()
+        };
+        let runtime = Arc::new(JarRuntime::new(
+            std::env::temp_dir().join("idj-xbpq-direct-test"),
+            0,
+            None,
+        ));
+        let hint = DetailHint {
+            title: "主播甲".to_string(),
+            cover: "https://example.com/cover/1.webp".to_string(),
+            remarks: "♀️女性 ...👀观众:538".to_string(),
+        };
+        let detail = runtime
+            .detail_with_hint(&site, "https://example.com/live/1.m3u8", &hint)
+            .await
+            .expect("direct detail");
+        assert_eq!(detail.title, "主播甲");
+        assert_eq!(detail.cover, "https://example.com/cover/1.webp");
+        assert_eq!(detail.desc, "♀️女性 ...👀观众:538");
+        assert_eq!(detail.lines.len(), 1);
+        assert_eq!(detail.lines[0].episodes[0].id, "https://example.com/live/1.m3u8");
+
+        // No hint keeps the old generic shape; a real detail's own
+        // fields are never overridden by the hint.
+        let bare = runtime
+            .detail(&site, "https://example.com/live/1.m3u8")
+            .await
+            .expect("direct detail without hint");
+        assert_eq!(bare.title, "直播");
+        assert!(bare.cover.is_empty() && bare.desc.is_empty());
+        let mut real = MediaDetail {
+            title: "详情页标题".to_string(),
+            cover: "https://example.com/real.jpg".to_string(),
+            desc: "详情页简介".to_string(),
+            ..Default::default()
+        };
+        apply_detail_hint(&mut real, &hint);
+        assert_eq!(real.title, "详情页标题");
+        assert_eq!(real.cover, "https://example.com/real.jpg");
+        assert_eq!(real.desc, "详情页简介");
     }
 
     #[tokio::test]

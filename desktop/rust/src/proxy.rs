@@ -1276,14 +1276,18 @@ impl ProxyServer {
                     };
                     let text = String::from_utf8_lossy(&decoded);
                     let rw = rewrite_m3u8(&text, &final_url, srv.port, &token, effective_hls_key.as_deref());
-                    srv.hls_cache.write().insert(token.clone(), rw.clone());
+                    if hls_playlist_cacheable(&text) {
+                        srv.hls_cache.write().insert(token.clone(), rw.clone());
+                    }
                     rw
                 };
 
-                // Prefetch first 3 media segments into seg_cache
+                // Prefetch first 3 media segments into seg_cache. Playlist
+                // lines (`&pl=1` variant/media playlists) are excluded:
+                // caching one would freeze live reloads on a stale window.
                 let seg_urls: Vec<String> = rewritten
                     .lines()
-                    .filter(|l| l.contains("/seg/") && l.contains("?u="))
+                    .filter(|l| l.contains("/seg/") && l.contains("?u=") && !l.contains("&pl=1"))
                     .filter_map(|l| {
                         let idx = l.find("?u=")?;
                         let encoded = &l[idx + 3..];
@@ -1295,7 +1299,7 @@ impl ProxyServer {
                     .collect();
 
                 for su in seg_urls {
-                    if !is_safe_playback_url(&su, false) {
+                    if is_playlist_segment_url(&su) || !is_safe_playback_url(&su, false) {
                         continue;
                     }
                     let cache_key = format!("{}|{}", token, su);
@@ -1325,7 +1329,10 @@ impl ProxyServer {
                         .unwrap_or("video/mp2t")
                         .to_string();
                     let Ok(raw) = resp.bytes().await else { continue };
-                    if raw.len() > 16 * 1024 * 1024 {
+                    if raw.len() > 16 * 1024 * 1024
+                        || ct.to_ascii_lowercase().contains("mpegurl")
+                        || raw.starts_with(b"#EXTM3U")
+                    {
                         continue;
                     }
                     let lower_u = su.to_ascii_lowercase();
@@ -1693,7 +1700,9 @@ async fn handle_stream(
         };
         let text = String::from_utf8_lossy(&decoded);
         let rewritten = rewrite_m3u8(&text, &final_url, srv.port, &token, effective_hls_key.as_deref());
-        srv.hls_cache.write().insert(token.clone(), rewritten.clone());
+        if hls_playlist_cacheable(&text) {
+            srv.hls_cache.write().insert(token.clone(), rewritten.clone());
+        }
         srv.clear_stream_error(&token);
         return Response::builder()
             .status(StatusCode::OK)
@@ -2084,7 +2093,10 @@ async fn handle_segment(
             .unwrap();
     }
     let seg_cache_key = format!("{}|{}", token, q.u);
-    if incoming.get(header::RANGE).is_none() {
+    // Playlists always go upstream: serving a cached variant/media
+    // playlist would freeze a live stream on its first segment window.
+    let is_playlist_target = q.pl == Some(1) || is_playlist_segment_url(&q.u);
+    if !is_playlist_target && incoming.get(header::RANGE).is_none() {
         let cached_seg = { srv.seg_cache.write().get_cloned(&seg_cache_key) };
         if let Some((cached_ct, cached_bytes)) = cached_seg {
             return Response::builder()
@@ -2428,6 +2440,20 @@ fn rewrite_uri_attribute(line: &str, base: &Url, port: u16, token: &str, is_play
     line.to_string()
 }
 
+/// Only a finished (VOD) playlist may be cached: a live media playlist
+/// (no `#EXT-X-ENDLIST`, often a 2-3 segment sliding window) or a master
+/// playlist pointing at one must be re-fetched on every reload, otherwise
+/// the player exhausts the frozen window and stops seconds in.
+fn hls_playlist_cacheable(text: &str) -> bool {
+    text.contains("#EXT-X-ENDLIST")
+}
+
+/// True when a `/seg` target is itself a playlist (variant/media), which
+/// must never be served from (or stored in) the immutable segment cache.
+fn is_playlist_segment_url(url: &str) -> bool {
+    url.to_ascii_lowercase().contains(".m3u8")
+}
+
 fn rewrite_m3u8(text: &str, base: &Url, port: u16, token: &str, hls_key_override: Option<&str>) -> String {
     let mut out = String::with_capacity(text.len() + 256);
     let mut expect_playlist = false;
@@ -2706,6 +2732,25 @@ seg001.m4s
             out_media.contains("seg001.m4s"),
             "segment URL must be resolved & encoded:\n{out_media}"
         );
+    }
+
+    #[test]
+    fn live_playlists_are_never_cached_but_vod_playlists_are() {
+        // Live media playlist: sliding window, no ENDLIST.
+        let live = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:42\n\
+                    #EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2.0,\nseg42.mp4\n#EXTINF:2.0,\nseg43.mp4\n";
+        assert!(!hls_playlist_cacheable(live));
+        // Master playlist has no ENDLIST either; its variant URLs may rotate.
+        let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nvariant/index.m3u8\n";
+        assert!(!hls_playlist_cacheable(master));
+        // Finished VOD playlist is immutable and stays cacheable.
+        let vod = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg0.ts\n#EXT-X-ENDLIST\n";
+        assert!(hls_playlist_cacheable(vod));
+
+        assert!(is_playlist_segment_url("https://cdn.example.com/v/index.m3u8?x=1"));
+        assert!(is_playlist_segment_url("https://cdn.example.com/v/INDEX.M3U8"));
+        assert!(!is_playlist_segment_url("https://cdn.example.com/v/seg42.mp4"));
+        assert!(!is_playlist_segment_url("https://cdn.example.com/v/init.mp4"));
     }
 
     #[test]

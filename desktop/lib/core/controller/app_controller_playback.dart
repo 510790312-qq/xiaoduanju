@@ -3,6 +3,35 @@ part of '../app_controller.dart';
 extension AppControllerPlaybackExt on AppController {
   // ==================== 42:58 Detail & Actor Profile ====================
 
+  /// Direct-play XBPQ sites have no detail page (the list link is the
+  /// stream), so the clicked item's title/cover/副标题 must travel with
+  /// the detail request or the detail renders coverless.
+  Map<String, dynamic> _detailArgs(MediaItem item) => {
+    'pluginId': item.pluginId,
+    'id': item.id,
+    'title': item.title,
+    'cover': item.cover,
+    'remarks': item.remarks.isNotEmpty ? item.remarks : (item.subtitle ?? ''),
+  };
+
+  /// Backfill empty/generic detail fields from the list item (covers
+  /// plugin sources too, which ignore the hint args above).
+  Map<String, dynamic> _detailJsonWithItemFallback(Map<String, dynamic> json, MediaItem item) {
+    final out = Map<String, dynamic>.from(json);
+    final title = (out['title'] ?? '').toString().trim();
+    if ((title.isEmpty || title == '直播' || title == '详情') && item.title.isNotEmpty) {
+      out['title'] = item.title;
+    }
+    if ((out['cover'] ?? '').toString().trim().isEmpty && item.cover.isNotEmpty) {
+      out['cover'] = item.cover;
+    }
+    final remarks = item.remarks.isNotEmpty ? item.remarks : (item.subtitle ?? '');
+    if ((out['desc'] ?? '').toString().trim().isEmpty && remarks.isNotEmpty) {
+      out['desc'] = remarks;
+    }
+    return out;
+  }
+
   Future<void> openDetail(MediaItem item) async {
     if (core == null) return;
     final isComic = item.kind == 'comic' || plugins.any((p) => p.id == item.pluginId && p.type == 'comic');
@@ -18,7 +47,7 @@ extension AppControllerPlaybackExt on AppController {
       pluginId: item.pluginId,
       title: item.title,
       cover: item.cover,
-      desc: '',
+      desc: item.remarks.isNotEmpty ? item.remarks : (item.subtitle ?? ''),
       tags: item.tags,
       actors: item.actors,
       lines: const [],
@@ -27,7 +56,7 @@ extension AppControllerPlaybackExt on AppController {
     notifyListeners();
     try {
       var detailJson =
-          await core!.invoke('plugin.detail', {'pluginId': item.pluginId, 'id': item.id}) as Map<String, dynamic>;
+          await core!.invoke('plugin.detail', _detailArgs(item)) as Map<String, dynamic>;
       final unauthMedia =
           (detailJson['unauthorizedMediaDomains'] as List?)
               ?.map((e) => e.toString().trim())
@@ -43,10 +72,10 @@ extension AppControllerPlaybackExt on AppController {
         }
         if (anyGranted) {
           detailJson =
-              await core!.invoke('plugin.detail', {'pluginId': item.pluginId, 'id': item.id}) as Map<String, dynamic>;
+              await core!.invoke('plugin.detail', _detailArgs(item)) as Map<String, dynamic>;
         }
       }
-      final detail = MediaDetail.fromJson(detailJson);
+      final detail = MediaDetail.fromJson(_detailJsonWithItemFallback(detailJson, item));
       inspectingDetail = detail;
       _backfillCoverBySid(item.pluginId, item.id, detail.cover);
     } catch (e) {
@@ -202,7 +231,7 @@ extension AppControllerPlaybackExt on AppController {
       pluginId: item.pluginId,
       title: item.title,
       cover: item.cover,
-      desc: '',
+      desc: item.remarks.isNotEmpty ? item.remarks : (item.subtitle ?? ''),
       tags: item.tags,
       actors: item.actors,
       lines: const [],
@@ -214,9 +243,9 @@ extension AppControllerPlaybackExt on AppController {
     notifyListeners();
     try {
       final detailJson =
-          await core!.invoke('plugin.detail', {'pluginId': item.pluginId, 'id': item.id}) as Map<String, dynamic>;
+          await core!.invoke('plugin.detail', _detailArgs(item)) as Map<String, dynamic>;
       if (_disposed || gen != _playGen) return;
-      activeDetail = MediaDetail.fromJson(detailJson);
+      activeDetail = MediaDetail.fromJson(_detailJsonWithItemFallback(detailJson, item));
       _backfillCoverBySid(item.pluginId, item.id, activeDetail!.cover);
       activeLineIndex = 0;
       final prev = history.where((h) => h.sid == activeDetail!.sid).firstOrNull;
