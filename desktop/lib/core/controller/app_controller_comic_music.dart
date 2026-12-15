@@ -455,7 +455,7 @@ extension AppControllerComicMusicExt on AppController {
     String sourceId = '',
     String quality = '',
   }) async {
-    if (core == null) return (alts: const [], previewFiltered: 0);
+    if (core == null) return (alts: const <Map<String, dynamic>>[], previewFiltered: 0);
     try {
       // Hard deadline: a slow/dead source must never leave the
       // 音源优选 dialog spinning (and its close button feeling dead).
@@ -477,7 +477,7 @@ extension AppControllerComicMusicExt on AppController {
         previewFiltered: (res['previewFiltered'] as num?)?.toInt() ?? 0,
       );
     } catch (_) {
-      return (alts: const [], previewFiltered: 0);
+      return (alts: const <Map<String, dynamic>>[], previewFiltered: 0);
     }
   }
 
