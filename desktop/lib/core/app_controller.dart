@@ -291,6 +291,9 @@ class AppController extends ChangeNotifier {
   MusicTrack? currentTrack;
   String currentAudioQuality = '';
   String currentAudioSource = '';
+  String currentMusicStreamUrl = '';
+  String _previewUpgradeTriedKey = '';
+  bool _previewUpgrading = false;
   bool musicPlaying = false;
   Duration musicPosition = Duration.zero;
   Duration musicDuration = Duration.zero;
@@ -453,6 +456,10 @@ class AppController extends ChangeNotifier {
         if (_disposed) return;
         musicDuration = dur;
         notifyListeners();
+        // Android parity: a ~30s stream for a full-length track is a trial
+        // clip even when the source did not mark it — auto-switch to a
+        // complete line instead of playing the preview.
+        maybeUpgradePreviewStream(dur);
       }),
     );
     _subs.add(

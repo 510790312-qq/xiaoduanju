@@ -4,8 +4,8 @@ use crate::models::{
     InstalledPlugin, MusicChart, MusicPlaylist, MusicPluginConfig, MusicResolveResult, MusicTrack, PluginType,
 };
 use crate::music_runtime::{
-    fetch_lrclib_lyrics, invoke_lx_source, invoke_musicfree, nas_fetch_tracks, nas_resolve_stream,
-    parse_lx_header,
+    fetch_lrclib_lyrics, invoke_lx_source, invoke_musicfree, lx_declared_qualities,
+    nas_fetch_tracks, nas_resolve_stream, parse_lx_header,
 };
 use crate::maccms_tvbox::parse_lenient_json;
 use crate::plugin_runtime::invoke_idj1;
@@ -119,6 +119,100 @@ fn qingtin_delegate_matches(code: &str, plugin_id: &str) -> bool {
     }
 }
 
+
+/// Classify a resolved stream as "full" | "preview" | "unknown".
+///
+/// The old code treated a missing entitlement as "full", so unauthenticated
+/// official-platform trial streams (30s) were presented as complete audio —
+/// the user reported every line in the picker playing only 30 seconds.
+/// Now only an explicit full declaration counts as full; trial markers in
+/// the entitlement/quality/url, trial flags, or a stream duration that is
+/// a small fraction of the track duration (Android parity rule) mark a
+/// preview, and everything else stays honestly "unknown".
+fn classify_stream_entitlement(
+    ent: &str,
+    quality: &str,
+    url: &str,
+    trial_flag: bool,
+    stream_dur_sec: f64,
+    expected_dur_ms: i64,
+) -> &'static str {
+    let ent_l = ent.trim().to_ascii_lowercase();
+    let q_l = quality.to_ascii_lowercase();
+    let url_l = url.to_ascii_lowercase();
+    let preview_marker = |t: &str| {
+        t.contains("preview") || t.contains("trial") || t.contains("试听")
+    };
+    if trial_flag || preview_marker(&ent_l) || preview_marker(&q_l) {
+        return "preview";
+    }
+    // Trial URLs commonly carry a path segment like /trial/ or ?trial=1;
+    // avoid matching song titles that merely contain the substring.
+    if url_l.contains("/trial/") || url_l.contains("trial=1") || url_l.contains("/preview/") {
+        return "preview";
+    }
+    let expected_sec = expected_dur_ms as f64 / 1000.0;
+    if expected_sec > 75.0
+        && (10.0..=65.0).contains(&stream_dur_sec)
+        && stream_dur_sec < expected_sec * 0.55
+    {
+        return "preview";
+    }
+    if ent_l == "full" || ent_l == "complete" {
+        return "full";
+    }
+    "unknown"
+}
+
+fn entitlement_rank(ent: &str) -> u8 {
+    match ent {
+        "full" => 0,
+        "unknown" => 1,
+        _ => 2,
+    }
+}
+
+/// MusicFree quality keys are low/standard/high/super; map the canonical
+/// quality ids (and per-source picks) onto them.
+fn musicfree_quality(quality: &str) -> &'static str {
+    match quality {
+        "low" => "low",
+        "standard" => "standard",
+        "high" | "320k" | "exhigh" => "high",
+        "super" | "lossless" | "flac" | "hires" | "flac24bit" => "super",
+        _ => "high",
+    }
+}
+
+/// LX quality ids are 128k/320k/flac/flac24bit; map canonical ids onto them
+/// and pass per-source picks through unchanged.
+fn lx_quality_id(quality: &str) -> &'static str {
+    match quality {
+        "128k" | "standard" | "low" => "128k",
+        "320k" | "high" | "exhigh" => "320k",
+        "flac" | "lossless" => "flac",
+        "flac24bit" | "hires" => "flac24bit",
+        _ => "320k",
+    }
+}
+
+fn quality_label_for(id: &str) -> String {
+    match id {
+        "standard" => "标准 128k".into(),
+        "high" => "极高 320k".into(),
+        "lossless" => "无损 FLAC".into(),
+        "hires" => "Hi-Res".into(),
+        "128k" => "标准 128k".into(),
+        "320k" => "极高 320k".into(),
+        "flac" => "无损 FLAC".into(),
+        "flac24bit" => "Hi-Res 24bit".into(),
+        "low" => "流畅".into(),
+        "super" => "无损 / 超高".into(),
+        "original" => "原流".into(),
+        other => other.to_string(),
+    }
+}
+
 impl CoreEngine {
     // ==================== Unified Music Hub ====================
 
@@ -225,11 +319,9 @@ impl CoreEngine {
             };
             let quality_label = opt_str_field(o.get("quality")).unwrap_or_else(|| "标准".to_string());
             let ent = str_field(o.get("entitlement")).to_ascii_lowercase();
-            let entitlement = if ent == "preview" || ent == "unavailable" {
-                ent
-            } else {
-                "full".to_string()
-            };
+            let entitlement =
+                classify_stream_entitlement(&ent, &quality_label, "", false, 0.0, duration_ms)
+                    .to_string();
             let mut stream_headers = HashMap::new();
             if let Some(h) = o.get("headers").and_then(|v| v.as_object()) {
                 for (k, v) in h {
@@ -1016,7 +1108,7 @@ impl CoreEngine {
                                         .unwrap_or(0)
                                         * 1000,
                                     quality_label: "标准".into(),
-                                    entitlement: "full".into(),
+                                    entitlement: "unknown".into(),
                                     raw: Some(t.clone()),
                                     ..Default::default()
                                 });
@@ -1089,6 +1181,7 @@ impl CoreEngine {
         artist: &str,
         quality: &str,
         extra_hash: &str,
+        expected_dur_ms: i64,
     ) -> Option<MusicResolveResult> {
         if !plugin.manifest.capabilities.iter().any(|c| c == "play") {
             return None;
@@ -1111,29 +1204,58 @@ impl CoreEngine {
         .await
         .ok()?;
 
+        // (url, headers, quality label, entitlement)
         let mut cands: Vec<(String, HashMap<String, String>, String, String)> = Vec::new();
+        let trial_flag = |o: &Value| -> bool {
+            o.get("trial").and_then(|v| v.as_bool()).unwrap_or(false)
+                || o.get("isTrial").and_then(|v| v.as_bool()).unwrap_or(false)
+                || o.get("preview").and_then(|v| v.as_bool()).unwrap_or(false)
+                || o.get("freeTrialInfo").map(|v| !v.is_null()).unwrap_or(false)
+        };
+        let stream_dur_sec = |o: &Value| -> f64 {
+            for key in ["trialDuration", "previewDuration", "streamDuration", "durationSec"] {
+                if let Some(d) = o.get(key).and_then(|v| v.as_f64()) {
+                    if d > 0.0 {
+                        return if d > 10_000.0 { d / 1000.0 } else { d };
+                    }
+                }
+            }
+            0.0
+        };
         let top_u = str_field(raw.get("url"));
         if !top_u.is_empty() {
-            cands.push((
-                top_u,
-                extract_headers_map(raw.get("headers")),
-                str_field(raw.get("quality")),
-                str_field(raw.get("entitlement")).to_ascii_lowercase(),
-            ));
+            let q = str_field(raw.get("quality"));
+            let ent = classify_stream_entitlement(
+                &str_field(raw.get("entitlement")),
+                &q,
+                &top_u,
+                trial_flag(&raw),
+                stream_dur_sec(&raw),
+                expected_dur_ms,
+            );
+            cands.push((top_u, extract_headers_map(raw.get("headers")), q, ent.to_string()));
         }
         if let Some(arr) = raw.get("streams").and_then(|v| v.as_array()) {
             for st in arr.iter().take(6) {
                 let u = str_field(st.get("url"));
                 if !u.is_empty() {
-                    cands.push((
-                        u,
-                        extract_headers_map(st.get("headers")),
-                        str_field(st.get("quality").or_else(|| st.get("name"))),
-                        str_field(st.get("entitlement")).to_ascii_lowercase(),
-                    ));
+                    let q = str_field(st.get("quality").or_else(|| st.get("name")));
+                    let ent = classify_stream_entitlement(
+                        &str_field(st.get("entitlement")),
+                        &q,
+                        &u,
+                        trial_flag(st),
+                        stream_dur_sec(st),
+                        expected_dur_ms,
+                    );
+                    cands.push((u, extract_headers_map(st.get("headers")), q, ent.to_string()));
                 }
             }
         }
+        // Prefer a complete stream over an unmarked one over a 30s preview:
+        // the old code returned the first candidate, which was often the
+        // trial line even when a full stream was also present.
+        cands.sort_by_key(|c| entitlement_rank(&c.3));
         for (url, headers, q, ent) in cands {
             if !is_safe_playback_url(&url, true) {
                 self.push_log(&plugin.id, "WARN", &format!("丢弃非公网/非法音乐流地址：{}", url));
@@ -1149,7 +1271,7 @@ impl CoreEngine {
                     ..Default::default()
                 }))
             };
-            let entitlement = if ent == "preview" { "preview" } else { "full" }.to_string();
+            let entitlement = ent;
             let q_label = if q.is_empty() {
                 format!("{} · {}", quality, plugin.manifest.name)
             } else {
@@ -1188,6 +1310,7 @@ impl CoreEngine {
         let artist = str_field(track.get("artist"));
         let extra_hash = str_field(track.get("extraHash"));
         let lx_platform = str_field(track.get("lxPlatform")).to_ascii_lowercase();
+        let track_dur_ms = track.get("durationMs").and_then(|v| v.as_i64()).unwrap_or(0);
 
         // Fast-path: track already includes a direct streamUrl
         let direct_url = str_field(track.get("streamUrl"));
@@ -1204,11 +1327,19 @@ impl CoreEngine {
                 }))
             };
             return Ok(json!(MusicResolveResult {
-                url: direct_url,
+                url: direct_url.clone(),
                 proxied_url: proxied,
                 headers: hdrs,
                 quality: opt_str_field(track.get("qualityLabel")).unwrap_or(quality),
-                entitlement: opt_str_field(track.get("entitlement")).unwrap_or_else(|| "full".into()),
+                entitlement: classify_stream_entitlement(
+                    &str_field(track.get("entitlement")),
+                    &str_field(track.get("qualityLabel")),
+                    &direct_url,
+                    false,
+                    0.0,
+                    track_dur_ms,
+                )
+                .to_string(),
                 actual_source: str_field(track.get("platform")),
                 cover: opt_str_field(track.get("cover"))
                     .map(|c| self.proxy_plain_external_image_if_needed(&c)),
@@ -1229,10 +1360,18 @@ impl CoreEngine {
             .cloned();
         if let Some(pl) = idj_pl {
             if let Some(res) = self
-                .resolve_idj1_music_once(&pl, &song_id, &title, &artist, &quality, &extra_hash)
+                .resolve_idj1_music_once(
+                    &pl,
+                    &song_id,
+                    &title,
+                    &artist,
+                    &quality,
+                    &extra_hash,
+                    track_dur_ms,
+                )
                 .await
             {
-                if res.entitlement == "full" {
+                if res.entitlement != "preview" {
                     return Ok(json!(res));
                 }
                 best_preview = Some(res);
@@ -1271,7 +1410,7 @@ impl CoreEngine {
                 if let Ok(res) = invoke_musicfree(
                     src.clone(),
                     "mediaSource".into(),
-                    json!({ "track": raw_track, "quality": quality }),
+                    json!({ "track": raw_track, "quality": musicfree_quality(&quality) }),
                 )
                 .await
                 {
@@ -1290,11 +1429,11 @@ impl CoreEngine {
                                 }))
                             };
                         return Ok(json!(MusicResolveResult {
-                            url,
+                            url: url.clone(),
                             proxied_url,
                             headers,
-                            quality: format!("{} · {}", quality, src.name),
-                            entitlement: "full".into(),
+                            quality: format!("{} · {}", musicfree_quality(&quality), src.name),
+                            entitlement: classify_stream_entitlement("", "", &url, false, 0.0, track_dur_ms).to_string(),
                             actual_source: src.name,
                             cover: opt_str_field(res.get("artwork").or_else(|| res.get("cover")))
                                 .map(|c| self.proxy_plain_external_image_if_needed(&c)),
@@ -1307,11 +1446,17 @@ impl CoreEngine {
                 if let Some(pl) = self.qingtin_delegate_plugin(&code, "play") {
                     if let Some(mut res) = self
                         .resolve_idj1_music_once(
-                            &pl, &song_id, &title, &artist, &quality, &extra_hash,
+                            &pl,
+                            &song_id,
+                            &title,
+                            &artist,
+                            &quality,
+                            &extra_hash,
+                            track_dur_ms,
                         )
                         .await
                     {
-                        if res.entitlement == "full" {
+                        if res.entitlement != "preview" {
                             res.actual_source = format!("青听 · {}", src.name);
                             return Ok(json!(res));
                         }
@@ -1343,12 +1488,7 @@ impl CoreEngine {
             } else {
                 "wy".to_string()
             };
-            let lx_quality = match quality.as_str() {
-                "hires" | "flac24bit" => "flac24bit",
-                "lossless" | "flac" => "flac",
-                "high" | "exhigh" | "320k" => "320k",
-                _ => "128k",
-            };
+            let lx_quality = lx_quality_id(&quality);
             let song_info = json!({
                 "songmid": song_id,
                 "id": song_id,
@@ -1367,10 +1507,10 @@ impl CoreEngine {
                 {
                     return Ok(json!(MusicResolveResult {
                         url: u.clone(),
-                        proxied_url: Some(u),
+                        proxied_url: Some(u.clone()),
                         headers: HashMap::new(),
                         quality: format!("{} · {}", lx_quality, lx.name),
-                        entitlement: "full".into(),
+                        entitlement: classify_stream_entitlement("", "", &u, false, 0.0, track_dur_ms).to_string(),
                         actual_source: lx.name,
                         cover: None,
                         album: None,
@@ -1437,10 +1577,11 @@ impl CoreEngine {
                             &pt.artist,
                             &quality,
                             pt.extra_hash.as_deref().unwrap_or(""),
+                            pt.duration_ms,
                         )
                         .await
                     {
-                        if res.entitlement == "full" {
+                        if res.entitlement != "preview" {
                             self.push_log(
                                 "music",
                                 "OK",
@@ -1492,7 +1633,7 @@ impl CoreEngine {
                         if let Ok(res) = invoke_musicfree(
                             mf.clone(),
                             "mediaSource".into(),
-                            json!({ "track": raw_item, "quality": quality }),
+                            json!({ "track": raw_item, "quality": musicfree_quality(&quality) }),
                         )
                         .await
                         {
@@ -1517,11 +1658,11 @@ impl CoreEngine {
                                     &format!("自动跨源换源成功：{} -> {}", title, mf.name),
                                 );
                                 return Ok(json!(MusicResolveResult {
-                                    url,
+                                    url: url.clone(),
                                     proxied_url,
                                     headers,
-                                    quality: format!("{} · {}", quality, mf.name),
-                                    entitlement: "full".into(),
+                                    quality: format!("{} · {}", musicfree_quality(&quality), mf.name),
+                                    entitlement: classify_stream_entitlement("", "", &url, false, 0.0, track_dur_ms).to_string(),
                                     actual_source: mf.name,
                                     cover: opt_str_field(res.get("artwork").or_else(|| res.get("cover")))
                                         .map(|c| self.proxy_plain_external_image_if_needed(&c)),
@@ -1562,6 +1703,7 @@ impl CoreEngine {
         let artist = str_field(track.get("artist"));
         let extra_hash = str_field(track.get("extraHash"));
         let lx_platform = str_field(track.get("lxPlatform")).to_ascii_lowercase();
+        let track_dur_ms = track.get("durationMs").and_then(|v| v.as_i64()).unwrap_or(0);
         let kw = if artist.is_empty() || artist == "未知歌手" {
             title.clone()
         } else {
@@ -1633,13 +1775,7 @@ impl CoreEngine {
         } else {
             "wy".to_string()
         };
-        let lx_quality = match quality.as_str() {
-            "hires" | "flac24bit" => "flac24bit",
-            "lossless" | "flac" => "flac",
-            "high" | "exhigh" | "320k" => "320k",
-            _ => "128k",
-        }
-        .to_string();
+        let lx_quality = lx_quality_id(&quality).to_string();
         let song_info = json!({
             "songmid": song_id,
             "id": song_id,
@@ -1674,7 +1810,7 @@ impl CoreEngine {
                     "url": u,
                     "proxiedUrl": u,
                     "quality": format!("{} · {}", lq, lx.name),
-                    "entitlement": "full",
+                    "entitlement": classify_stream_entitlement("", "", &u, false, 0.0, 0),
                     "title": title,
                     "artist": artist
                 }))
@@ -1691,10 +1827,17 @@ impl CoreEngine {
             let artist = artist.clone();
             let extra_hash = extra_hash.clone();
             let plugin_id = plugin_id.to_string();
+            let track_dur_ms = track_dur_ms;
             async move {
                 let probe = async {
                     let cand = if pl.id == plugin_id {
-                        Some((song_id.clone(), title.clone(), artist.clone(), extra_hash.clone()))
+                        Some((
+                            song_id.clone(),
+                            title.clone(),
+                            artist.clone(),
+                            extra_hash.clone(),
+                            track_dur_ms,
+                        ))
                     } else if !kw.is_empty()
                         && pl.manifest.capabilities.iter().any(|c| c == "search")
                     {
@@ -1721,14 +1864,15 @@ impl CoreEngine {
                                     t.title.clone(),
                                     t.artist.clone(),
                                     t.extra_hash.clone().unwrap_or_default(),
+                                    t.duration_ms,
                                 )
                             })
                     } else {
                         None
                     }?;
-                    let (cid, ct, ca, ch) = cand;
+                    let (cid, ct, ca, ch, cdur) = cand;
                     let res = self
-                        .resolve_idj1_music_once(&pl, &cid, &ct, &ca, &quality, &ch)
+                        .resolve_idj1_music_once(&pl, &cid, &ct, &ca, &quality, &ch, cdur)
                         .await?;
                     Some(json!({
                         "id": format!("alt_idj_{}_{}", pl.id, cid),
@@ -1790,7 +1934,7 @@ impl CoreEngine {
                     let res = invoke_musicfree(
                         mf.clone(),
                         "mediaSource".into(),
-                        json!({ "track": raw_cand, "quality": quality }),
+                        json!({ "track": raw_cand, "quality": musicfree_quality(&quality) }),
                     )
                     .await
                     .ok()?;
@@ -1817,8 +1961,8 @@ impl CoreEngine {
                         "sourceLabel": format!("MusicFree · {}", mf.name),
                         "url": url,
                         "proxiedUrl": proxied,
-                        "quality": format!("{} · {}", quality, mf.name),
-                        "entitlement": "full",
+                        "quality": format!("{} · {}", musicfree_quality(&quality), mf.name),
+                        "entitlement": classify_stream_entitlement("", "", &url, false, 0.0, 0),
                         "title": title,
                         "artist": artist
                     }))
@@ -1912,6 +2056,7 @@ impl CoreEngine {
                             &cand.artist,
                             &quality,
                             cand.extra_hash.as_deref().unwrap_or_default(),
+                            cand.duration_ms,
                         )
                         .await?;
                     if !is_safe_playback_url(&res.url, true) {
@@ -1947,18 +2092,109 @@ impl CoreEngine {
             );
             let mut alts: Vec<Value> = Vec::new();
             let mut seen_urls: HashSet<String> = HashSet::new();
+            let mut preview_filtered = 0usize;
             for item in lx.into_iter().chain(idj).chain(mf).chain(nas).chain(qt).flatten() {
+                // Never offer 30s trial lines as playable alternatives; the
+                // dialog reports how many were filtered instead.
+                if str_field(item.get("entitlement")) == "preview" {
+                    preview_filtered += 1;
+                    continue;
+                }
                 let url = str_field(item.get("url"));
                 if !url.is_empty() && seen_urls.insert(url) {
                     alts.push(item);
                 }
             }
-            alts
+            alts.sort_by_key(|a| entitlement_rank(&str_field(a.get("entitlement"))));
+            (alts, preview_filtered)
         };
-        let alts = tokio::time::timeout(std::time::Duration::from_secs(24), collect)
-            .await
-            .unwrap_or_default();
-        Ok(json!({ "alternatives": alts }))
+        let (alts, preview_filtered) =
+            tokio::time::timeout(std::time::Duration::from_secs(24), collect)
+                .await
+                .unwrap_or_default();
+        Ok(json!({ "alternatives": alts, "previewFiltered": preview_filtered }))
+    }
+
+    /// Qualities a single imported source can be asked for, shown when the
+    /// user taps that source in the picker (replaces the old global
+    /// "默认请求音质" row): LX scripts declare `qualitys` per platform in
+    /// their inited payload, 青听 lines declare `levels`, MusicFree uses
+    /// low/standard/high/super, idj1 plugins take the canonical ids, NAS
+    /// serves the original file only.
+    pub(super) async fn music_source_qualities(
+        &self,
+        source_id: &str,
+        lx_platform: &str,
+    ) -> Result<Value, (String, String)> {
+        let (legacy, is_idj1) = {
+            let s = self.store.read();
+            (
+                s.state
+                    .music_plugins
+                    .iter()
+                    .find(|m| m.id == source_id)
+                    .cloned(),
+                s.state
+                    .plugins
+                    .iter()
+                    .any(|p| p.id == source_id && p.manifest.kind == PluginType::Music),
+            )
+        };
+        let ids: Vec<String> = if let Some(src) = legacy {
+            match src.protocol.as_str() {
+                "lx" => {
+                    let platform = if lx_platform.trim().is_empty() {
+                        "wy"
+                    } else {
+                        lx_platform.trim()
+                    };
+                    let declared = lx_declared_qualities(src.script.clone(), platform.to_string())
+                        .await
+                        .unwrap_or_default();
+                    if declared.is_empty() {
+                        vec!["128k".into(), "320k".into(), "flac".into(), "flac24bit".into()]
+                    } else {
+                        declared
+                    }
+                }
+                "musicfree" => vec!["low".into(), "standard".into(), "high".into(), "super".into()],
+                "qingtin" => {
+                    let mut levels: Vec<String> = src
+                        .capabilities
+                        .iter()
+                        .filter(|c| {
+                            matches!(
+                                c.as_str(),
+                                "standard" | "high" | "lossless" | "hires" | "128k" | "320k"
+                                    | "flac" | "flac24bit"
+                            )
+                        })
+                        .cloned()
+                        .collect();
+                    if levels.is_empty() {
+                        if let Ok(v) = serde_json::from_str::<Value>(&src.script) {
+                            levels = str_vec(v.get("levels"));
+                        }
+                    }
+                    if levels.is_empty() {
+                        vec!["standard".into(), "lossless".into()]
+                    } else {
+                        levels
+                    }
+                }
+                "nas" => vec!["original".into()],
+                _ => vec!["standard".into(), "high".into(), "lossless".into(), "hires".into()],
+            }
+        } else if is_idj1 {
+            vec!["standard".into(), "high".into(), "lossless".into(), "hires".into()]
+        } else {
+            return Err(("E_NOT_FOUND".into(), "音源不存在".into()));
+        };
+        let qualities: Vec<Value> = ids
+            .iter()
+            .map(|id| json!({ "id": id, "label": quality_label_for(id) }))
+            .collect();
+        Ok(json!({ "qualities": qualities }))
     }
 
     pub(super) async fn fetch_music_lyrics(
@@ -2051,5 +2287,32 @@ mod qingtin_tests {
         assert!(!qingtin_delegate_matches("wy", "com.iduanju.music.qq"));
         assert!(!qingtin_delegate_matches("kw", "com.iduanju.music.netease"));
     }
-}
 
+    #[test]
+    fn entitlement_classification_never_defaults_to_full() {
+        // Missing entitlement must not be presented as complete audio.
+        assert_eq!(classify_stream_entitlement("", "320k", "https://x/a.mp3", false, 0.0, 240_000), "unknown");
+        assert_eq!(classify_stream_entitlement("full", "320k", "https://x/a.mp3", false, 0.0, 240_000), "full");
+        assert_eq!(classify_stream_entitlement("preview", "", "https://x/a.mp3", false, 0.0, 0), "preview");
+        assert_eq!(classify_stream_entitlement("", "320k · 30s试听", "https://x/a.mp3", false, 0.0, 0), "preview");
+        assert_eq!(classify_stream_entitlement("", "", "https://x/a.mp3", true, 0.0, 0), "preview");
+        assert_eq!(classify_stream_entitlement("", "", "https://x/trial/a.mp3", false, 0.0, 0), "preview");
+        // Android duration rule: 30s stream for a 4-minute track is a preview
+        // even when the plugin claims full.
+        assert_eq!(classify_stream_entitlement("full", "", "https://x/a.mp3", false, 30.0, 240_000), "preview");
+        // A short song is not a preview.
+        assert_eq!(classify_stream_entitlement("full", "", "https://x/a.mp3", false, 30.0, 40_000), "full");
+        assert!(entitlement_rank("full") < entitlement_rank("unknown"));
+        assert!(entitlement_rank("unknown") < entitlement_rank("preview"));
+    }
+
+    #[test]
+    fn quality_id_mapping_per_source_family() {
+        assert_eq!(musicfree_quality("lossless"), "super");
+        assert_eq!(musicfree_quality("high"), "high");
+        assert_eq!(musicfree_quality("super"), "super");
+        assert_eq!(lx_quality_id("standard"), "128k");
+        assert_eq!(lx_quality_id("hires"), "flac24bit");
+        assert_eq!(lx_quality_id("flac"), "flac");
+    }
+}

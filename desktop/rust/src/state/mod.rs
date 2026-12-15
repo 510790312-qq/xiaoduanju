@@ -1342,6 +1342,11 @@ impl CoreEngine {
                 )
                 .await
             }
+            "music.source_qualities" => {
+                let source_id = str_p("sourceId");
+                let lx_platform = str_p("lxPlatform");
+                self.music_source_qualities(&source_id, &lx_platform).await
+            }
             "music.promote_source" => {
                 let id = str_p("id");
                 let mut s = self.store.write();

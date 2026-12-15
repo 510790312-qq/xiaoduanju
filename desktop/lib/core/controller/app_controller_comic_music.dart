@@ -398,6 +398,9 @@ extension AppControllerComicMusicExt on AppController {
       if (url.isEmpty) throw const RpcException('E_PLAY', '未能解析歌曲直链');
       currentAudioQuality = (res['quality'] ?? '').toString();
       currentAudioSource = (res['actualSource'] ?? track.platform).toString();
+      if ((res['entitlement'] ?? '').toString() == 'preview') {
+        showToast('当前音源仅返回 30 秒试听片段，正在尝试自动换源完整版…');
+      }
 
       // Backfill missing cover / album from resolve payload or cached hub playlists
       final resolvedCover = (res['cover'] ?? '').toString();
@@ -419,6 +422,7 @@ extension AppControllerComicMusicExt on AppController {
 
       await videoPlayer.pause();
       await _applyMusicEqPreset(settings.musicEqPreset);
+      currentMusicStreamUrl = url;
       await musicPlayer.open(Media(url));
       notifyListeners();
 
@@ -445,28 +449,122 @@ extension AppControllerComicMusicExt on AppController {
     }
   }
 
-  Future<List<Map<String, dynamic>>> fetchMusicAlternatives(
+  Future<({List<Map<String, dynamic>> alts, int previewFiltered})>
+  fetchMusicAlternatives(
     MusicTrack track, {
     String sourceId = '',
+    String quality = '',
   }) async {
-    if (core == null) return const [];
+    if (core == null) return (alts: const [], previewFiltered: 0);
     try {
       // Hard deadline: a slow/dead source must never leave the
       // 音源优选 dialog spinning (and its close button feeling dead).
+      // Preview (30s trial) lines are filtered out in Rust and only
+      // counted, never offered as playable audio.
       final res = await core!
           .invoke('music.alternatives', {
             'pluginId': track.pluginId,
             'track': track.toJson(),
-            'quality': settings.musicPreferredQuality,
+            'quality': quality.isEmpty ? settings.musicPreferredQuality : quality,
             if (sourceId.isNotEmpty) 'sourceId': sourceId,
           })
           .timeout(const Duration(seconds: 28)) as Map<String, dynamic>;
-      return ((res['alternatives'] as List?) ?? const [])
-          .whereType<Map>()
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
+      return (
+        alts: ((res['alternatives'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(),
+        previewFiltered: (res['previewFiltered'] as num?)?.toInt() ?? 0,
+      );
     } catch (_) {
-      return const [];
+      return (alts: const [], previewFiltered: 0);
+    }
+  }
+
+  /// Qualities the tapped source itself supports (LX declared qualitys,
+  /// 青听 levels, MusicFree tiers, idj1 canonical ids, NAS original).
+  Future<List<({String id, String label})>> fetchMusicSourceQualities(
+    String sourceId, {
+    String lxPlatform = '',
+  }) async {
+    const fallback = [
+      (id: 'standard', label: '标准 128k'),
+      (id: 'high', label: '极高 320k'),
+      (id: 'lossless', label: '无损 FLAC'),
+      (id: 'hires', label: 'Hi-Res'),
+    ];
+    if (core == null) return fallback;
+    try {
+      final res = await core!
+          .invoke('music.source_qualities', {
+            'sourceId': sourceId,
+            if (lxPlatform.isNotEmpty) 'lxPlatform': lxPlatform,
+          })
+          .timeout(const Duration(seconds: 10)) as Map<String, dynamic>;
+      final list = ((res['qualities'] as List?) ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => (
+              id: (e['id'] ?? '').toString(),
+              label: (e['label'] ?? e['id'] ?? '').toString(),
+            ),
+          )
+          .where((q) => q.id.isNotEmpty)
+          .toList();
+      return list.isEmpty ? fallback : list;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  /// Remember the quality picked for a source as the internal preference
+  /// for normal playback (there is no global 默认音质 UI anymore).
+  Future<void> rememberMusicQualityChoice(String qualityId) async {
+    final canonical = switch (qualityId) {
+      '128k' || 'low' || 'standard' => 'standard',
+      '320k' || 'high' => 'high',
+      'flac' || 'super' || 'lossless' => 'lossless',
+      'flac24bit' || 'hires' => 'hires',
+      _ => '',
+    };
+    if (canonical.isEmpty || canonical == settings.musicPreferredQuality) return;
+    await updateSettings(settings.copyWith(musicPreferredQuality: canonical));
+  }
+
+  /// Detect a 30s trial stream by actual playback duration (Android
+  /// parity) and auto-switch to a complete line from other sources.
+  Future<void> maybeUpgradePreviewStream(Duration actual) async {
+    final track = currentTrack;
+    if (track == null || core == null || _previewUpgrading) return;
+    final expectedSec = track.durationMs / 1000.0;
+    final actualSec = actual.inMilliseconds / 1000.0;
+    if (expectedSec <= 75 || actualSec < 10 || actualSec > 65) return;
+    if (actualSec >= expectedSec * 0.55) return;
+    final key = '${track.uid}|$currentMusicStreamUrl';
+    if (_previewUpgradeTriedKey == key) return;
+    _previewUpgradeTriedKey = key;
+    _previewUpgrading = true;
+    final secInt = actualSec.round();
+    showToast('检测到 ${secInt}s 试听片段，正在自动换源完整版…');
+    try {
+      final result = await fetchMusicAlternatives(track);
+      if (currentTrack?.uid != track.uid) return;
+      Map<String, dynamic>? picked;
+      for (final alt in result.alts) {
+        final url = (alt['proxiedUrl'] ?? alt['url'] ?? '').toString();
+        if (url.isNotEmpty && url != currentMusicStreamUrl) {
+          picked = alt;
+          break;
+        }
+      }
+      if (picked != null) {
+        await switchMusicToAlternative(picked);
+        showToast('已自动换源完整版（${picked['quality'] ?? ''}）');
+      } else {
+        showToast('当前音频仅返回 $secInt 秒试听片段，可点「换源」或登录账号听完整版');
+      }
+    } finally {
+      _previewUpgrading = false;
     }
   }
 
@@ -485,6 +583,7 @@ extension AppControllerComicMusicExt on AppController {
     currentAudioSource = (alt['sourceLabel'] ?? currentAudioSource).toString();
     await videoPlayer.pause();
     await _applyMusicEqPreset(settings.musicEqPreset);
+    currentMusicStreamUrl = url;
     await musicPlayer.open(Media(url));
     if (resumePos.inMilliseconds > 1500) {
       await Future.delayed(const Duration(milliseconds: 220));
@@ -515,6 +614,7 @@ extension AppControllerComicMusicExt on AppController {
           currentAudioSource = (res['actualSource'] ?? sourceName).toString();
           await videoPlayer.pause();
           await _applyMusicEqPreset(settings.musicEqPreset);
+          currentMusicStreamUrl = url;
           await musicPlayer.open(Media(url));
           if (resumePos.inMilliseconds > 1500) {
             await Future.delayed(const Duration(milliseconds: 220));
@@ -550,56 +650,6 @@ extension AppControllerComicMusicExt on AppController {
       }
     }
     return '';
-  }
-
-  Future<void> setMusicPreferredQuality(String quality, {bool reResolveCurrent = false}) async {
-    final normalized = switch (quality) {
-      'standard' || 'high' || 'lossless' || 'hires' => quality,
-      _ => 'high',
-    };
-    await updateSettings(settings.copyWith(musicPreferredQuality: normalized));
-    final label = switch (normalized) {
-      'hires' => 'Hi-Res 母带',
-      'lossless' => '无损 FLAC',
-      'high' => '极高 320k',
-      _ => '标准 128k',
-    };
-    final track = currentTrack;
-    if (reResolveCurrent && track != null && core != null) {
-      // Setting is already persisted; tell the user immediately and
-      // re-resolve in the background with a deadline so a slow source
-      // never makes the quality tap feel frozen.
-      showToast('默认音质已设为 $label，正在按新音质重新解析…');
-      try {
-        final resumePos = musicPosition;
-        final res = await core!
-            .invoke('music.resolve', {
-              'pluginId': track.pluginId,
-              'track': track.toJson(),
-              'quality': normalized,
-            })
-            .timeout(const Duration(seconds: 35)) as Map<String, dynamic>;
-        final url = (res['proxiedUrl'] ?? res['url'] ?? '').toString();
-        if (url.isNotEmpty) {
-          currentAudioQuality = (res['quality'] ?? '').toString();
-          currentAudioSource = (res['actualSource'] ?? currentAudioSource).toString();
-          await videoPlayer.pause();
-          await _applyMusicEqPreset(settings.musicEqPreset);
-          await musicPlayer.open(Media(url));
-          if (resumePos.inMilliseconds > 1500) {
-            await Future.delayed(const Duration(milliseconds: 220));
-            await musicPlayer.seek(resumePos);
-          }
-          notifyListeners();
-          showToast('默认音质已设为 $label（当前：$currentAudioQuality）');
-          return;
-        }
-      } catch (_) {
-        showToast('默认音质已设为 $label，当前曲目重新解析超时，继续原线路播放');
-        return;
-      }
-    }
-    showToast('默认音质已设为 $label');
   }
 
   Future<void> setMusicEqPreset(String preset) async {

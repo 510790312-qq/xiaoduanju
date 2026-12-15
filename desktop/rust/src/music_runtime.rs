@@ -1004,3 +1004,82 @@ pub async fn invoke_lx_source(
         Err(_) => Err("洛雪音源请求超时（20 秒），已跳过".to_string()),
     }
 }
+
+/// Read the qualities an LX custom source declares for a platform in its
+/// `inited` payload (`sources: { wy: { qualitys: ["128k", "320k"] } }`),
+/// so the picker can list exactly what that source supports. Returns an
+/// empty vec when the script declares nothing (caller falls back to the
+/// standard LX quality ladder).
+pub async fn lx_declared_qualities(script: String, platform: String) -> Result<Vec<String>, String> {
+    let task = tokio::task::spawn_blocking(move || {
+        let runtime = Runtime::new().map_err(|e| e.to_string())?;
+        runtime.set_memory_limit(48 * 1024 * 1024);
+        let ctx = Context::full(&runtime).map_err(|e| e.to_string())?;
+        ctx.with(|ctx| -> Result<(), String> {
+            let shim = r#"
+                const __handlers = {};
+                globalThis.__lx_inited = null;
+                globalThis.lx = {
+                  EVENT_NAMES: { request: 'request', inited: 'inited', updateAlert: 'updateAlert' },
+                  on(ev, fn) { __handlers[ev] = fn; },
+                  send(ev, data) { if (ev === 'inited') globalThis.__lx_inited = data || null; },
+                  request(url, opts, cb) { cb(new Error('offline probe'), null, null); },
+                  utils: {
+                    buffer: {
+                      from: (s) => ({ toString: () => String(s || '') })
+                    }
+                  },
+                  currentScriptInfo: { name: 'LX', description: '', version: '1.0.0', author: '' }
+                };
+            "#;
+            let full = format!("{}\n{}", shim, script);
+            let _: rquickjs::Value = ctx.eval(full.as_str()).map_err(|e| e.to_string())?;
+            Ok(())
+        })?;
+        let drive_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while runtime.is_job_pending() && std::time::Instant::now() < drive_deadline {
+            let _ = runtime.execute_pending_job();
+        }
+        ctx.with(|ctx| -> Result<Vec<String>, String> {
+            let v: rquickjs::Value = ctx
+                .globals()
+                .get("__lx_inited")
+                .unwrap_or(rquickjs::Value::new_null(ctx.clone()));
+            let text = match v.as_string().and_then(|s| s.to_string().ok()) {
+                Some(t) => t,
+                None => {
+                    // Serialize the object back to JSON for parsing.
+                    let json_fn: rquickjs::Function = ctx
+                        .globals()
+                        .get::<_, rquickjs::Object>("JSON")
+                        .and_then(|o| o.get("stringify"))
+                        .map_err(|e| e.to_string())?;
+                    let out: rquickjs::Value = json_fn
+                        .call((v,))
+                        .map_err(|e| e.to_string())?;
+                    out.as_string()
+                        .and_then(|s| s.to_string().ok())
+                        .unwrap_or_default()
+                }
+            };
+            let parsed: Value = serde_json::from_str(&text).unwrap_or(json!({}));
+            let qualitys = parsed
+                .get("sources")
+                .and_then(|s| s.get(&platform))
+                .and_then(|s| s.get("qualitys").or_else(|| s.get("qualities")))
+                .and_then(|q| q.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|q| q.as_str().map(|s| s.trim().to_string()))
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            Ok(qualitys)
+        })
+    });
+    match tokio::time::timeout(std::time::Duration::from_secs(8), task).await {
+        Ok(joined) => joined.map_err(|e| e.to_string())?,
+        Err(_) => Err("洛雪音源音质读取超时".to_string()),
+    }
+}

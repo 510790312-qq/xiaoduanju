@@ -1879,8 +1879,16 @@ class _DesktopMusicAlternativesDialogState extends State<_DesktopMusicAlternativ
   String _probingSourceId = '';
   String _lastSourceId = '';
   String _probedSourceName = '';
-  late String _quality = widget.ctrl.settings.musicPreferredQuality;
-  bool _applyingQuality = false;
+  String _lastQuality = '';
+  int _previewFiltered = 0;
+  // Tapping a source lists the qualities that source itself supports;
+  // tapping a quality probes that source at that quality. There is no
+  // global 默认请求音质 row anymore.
+  String _selectedSourceId = '';
+  String _selectedSourceName = '';
+  List<({String id, String label})> _sourceQualities = const [];
+  bool _loadingQualities = false;
+  String _selectedQualityId = '';
 
   @override
   void initState() {
@@ -1894,7 +1902,11 @@ class _DesktopMusicAlternativesDialogState extends State<_DesktopMusicAlternativ
     super.dispose();
   }
 
-  Future<void> _load({String sourceId = '', String sourceName = ''}) async {
+  Future<void> _load({
+    String sourceId = '',
+    String sourceName = '',
+    String quality = '',
+  }) async {
     final gen = ++_generation;
     setState(() {
       _loading = true;
@@ -1902,14 +1914,61 @@ class _DesktopMusicAlternativesDialogState extends State<_DesktopMusicAlternativ
       _probingSourceId = sourceId;
       _lastSourceId = sourceId;
       _probedSourceName = sourceName;
+      _lastQuality = quality;
+      _previewFiltered = 0;
     });
-    final list = await widget.ctrl.fetchMusicAlternatives(widget.track, sourceId: sourceId);
+    final result = await widget.ctrl.fetchMusicAlternatives(
+      widget.track,
+      sourceId: sourceId,
+      quality: quality,
+    );
     if (!mounted || gen != _generation) return;
     setState(() {
-      _alts = list;
+      _alts = result.alts;
+      _previewFiltered = result.previewFiltered;
       _loading = false;
       _probingSourceId = '';
     });
+  }
+
+  Future<void> _selectSource(String sourceId, String sourceName) async {
+    final gen = ++_generation;
+    setState(() {
+      _selectedSourceId = sourceId;
+      _selectedSourceName = sourceName;
+      _sourceQualities = const [];
+      _selectedQualityId = '';
+      _loadingQualities = true;
+      _alts = const [];
+      _previewFiltered = 0;
+      _loading = false;
+      _timedOut = false;
+      _probedSourceName = sourceName;
+      _lastSourceId = sourceId;
+    });
+    final qualities = await widget.ctrl.fetchMusicSourceQualities(
+      sourceId,
+      lxPlatform: widget.track.lxPlatform ?? '',
+    );
+    if (!mounted || gen != _generation) return;
+    setState(() {
+      _sourceQualities = qualities;
+      _loadingQualities = false;
+    });
+    // A single-quality source (e.g. NAS 原流) needs no extra tap.
+    if (qualities.length == 1) {
+      _selectQuality(qualities.first.id);
+    }
+  }
+
+  void _selectQuality(String qualityId) {
+    setState(() => _selectedQualityId = qualityId);
+    widget.ctrl.rememberMusicQualityChoice(qualityId);
+    _load(
+      sourceId: _selectedSourceId,
+      sourceName: _selectedSourceName,
+      quality: qualityId,
+    );
   }
 
   void _cancelLoad() {
@@ -1924,24 +1983,6 @@ class _DesktopMusicAlternativesDialogState extends State<_DesktopMusicAlternativ
   void _close() {
     _generation++;
     Navigator.of(context, rootNavigator: true).pop();
-  }
-
-  Future<void> _applyQuality(String quality) async {
-    if (_applyingQuality) return;
-    if (quality == _quality &&
-        quality == widget.ctrl.settings.musicPreferredQuality) {
-      return;
-    }
-    // Update the chip immediately and keep the dialog open: the old flow
-    // popped first and then blocked on a no-timeout re-resolve, which read
-    // as "点击音质卡住、关闭没反应".
-    setState(() {
-      _quality = quality;
-      _applyingQuality = true;
-    });
-    await widget.ctrl.setMusicPreferredQuality(quality, reResolveCurrent: true);
-    if (!mounted) return;
-    setState(() => _applyingQuality = false);
   }
 
   @override
@@ -2010,51 +2051,7 @@ class _DesktopMusicAlternativesDialogState extends State<_DesktopMusicAlternativ
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          Text('默认请求音质', style: TextStyle(color: c.secondary, fontSize: 11.5, fontWeight: FontWeight.w700)),
-                          if (_applyingQuality) ...[
-                            const SizedBox(width: 8),
-                            SizedBox(
-                              width: 12,
-                              height: 12,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: c.accent),
-                            ),
-                            const SizedBox(width: 6),
-                            Text('正在按新音质解析…', style: TextStyle(color: c.secondary, fontSize: 11.5)),
-                          ],
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: const [
-                          ('standard', '标准 128k'),
-                          ('high', '极高 320k'),
-                          ('lossless', '无损 FLAC'),
-                          ('hires', 'Hi-Res'),
-                        ].map((q) {
-                          final on = _quality == q.$1;
-                          return YMControlSurface(
-                            radius: 999,
-                            height: 30,
-                            focused: on,
-                            padding: const EdgeInsets.symmetric(horizontal: 11),
-                            onTap: () => _applyQuality(q.$1),
-                            child: Text(
-                              q.$2,
-                              style: TextStyle(
-                                color: on ? c.accent : c.text,
-                                fontSize: 12,
-                                fontWeight: on ? FontWeight.w700 : FontWeight.w500,
-                              ),
-                            ),
-                          );
-                        }).toList(),
-                      ),
-                      const SizedBox(height: 16),
-                      Text('可选音源（点击查看该音源的可播音频）',
+                      Text('可选音源（点击音源选择音质）',
                           style: TextStyle(color: c.secondary, fontSize: 11.5, fontWeight: FontWeight.w700)),
                       const SizedBox(height: 8),
                       if (sources.isEmpty)
@@ -2068,13 +2065,21 @@ class _DesktopMusicAlternativesDialogState extends State<_DesktopMusicAlternativ
                             YMControlSurface(
                               radius: 999,
                               height: 30,
-                              focused: _probedSourceName.isEmpty,
+                              focused: _selectedSourceId.isEmpty,
                               padding: const EdgeInsets.symmetric(horizontal: 11),
-                              onTap: () => _load(),
+                              onTap: () {
+                                setState(() {
+                                  _selectedSourceId = '';
+                                  _selectedSourceName = '';
+                                  _sourceQualities = const [];
+                                  _selectedQualityId = '';
+                                });
+                                _load();
+                              },
                               child: Text(
                                 '全部已启用音源',
                                 style: TextStyle(
-                                  color: _probedSourceName.isEmpty ? c.accent : c.text,
+                                  color: _selectedSourceId.isEmpty ? c.accent : c.text,
                                   fontSize: 12,
                                   fontWeight: FontWeight.w600,
                                 ),
@@ -2082,13 +2087,13 @@ class _DesktopMusicAlternativesDialogState extends State<_DesktopMusicAlternativ
                             ),
                             ...sources.map((src) {
                               final probing = _probingSourceId == src.id;
-                              final selected = _probedSourceName == src.name && !probing;
+                              final selected = _selectedSourceId == src.id && !probing;
                               return YMControlSurface(
                                 radius: 999,
                                 height: 30,
                                 focused: selected || probing,
                                 padding: const EdgeInsets.symmetric(horizontal: 11),
-                                onTap: () => _load(sourceId: src.id, sourceName: src.name),
+                                onTap: () => _selectSource(src.id, src.name),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
@@ -2121,6 +2126,43 @@ class _DesktopMusicAlternativesDialogState extends State<_DesktopMusicAlternativ
                             }),
                           ],
                         ),
+                      if (_selectedSourceId.isNotEmpty) ...[
+                        const SizedBox(height: 16),
+                        Text('「$_selectedSourceName」的音质（点击选择）',
+                            style: TextStyle(color: c.secondary, fontSize: 11.5, fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 8),
+                        if (_loadingQualities)
+                          Row(
+                            children: [
+                              SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: c.accent)),
+                              const SizedBox(width: 8),
+                              Text('正在读取该音源支持的音质…', style: TextStyle(color: c.secondary, fontSize: 12.5)),
+                            ],
+                          )
+                        else
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: _sourceQualities.map((q) {
+                              final on = _selectedQualityId == q.id;
+                              return YMControlSurface(
+                                radius: 999,
+                                height: 30,
+                                focused: on,
+                                padding: const EdgeInsets.symmetric(horizontal: 11),
+                                onTap: () => _selectQuality(q.id),
+                                child: Text(
+                                  q.label,
+                                  style: TextStyle(
+                                    color: on ? c.accent : c.text,
+                                    fontSize: 12,
+                                    fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                      ],
                       const SizedBox(height: 16),
                       Text(
                         _probedSourceName.isEmpty ? '本曲可用直连线路' : '「$_probedSourceName」的可播音频',
@@ -2157,33 +2199,48 @@ class _DesktopMusicAlternativesDialogState extends State<_DesktopMusicAlternativ
                                 Text(
                                   _timedOut
                                       ? '检索已取消或超时，可点上方音源重试'
-                                      : (_probedSourceName.isEmpty
-                                          ? '暂未匹配到其他可播线路，可点上方某个音源单独检索'
-                                          : '该音源暂未匹配到本曲的可播音频'),
+                                      : (_selectedSourceId.isNotEmpty &&
+                                              _selectedQualityId.isEmpty &&
+                                              !_loadingQualities
+                                          ? '请选择上方音质，检索该音源的完整音频'
+                                          : (_previewFiltered > 0
+                                              ? '该音源仅返回 30 秒试听片段，已过滤；可换其他音源或登录账号听完整版'
+                                              : (_probedSourceName.isEmpty
+                                                  ? '暂未匹配到其他完整线路，可点上方某个音源单独检索'
+                                                  : '该音源暂未匹配到本曲的完整音频'))),
                                   style: TextStyle(color: c.secondary, fontSize: 12.5),
                                 ),
                                 const SizedBox(height: 8),
-                                TextButton(
-                                  onPressed: () => _load(
-                                    sourceId: _lastSourceId,
-                                    sourceName: _probedSourceName,
+                                if (_selectedSourceId.isEmpty ||
+                                    _selectedQualityId.isNotEmpty)
+                                  TextButton(
+                                    onPressed: () => _load(
+                                      sourceId: _lastSourceId,
+                                      sourceName: _probedSourceName,
+                                      quality: _lastQuality,
+                                    ),
+                                    child: const Text('重新检索'),
                                   ),
-                                  child: const Text('重新检索'),
-                                ),
                               ],
                             ),
                           ),
                         )
                       else
                         Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            if (_previewFiltered > 0) ...[
+                              Text('已过滤 $_previewFiltered 条 30 秒试听线路，以下为完整音频',
+                                  style: TextStyle(color: c.secondary, fontSize: 11.5)),
+                              const SizedBox(height: 8),
+                            ],
                             for (var idx = 0; idx < _alts.length; idx++) ...[
                               if (idx > 0) const SizedBox(height: 8),
                               Builder(builder: (_) {
                                 final alt = _alts[idx];
                                 final label = (alt['sourceLabel'] ?? '').toString();
                                 final quality = (alt['quality'] ?? '').toString();
-                                final ent = (alt['entitlement'] ?? 'full').toString();
+                                final ent = (alt['entitlement'] ?? 'unknown').toString();
                                 return YMControlSurface(
                                   radius: 12,
                                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -2209,7 +2266,7 @@ class _DesktopMusicAlternativesDialogState extends State<_DesktopMusicAlternativ
                                         ),
                                       ),
                                       const SizedBox(width: 8),
-                                      Text(ent == 'full' ? '完整' : '试听',
+                                      Text(ent == 'full' ? '完整' : '完整版未标注',
                                           style: TextStyle(color: c.accent, fontSize: 11.5, fontWeight: FontWeight.w700)),
                                     ],
                                   ),
