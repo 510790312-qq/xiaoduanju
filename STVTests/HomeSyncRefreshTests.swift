@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import STV
 
@@ -203,6 +204,44 @@ final class HomeSyncRefreshTests: XCTestCase {
         XCTAssertEqual(afterWebDav.count, 2)
         XCTAssertEqual(afterWebDav[s1.id]?.episodeNumber, 36)
         XCTAssertEqual(afterWebDav[s2.id]?.episodeNumber, 47)
+    }
+
+    private final class MockScrollView: UIScrollView {
+        var mockDragging = false
+        override var isDragging: Bool { mockDragging }
+    }
+
+    func testTopBarCollapseTrackerSyncAndUpwardSnapNeverGetsStuck() {
+        let sv = MockScrollView(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
+        sv.contentSize = CGSize(width: 400, height: 3000)
+        sv.contentInset = UIEdgeInsets(top: 168, left: 0, bottom: 152, right: 0)
+        sv.mockDragging = true
+
+        let tracker = TopBarCollapseTracker()
+        // Simulate mid-page re-attach while SwiftUI header is already collapsed (1.0).
+        tracker.sync(progress: 1.0)
+        sv.contentOffset = CGPoint(x: 0, y: 400 - 168)
+        XCTAssertNil(tracker.handleScroll(sv, travel: 168), "first tick seeds lastY without jumping")
+
+        // Scrolling upward ~30pt must immediately snap header back to 0 (matching native TabBar expand).
+        sv.contentOffset = CGPoint(x: 0, y: 370 - 168)
+        let up = tracker.handleScroll(sv, travel: 168)
+        XCTAssertEqual(up, TopBarCollapseTracker.Update(progress: 0, animated: true))
+
+        // Scrolling down collapses smoothly; reaching top (y <= 12) always forces expand even without dragging.
+        sv.contentOffset = CGPoint(x: 0, y: 540 - 168)
+        let down = tracker.handleScroll(sv, travel: 168)
+        XCTAssertEqual(down?.progress, 1.0)
+        sv.mockDragging = false
+        sv.contentOffset = CGPoint(x: 0, y: 4 - 168)
+        let atTop = tracker.handleScroll(sv, travel: 168)
+        XCTAssertEqual(atTop, TopBarCollapseTracker.Update(progress: 0, animated: true))
+
+        // Half-open state snaps cleanly on rest.
+        tracker.sync(progress: 0.35)
+        XCTAssertEqual(tracker.settleIfNeeded(isUserInteracting: false), TopBarCollapseTracker.Update(progress: 0, animated: true))
+        tracker.sync(progress: 0.72)
+        XCTAssertEqual(tracker.settleIfNeeded(isUserInteracting: false), TopBarCollapseTracker.Update(progress: 1, animated: true))
     }
 
     private var pluginIndexURL: URL {

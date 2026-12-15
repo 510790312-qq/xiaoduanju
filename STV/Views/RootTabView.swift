@@ -14,6 +14,13 @@ enum RootTabNavVisibility {
     }
 }
 
+extension Notification.Name {
+    /// Posted whenever the native bottom Dock / TabBar expands (scroll-to-top, tap minimized Dock,
+    /// bottom accessory expanding, returning to root, or dismissing full-screen audio player)
+    /// so collapsible top headers stay in lockstep with the bottom bar.
+    static let stvDockDidExpand = Notification.Name("stv.dock.didExpand")
+}
+
 private struct RootTabActiveKey: EnvironmentKey { static let defaultValue = true }
 extension EnvironmentValues {
     var rootTabActive: Bool {
@@ -182,7 +189,11 @@ struct RootTabView: View {
                         mountedTabs.insert(next)
                     }
                     .compatOnChange(of: musicPlayer.showFullPlayer) { open in
-                        if open { musicDragProgress = 0 }
+                        if open {
+                            musicDragProgress = 0
+                        } else {
+                            NotificationCenter.default.post(name: .stvDockDidExpand, object: nil)
+                        }
                     }
                     .compatOnChange(of: gate.showMusicTab) { on in
                         if !on && tab == Self.musicTabId { tab = 0 }
@@ -268,6 +279,7 @@ struct RootTabView: View {
     }
 
     private func triggerDockExpand() {
+        NotificationCenter.default.post(name: .stvDockDidExpand, object: nil)
         forceExpandDockTask?.cancel()
         if !forceExpandDock { forceExpandDock = true }
         forceExpandDockTask = Task { @MainActor in
@@ -327,7 +339,7 @@ struct RootTabView: View {
         TabView(selection: selectionBinding) {
             ForEach(navItems) { item in
                 Tab(item.title, systemImage: item.symbol, value: item.id) {
-                    nativeTabStack(item.id)
+                    nativeTabStack(item.id, hasAccessory: hasAccessory)
                 }
             }
         }
@@ -342,7 +354,7 @@ struct RootTabView: View {
 
     @available(iOS 26.0, *)
     @ViewBuilder
-    private func nativeTabStack(_ idx: Int) -> some View {
+    private func nativeTabStack(_ idx: Int, hasAccessory: Bool) -> some View {
         let active = tab == idx
         Stack(
             path: $paths[idx],
@@ -362,6 +374,7 @@ struct RootTabView: View {
         }
         .environment(\.rootTabActive, active)
         .environment(\.usesNativeLiquidTabBar, true)
+        .environment(\.nativeTabBottomAccessoryActive, hasAccessory)
     }
 
     @available(iOS 26.0, *)
@@ -429,11 +442,28 @@ private struct NativeLiquidTabAccessoryModifier: ViewModifier {
 
     @ViewBuilder
     private var accessoryContent: some View {
-        if showNovelMini {
-            NovelAudioMiniPlayerBar(embeddedInTabAccessory: true)
-        } else {
-            MusicMiniPlayerBar(playerNS: musicPlayerNS, embeddedInTabAccessory: true)
+        TabAccessoryPlacementMonitor {
+            if showNovelMini {
+                NovelAudioMiniPlayerBar(embeddedInTabAccessory: true)
+            } else {
+                MusicMiniPlayerBar(playerNS: musicPlayerNS, embeddedInTabAccessory: true)
+            }
         }
+    }
+}
+
+@available(iOS 26.0, *)
+private struct TabAccessoryPlacementMonitor<Content: View>: View {
+    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .compatOnChange(of: placement) { next in
+                if next == .expanded {
+                    NotificationCenter.default.post(name: .stvDockDidExpand, object: nil)
+                }
+            }
     }
 }
 #endif
@@ -547,6 +577,8 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
         private var fgObserver: NSObjectProtocol?
         private weak var attachedHostView: UIView?
         private var scrollTouchProbe: UIPanGestureRecognizer?
+        private weak var attachedTabBar: UITabBar?
+        private var tabBarTapProbe: UITapGestureRecognizer?
         private weak var trackedDockScrollView: UIScrollView?
         private var dockOffsetObs: NSKeyValueObservation?
         private var didScrollAwayFromTop = false
@@ -574,7 +606,20 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
         }
 
         private func installTouchProbeIfNeeded() {
-            guard #available(iOS 26.0, *), tabBarController != nil else { return }
+            guard #available(iOS 26.0, *), let tbc = tabBarController else { return }
+            if attachedTabBar !== tbc.tabBar || tabBarTapProbe == nil {
+                if let oldBar = attachedTabBar, let oldTap = tabBarTapProbe {
+                    oldBar.removeGestureRecognizer(oldTap)
+                }
+                let tap = UITapGestureRecognizer(target: self, action: #selector(handleTabBarTapProbe(_:)))
+                tap.cancelsTouchesInView = false
+                tap.delaysTouchesBegan = false
+                tap.delaysTouchesEnded = false
+                tap.delegate = self
+                tbc.tabBar.addGestureRecognizer(tap)
+                attachedTabBar = tbc.tabBar
+                tabBarTapProbe = tap
+            }
             guard let hostView = rootHostVC()?.view else { return }
             if attachedHostView === hostView, scrollTouchProbe != nil { return }
             if let oldView = attachedHostView, let oldProbe = scrollTouchProbe {
@@ -588,6 +633,11 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
             hostView.addGestureRecognizer(pan)
             attachedHostView = hostView
             scrollTouchProbe = pan
+        }
+
+        @objc private func handleTabBarTapProbe(_ tap: UITapGestureRecognizer) {
+            guard wasActive, tap.state == .ended else { return }
+            NotificationCenter.default.post(name: .stvDockDidExpand, object: nil)
         }
 
         func gestureRecognizer(
@@ -770,6 +820,9 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
             if let oldView = attachedHostView, let oldProbe = scrollTouchProbe {
                 oldView.removeGestureRecognizer(oldProbe)
             }
+            if let oldBar = attachedTabBar, let oldTap = tabBarTapProbe {
+                oldBar.removeGestureRecognizer(oldTap)
+            }
         }
 
         private func applyNativeTabBarHidden(_ hidden: Bool, animated: Bool) {
@@ -821,6 +874,9 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
+            if (navigationController?.viewControllers.count ?? 1) <= 1 {
+                NotificationCenter.default.post(name: .stvDockDidExpand, object: nil)
+            }
             DispatchQueue.main.async { [weak self] in
                 self?.syncDepth(allowHeal: true)
             }

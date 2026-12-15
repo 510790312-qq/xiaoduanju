@@ -331,6 +331,7 @@ struct HomeHeader {
 
 private struct HomeHeaderKey: EnvironmentKey { static let defaultValue = HomeHeader() }
 private struct UsesNativeLiquidTabBarKey: EnvironmentKey { static let defaultValue = false }
+private struct NativeTabBottomAccessoryActiveKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
     var homeHeader: HomeHeader {
         get { self[HomeHeaderKey.self] }
@@ -340,6 +341,10 @@ extension EnvironmentValues {
         get { self[UsesNativeLiquidTabBarKey.self] }
         set { self[UsesNativeLiquidTabBarKey.self] = newValue }
     }
+    var nativeTabBottomAccessoryActive: Bool {
+        get { self[NativeTabBottomAccessoryActiveKey.self] }
+        set { self[NativeTabBottomAccessoryActiveKey.self] = newValue }
+    }
 }
 
 /// Insets from geometry, not from assumptions: a pager cell's position and safe area differ between systems, so a page
@@ -347,6 +352,7 @@ extension EnvironmentValues {
 private struct HomePageInset: ViewModifier {
     @Environment(\.homeHeader) private var header
     @Environment(\.usesNativeLiquidTabBar) private var usesNativeLiquidTabBar
+    @Environment(\.nativeTabBottomAccessoryActive) private var hasBottomAccessory
     @State private var own: VSpan?
     /// A cell that is not on screen yet can report a frame of its own coordinate space: only believe plausible ones.
     private var placed: VSpan? { own.flatMap { abs($0.top - header.pagerTop) < 90 || $0.top < 90 ? $0 : nil } }
@@ -355,19 +361,32 @@ private struct HomePageInset: ViewModifier {
         return max(0, rest.top - (placed?.top ?? header.pagerTop))
     }
     private var bottom: CGFloat {
-        if usesNativeLiquidTabBar { return 88 }
+        if usesNativeLiquidTabBar { return hasBottomAccessory ? 152 : 92 }
         guard let rest = header.rest, let placed else { return header.tabBar }
         return max(0, placed.bottom - rest.bottom)
     }
+    @ViewBuilder
     func body(content: Content) -> some View {
         if header.active {
-            content
+            let insetContent = content
                 .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: top) }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if bottom > 0 { Color.clear.frame(height: bottom) }
                 }
                 .compatOnScrolled(threshold: 6) { header.onScrolled($0) }
                 .background { SpanReader(span: $own) }
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *), usesNativeLiquidTabBar {
+                // Hide synthetic UIScrollEdgeEffect blur bands triggered by the invisible Color.clear safe-area spacers
+                // so no milky horizontal cutoff band appears between the Music accessory and TabBar, and no foggy ghost
+                // smudges scrolled headers behind the status bar.
+                insetContent.scrollEdgeEffectHidden(true, for: .all)
+            } else {
+                insetContent
+            }
+            #else
+            insetContent
+            #endif
         } else {
             content
         }

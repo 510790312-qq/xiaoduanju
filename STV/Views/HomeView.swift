@@ -96,9 +96,14 @@ struct HomeView: View {
                 HomeTabBarScrollBinder(
                     bindToken: "\(s.key)|\(subTab.hashValue)|\(sourceRevisionToken)",
                     headerTravel: max(headerSpan?.bottom ?? 168, 108),
-                    onHeaderCollapse: { next in
-                        if abs(next - headerCollapse) > 0.008 {
-                            headerCollapse = next
+                    currentCollapse: headerCollapse,
+                    onHeaderCollapse: { next, animated in
+                        if abs(next - headerCollapse) > 0.008 || (next == 0 && headerCollapse > 0) || (next == 1 && headerCollapse < 1) {
+                            if animated {
+                                withAnimation(.easeOut(duration: 0.22)) { headerCollapse = next }
+                            } else {
+                                headerCollapse = next
+                            }
                         }
                     }
                 )
@@ -259,6 +264,11 @@ struct HomeView: View {
             if !visited.contains(next) { visited.insert(next) }
             if headerCollapse > 0 {
                 withAnimation(.easeOut(duration: 0.2)) { headerCollapse = 0 }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .stvDockDidExpand)) { _ in
+            if rootTabActive && headerCollapse > 0 {
+                withAnimation(.easeOut(duration: 0.22)) { headerCollapse = 0 }
             }
         }
         .compatOnChange(of: scrollSourceKey) { nextKey in
@@ -1517,12 +1527,13 @@ struct HomeView: View {
 private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
     let bindToken: String
     let headerTravel: CGFloat
-    let onHeaderCollapse: (CGFloat) -> Void
+    let currentCollapse: CGFloat
+    let onHeaderCollapse: (CGFloat, Bool) -> Void
 
     func makeUIViewController(context: Context) -> BinderVC { BinderVC() }
 
     func updateUIViewController(_ vc: BinderVC, context: Context) {
-        vc.update(token: bindToken, headerTravel: headerTravel, onHeaderCollapse: onHeaderCollapse)
+        vc.update(token: bindToken, headerTravel: headerTravel, currentCollapse: currentCollapse, onHeaderCollapse: onHeaderCollapse)
     }
 
     static func dismantleUIViewController(_ vc: BinderVC, coordinator: ()) {
@@ -1556,10 +1567,12 @@ private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
 
         private var lastToken: String = ""
         private var headerTravel: CGFloat = 108
-        private var onHeaderCollapse: ((CGFloat) -> Void)?
+        private var currentCollapse: CGFloat = 0
+        private var onHeaderCollapse: ((CGFloat, Bool) -> Void)?
         private let collapseTracker = TopBarCollapseTracker()
         private var isDeactivated = false
         private var pendingItems: [DispatchWorkItem] = []
+        private var settleWorkItem: DispatchWorkItem?
         private weak var boundScrollView: UIScrollView?
         private var detachProbe: ScrollViewDetachProbe?
         private var hiddenObservation: NSKeyValueObservation?
@@ -1576,6 +1589,14 @@ private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             guard !isDeactivated else { return }
+            // Native TabBar always returns expanded on viewDidAppear (e.g. popping back from Detail/Search
+            // or switching back from another tab): expand the top header in lockstep.
+            if currentCollapse > 0.001 || collapseTracker.progress > 0.001 {
+                collapseTracker.sync(progress: 0)
+                DispatchQueue.main.async { [weak self] in
+                    self?.onHeaderCollapse?(0, true)
+                }
+            }
             scheduleBind(force: true)
         }
 
@@ -1592,15 +1613,19 @@ private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
             }
         }
 
-        func update(token: String, headerTravel: CGFloat, onHeaderCollapse: @escaping (CGFloat) -> Void) {
+        func update(token: String, headerTravel: CGFloat, currentCollapse: CGFloat, onHeaderCollapse: @escaping (CGFloat, Bool) -> Void) {
             isDeactivated = false
             self.headerTravel = max(headerTravel, 64)
+            self.currentCollapse = min(max(currentCollapse, 0), 1)
             self.onHeaderCollapse = onHeaderCollapse
+            if abs(self.currentCollapse - collapseTracker.progress) > 0.02 {
+                collapseTracker.sync(progress: self.currentCollapse)
+            }
             let changed = token != lastToken
             lastToken = token
             if changed {
                 collapseTracker.reset()
-                DispatchQueue.main.async { onHeaderCollapse(0) }
+                DispatchQueue.main.async { onHeaderCollapse(0, true) }
             }
             if changed || !isCurrentBindingValid() {
                 scheduleBind(force: true)
@@ -1621,6 +1646,21 @@ private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
         private func cancelPending() {
             pendingItems.forEach { $0.cancel() }
             pendingItems.removeAll()
+            settleWorkItem?.cancel()
+            settleWorkItem = nil
+        }
+
+        private func scheduleSettle(for sv: UIScrollView) {
+            settleWorkItem?.cancel()
+            let item = DispatchWorkItem { [weak self, weak sv] in
+                guard let self, !self.isDeactivated, let sv else { return }
+                let active = sv.isTracking || sv.isDragging || sv.isDecelerating
+                if let update = self.collapseTracker.settleIfNeeded(isUserInteracting: active) {
+                    self.onHeaderCollapse?(update.progress, update.animated)
+                }
+            }
+            settleWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: item)
         }
 
         private func detachFromCurrentScrollView() {
@@ -1754,12 +1794,28 @@ private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
                 }
             }
 
-            collapseTracker.reset()
+            let y = sv.contentOffset.y + sv.adjustedContentInset.top
+            if y <= 12 {
+                collapseTracker.sync(progress: 0)
+                if currentCollapse > 0.001 {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.onHeaderCollapse?(0, true)
+                    }
+                }
+            } else {
+                collapseTracker.sync(progress: currentCollapse)
+            }
             offsetObservation = sv.observe(\.contentOffset, options: [.new]) { [weak self] scrollView, _ in
                 guard let self, !self.isDeactivated else { return }
-                if let next = self.collapseTracker.handleScroll(scrollView, travel: self.headerTravel) {
-                    DispatchQueue.main.async { [weak self] in
-                        self?.onHeaderCollapse?(next)
+                if let update = self.collapseTracker.handleScroll(scrollView, travel: self.headerTravel) {
+                    DispatchQueue.main.async { [weak self, weak scrollView] in
+                        guard let self else { return }
+                        self.onHeaderCollapse?(update.progress, update.animated)
+                        if let scrollView, update.progress > 0.01, update.progress < 0.99 {
+                            self.scheduleSettle(for: scrollView)
+                        } else {
+                            self.settleWorkItem?.cancel()
+                        }
                     }
                 }
             }

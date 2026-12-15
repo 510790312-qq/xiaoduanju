@@ -229,22 +229,41 @@ struct LiquidEdgeFade: View {
 
 /// Pure scroll-delta accumulator for smooth, jitter-free top bar collapsing (`0` = expanded, `1` = collapsed).
 final class TopBarCollapseTracker {
+    struct Update: Equatable {
+        let progress: CGFloat
+        let animated: Bool
+    }
+
     private var lastY: CGFloat?
     private var lastTopInset: CGFloat?
+    private var lastReported: CGFloat?
+    private var upwardAccum: CGFloat = 0
     private(set) var progress: CGFloat = 0
 
     func reset() {
         lastY = nil
         lastTopInset = nil
+        upwardAccum = 0
         progress = 0
+        lastReported = 0
     }
 
-    /// Updates collapse progress from a `UIScrollView`'s current offset; returns the new progress when it changes meaningfully.
-    func handleScroll(_ sv: UIScrollView, travel: CGFloat) -> CGFloat? {
+    /// Synchronizes tracker state with SwiftUI's actual visual collapse progress so re-attaching a scroll view
+    /// mid-page or expanding via an external Dock event never desyncs `progress` from SwiftUI state.
+    func sync(progress current: CGFloat) {
+        let clamped = min(max(current, 0), 1)
+        progress = clamped
+        lastReported = clamped
+        lastY = nil
+        lastTopInset = nil
+        upwardAccum = 0
+    }
+
+    /// Updates collapse progress from a `UIScrollView`'s current offset; returns an `Update` when SwiftUI should change.
+    func handleScroll(_ sv: UIScrollView, travel: CGFloat) -> Update? {
         let topInset = sv.adjustedContentInset.top
         let y = sv.contentOffset.y + topInset
         let maxY = max(0, sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height + topInset)
-        let prev = progress
 
         // Ignore programmatic inset changes (e.g. layout/safeArea updates) so they never feed back as scroll deltas.
         if let prevInset = lastTopInset, abs(topInset - prevInset) > 1 {
@@ -254,11 +273,16 @@ final class TopBarCollapseTracker {
         }
         lastTopInset = topInset
 
-        // Always expand cleanly near the top (including pull-to-refresh).
-        if y <= 8 {
+        // Always expand cleanly near the top (including pull-to-refresh and programmatic scroll-to-top).
+        if y <= 12 {
             lastY = y
+            upwardAccum = 0
             progress = 0
-            return abs(progress - prev) > 0.008 ? progress : nil
+            if lastReported == nil || abs((lastReported ?? 1) - 0) > 0.001 {
+                lastReported = 0
+                return Update(progress: 0, animated: true)
+            }
+            return nil
         }
 
         // Only react to genuine user scrolling / deceleration (never layout adjustments).
@@ -283,13 +307,43 @@ final class TopBarCollapseTracker {
 
         let distance = max(travel, 72)
         if delta > 0 {
+            upwardAccum = 0
             if y > 16 {
                 progress = min(1, progress + delta / distance)
             }
+            if progress >= 0.992 { progress = 1 }
+            if lastReported == nil || abs(progress - (lastReported ?? -1)) > 0.008 || (progress == 1 && (lastReported ?? 0) < 1) {
+                lastReported = progress
+                return Update(progress: progress, animated: false)
+            }
+            return nil
         } else {
-            progress = max(0, progress + delta / (distance * 0.75))
+            upwardAccum += -delta
+            // Match iOS 26/27 native TabBar expand responsiveness: once the user scrolls upward ~28pt,
+            // smoothly snap the top header all the way back open so top & bottom stay in lockstep.
+            if upwardAccum >= 28 && (progress > 0 || (lastReported ?? 0) > 0.001) {
+                progress = 0
+                lastReported = 0
+                return Update(progress: 0, animated: true)
+            }
+            progress = max(0, progress + delta / (distance * 0.55))
+            if progress <= 0.008 { progress = 0 }
+            if lastReported == nil || abs(progress - (lastReported ?? -1)) > 0.008 || (progress == 0 && (lastReported ?? 1) > 0) {
+                lastReported = progress
+                return Update(progress: progress, animated: false)
+            }
+            return nil
         }
-        return abs(progress - prev) > 0.008 ? progress : nil
+    }
+
+    /// Snaps a half-open header cleanly to `0` or `1` once scrolling comes to rest.
+    func settleIfNeeded(isUserInteracting: Bool) -> Update? {
+        guard !isUserInteracting, progress > 0.01, progress < 0.99 else { return nil }
+        let target: CGFloat = progress < 0.55 ? 0 : 1
+        progress = target
+        lastReported = target
+        upwardAccum = 0
+        return Update(progress: target, animated: true)
     }
 }
 
@@ -298,7 +352,8 @@ final class TopBarCollapseTracker {
 private struct TopBarScrollCollapseObserver: UIViewRepresentable {
     let enabled: Bool
     let travel: CGFloat
-    let onProgress: (CGFloat) -> Void
+    let currentProgress: CGFloat
+    let onProgress: (CGFloat, Bool) -> Void
 
     func makeUIView(context: Context) -> ObserverView {
         let v = ObserverView()
@@ -308,28 +363,34 @@ private struct TopBarScrollCollapseObserver: UIViewRepresentable {
     }
 
     func updateUIView(_ view: ObserverView, context: Context) {
-        view.configure(enabled: enabled, travel: travel, onProgress: onProgress)
+        view.configure(enabled: enabled, travel: travel, currentProgress: currentProgress, onProgress: onProgress)
     }
 
     final class ObserverView: UIView {
         private var enabled = true
         private var travel: CGFloat = 88
-        private var onProgress: ((CGFloat) -> Void)?
+        private var currentProgress: CGFloat = 0
+        private var onProgress: ((CGFloat, Bool) -> Void)?
         private let tracker = TopBarCollapseTracker()
         private weak var observedScrollView: UIScrollView?
         private var offsetObs: NSKeyValueObservation?
         private var pendingItems: [DispatchWorkItem] = []
+        private var settleWorkItem: DispatchWorkItem?
 
-        func configure(enabled: Bool, travel: CGFloat, onProgress: @escaping (CGFloat) -> Void) {
+        func configure(enabled: Bool, travel: CGFloat, currentProgress: CGFloat, onProgress: @escaping (CGFloat, Bool) -> Void) {
             let wasEnabled = self.enabled
             self.enabled = enabled
             self.travel = max(travel, 56)
+            self.currentProgress = min(max(currentProgress, 0), 1)
             self.onProgress = onProgress
+            if abs(self.currentProgress - tracker.progress) > 0.02 {
+                tracker.sync(progress: self.currentProgress)
+            }
             if !enabled {
                 detach()
-                if wasEnabled || tracker.progress > 0.001 {
+                if wasEnabled || tracker.progress > 0.001 || self.currentProgress > 0.001 {
                     tracker.reset()
-                    DispatchQueue.main.async { onProgress(0) }
+                    DispatchQueue.main.async { onProgress(0, true) }
                 }
                 return
             }
@@ -341,6 +402,12 @@ private struct TopBarScrollCollapseObserver: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             if window != nil && enabled {
+                if currentProgress > 0.001 {
+                    tracker.sync(progress: 0)
+                    DispatchQueue.main.async { [weak self] in
+                        self?.onProgress?(0, true)
+                    }
+                }
                 scheduleAttach()
             } else {
                 detach()
@@ -359,6 +426,8 @@ private struct TopBarScrollCollapseObserver: UIViewRepresentable {
         private func cancelPending() {
             pendingItems.forEach { $0.cancel() }
             pendingItems.removeAll()
+            settleWorkItem?.cancel()
+            settleWorkItem = nil
         }
 
         private func detach() {
@@ -366,6 +435,19 @@ private struct TopBarScrollCollapseObserver: UIViewRepresentable {
             offsetObs?.invalidate()
             offsetObs = nil
             observedScrollView = nil
+        }
+
+        private func scheduleSettle(for sv: UIScrollView) {
+            settleWorkItem?.cancel()
+            let item = DispatchWorkItem { [weak self, weak sv] in
+                guard let self, self.enabled, let sv else { return }
+                let active = sv.isTracking || sv.isDragging || sv.isDecelerating
+                if let update = self.tracker.settleIfNeeded(isUserInteracting: active) {
+                    self.onProgress?(update.progress, update.animated)
+                }
+            }
+            settleWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: item)
         }
 
         private func scheduleAttach() {
@@ -439,12 +521,28 @@ private struct TopBarScrollCollapseObserver: UIViewRepresentable {
 
             offsetObs?.invalidate()
             observedScrollView = target
-            tracker.reset()
+            let y = target.contentOffset.y + target.adjustedContentInset.top
+            if y <= 12 {
+                tracker.sync(progress: 0)
+                if currentProgress > 0.001 {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.onProgress?(0, true)
+                    }
+                }
+            } else {
+                tracker.sync(progress: currentProgress)
+            }
             offsetObs = target.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
                 guard let self, self.enabled else { return }
-                if let next = self.tracker.handleScroll(sv, travel: self.travel) {
-                    DispatchQueue.main.async { [weak self] in
-                        self?.onProgress?(next)
+                if let update = self.tracker.handleScroll(sv, travel: self.travel) {
+                    DispatchQueue.main.async { [weak self, weak sv] in
+                        guard let self else { return }
+                        self.onProgress?(update.progress, update.animated)
+                        if let sv, update.progress > 0.01, update.progress < 0.99 {
+                            self.scheduleSettle(for: sv)
+                        } else {
+                            self.settleWorkItem?.cancel()
+                        }
                     }
                 }
             }
@@ -477,19 +575,39 @@ private struct CollapsibleTopBarModifier<Bar: View>: ViewModifier {
         // Slide all the way past the physical top screen edge (including status bar / Dynamic Island)
         // so scrolled cards bleed edge-to-edge to the very top once collapsed.
         let travel = max(metrics.globalBottom, metrics.height + 56, 96)
-        content
+        let base = content
             .safeAreaInset(edge: .top, spacing: 0) {
                 // Keep a stable layout reservation so the ScrollView never jumps while the header visually collapses.
                 Color.clear.frame(height: metrics.height > 0 ? metrics.height : nil)
             }
+        Group {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *), collapsible {
+                base.scrollEdgeEffectHidden(true, for: .top)
+            } else {
+                base
+            }
+            #else
+            base
+            #endif
+        }
             .background {
                 if collapsible {
-                    TopBarScrollCollapseObserver(enabled: collapsible, travel: travel) { next in
-                        if abs(next - collapseProgress) > 0.008 {
-                            collapseProgress = next
+                    TopBarScrollCollapseObserver(enabled: collapsible, travel: travel, currentProgress: collapseProgress) { next, animated in
+                        if abs(next - collapseProgress) > 0.008 || (next == 0 && collapseProgress > 0) || (next == 1 && collapseProgress < 1) {
+                            if animated {
+                                withAnimation(.easeOut(duration: 0.22)) { collapseProgress = next }
+                            } else {
+                                collapseProgress = next
+                            }
                         }
                     }
                     .allowsHitTesting(false)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .stvDockDidExpand)) { _ in
+                if collapsible && collapseProgress > 0 {
+                    withAnimation(.easeOut(duration: 0.22)) { collapseProgress = 0 }
                 }
             }
             .overlay(alignment: .top) {
