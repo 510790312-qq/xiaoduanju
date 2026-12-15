@@ -2178,6 +2178,9 @@ fn same_music_plugin(a: &MusicPluginConfig, b: &MusicPluginConfig) -> bool {
         "musicfree" => {
             (a.source_url.is_some() && a.source_url == b.source_url) || a.name.eq_ignore_ascii_case(&b.name)
         }
+        // 青听 lines from one config share the source URL; identity is the
+        // line declaration itself.
+        "qingtin" => a.script == b.script && a.source_url == b.source_url,
         "nas" => match (&a.nas_config, &b.nas_config) {
             (Some(na), Some(nb)) => {
                 na.kind.eq_ignore_ascii_case(&nb.kind)

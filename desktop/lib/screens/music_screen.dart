@@ -169,10 +169,11 @@ class _MusicScreenState extends State<MusicScreen> {
     unawaited(widget.ctrl.searchMusicPlaylists(trimmed));
   }
 
-  void _openAddSourceModal({int initialTab = 0}) {
+  void _openAddSourceModal({int initialTab = 0, String? initialKind}) {
     showDialog<bool>(
       context: context,
-      builder: (_) => AddMusicSourceDialog(ctrl: widget.ctrl, initialTab: initialTab),
+      builder: (_) =>
+          AddMusicSourceDialog(ctrl: widget.ctrl, initialTab: initialTab, initialKind: initialKind),
     );
   }
 
@@ -1403,7 +1404,7 @@ class _MusicScreenState extends State<MusicScreen> {
                     Text('多平台聚合音源与账号', style: TextStyle(color: c.text, fontSize: 15, fontWeight: FontWeight.w800)),
                     const SizedBox(height: 2),
                     Text(
-                      '支持插件订阅 / MusicFree / 洛雪自定义源，以及 Navidrome / Emby / Jellyfin / 飞牛音乐直连',
+                      '支持插件订阅 / MusicFree / 洛雪自定义源 / 青听音频源，以及 Navidrome / Emby / Jellyfin / 飞牛音乐直连',
                       style: TextStyle(color: c.secondary, fontSize: 12),
                     ),
                   ],
@@ -1448,7 +1449,7 @@ class _MusicScreenState extends State<MusicScreen> {
                       children: [
                         Icon(Icons.add_rounded, size: 16, color: _CodaPalette.onPrimaryCTA(c)),
                         const SizedBox(width: 4),
-                        Text('添加音源', style: TextStyle(color: _CodaPalette.onPrimaryCTA(c), fontSize: 12.5, fontWeight: FontWeight.w700)),
+                        Text('第三方音源', style: TextStyle(color: _CodaPalette.onPrimaryCTA(c), fontSize: 12.5, fontWeight: FontWeight.w700)),
                       ],
                     ),
                   ),
@@ -1456,6 +1457,67 @@ class _MusicScreenState extends State<MusicScreen> {
               ),
             ],
           ),
+        ),
+        const SizedBox(height: 24),
+        _codaSectionHeader(c, '第三方音源', note: '链接 / 本地文件 / 粘贴导入'),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            for (final (kind, label, subtitle, icon) in const [
+              ('musicfree', 'MusicFree 插件', 'plugins.json 或 .js 插件', Icons.extension_rounded),
+              ('lx', '洛雪自定义音源', 'LX 自定义源 .js 脚本', Icons.bolt_rounded),
+              ('qingtin', '青听音频源', 'music.json 配置按线路导入', Icons.graphic_eq_rounded),
+            ]) ...[
+              Expanded(
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    onTap: () => _openAddSourceModal(initialKind: kind),
+                    child: Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: _CodaPalette.card(c),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: _CodaPalette.hairline(c)),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 38,
+                            height: 38,
+                            decoration: BoxDecoration(
+                              color: _CodaPalette.accent(c).withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(11),
+                            ),
+                            child: Icon(icon, color: _CodaPalette.accent(c), size: 19),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(color: c.text, fontSize: 13.5, fontWeight: FontWeight.w800)),
+                                const SizedBox(height: 2),
+                                Text(subtitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(color: c.secondary, fontSize: 11.5)),
+                              ],
+                            ),
+                          ),
+                          Icon(Icons.add_rounded, color: c.secondary, size: 18),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              if (kind != 'qingtin') const SizedBox(width: 12),
+            ],
+          ],
         ),
         const SizedBox(height: 24),
         _codaSectionHeader(c, '在线音乐源与账号管理', note: '${pluginSources.length} 个音源 · 支持扫码与 Cookie 登录'),
@@ -1473,7 +1535,7 @@ class _MusicScreenState extends State<MusicScreen> {
                 children: [
                   Text('尚未接入在线音乐源', style: TextStyle(color: c.text, fontSize: 14, fontWeight: FontWeight.w700)),
                   const SizedBox(height: 6),
-                  Text('点击右上角「添加音源」或拖拽 .idjplugin / .js 文件到窗口', style: TextStyle(color: c.secondary, fontSize: 12.5)),
+                  Text('点击上方「第三方音源」导入 MusicFree / 洛雪 / 青听音源，或拖拽 .idjplugin / .js 文件到窗口', style: TextStyle(color: c.secondary, fontSize: 12.5)),
                 ],
               ),
             ),
@@ -1636,7 +1698,13 @@ class _MusicScreenState extends State<MusicScreen> {
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Icon(
-                      s.protocol == 'lx' ? Icons.bolt_rounded : Icons.music_note_rounded,
+                      s.protocol == 'lx'
+                          ? Icons.bolt_rounded
+                          : s.protocol == 'qingtin'
+                              ? Icons.graphic_eq_rounded
+                              : s.protocol == 'musicfree'
+                                  ? Icons.extension_rounded
+                                  : Icons.music_note_rounded,
                       color: s.enabled ? _CodaPalette.accent(c) : c.tertiary,
                       size: 20,
                     ),
@@ -1688,7 +1756,8 @@ class _MusicScreenState extends State<MusicScreen> {
                         ],
                       ] else
                         Text(
-                          s.author.isNotEmpty ? '作者：${s.author}' : (s.sourceUrl ?? '本地导入音源'),
+                          // Import URLs are never echoed in the source list.
+                          s.author.isNotEmpty ? '作者：${s.author}' : '本地导入音源',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(color: c.secondary, fontSize: 12),

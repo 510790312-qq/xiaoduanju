@@ -2058,7 +2058,7 @@ class _DesktopMusicAlternativesDialogState extends State<_DesktopMusicAlternativ
                           style: TextStyle(color: c.secondary, fontSize: 11.5, fontWeight: FontWeight.w700)),
                       const SizedBox(height: 8),
                       if (sources.isEmpty)
-                        Text('尚未导入音乐源，可在「音源」里导入洛雪 / MusicFree / 订阅音源',
+                        Text('尚未导入音乐源，可在「音源」里导入 MusicFree / 洛雪 / 青听 / 订阅音源',
                             style: TextStyle(color: c.secondary, fontSize: 12.5))
                       else
                         Wrap(

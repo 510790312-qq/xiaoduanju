@@ -1133,12 +1133,23 @@ impl CoreEngine {
             "music.sources" => Ok(self.list_music_sources()),
             "music.import_url" => {
                 let url_str = str_p("url");
-                self.import_music_url(&url_str).await
+                let kind = str_p("kind");
+                self.import_music_url(&url_str, &kind).await
             }
             "music.import_script" => {
                 let script = str_p("script");
                 let protocol = str_p("protocol");
-                self.install_music_script(&script, &protocol, None).await
+                let source_url = str_p("sourceUrl");
+                self.install_music_script(
+                    &script,
+                    &protocol,
+                    if source_url.is_empty() {
+                        None
+                    } else {
+                        Some(source_url)
+                    },
+                )
+                .await
             }
             "music.add_nas" => {
                 let name = str_p("name");

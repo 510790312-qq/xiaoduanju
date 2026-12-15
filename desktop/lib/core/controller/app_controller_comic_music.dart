@@ -891,6 +891,12 @@ extension AppControllerComicMusicExt on AppController {
     }
   }
 
+  static String thirdPartyMusicKindLabel(String kind) => switch (kind) {
+    'lx' => '洛雪自定义音源',
+    'qingtin' => '青听音频源',
+    _ => 'MusicFree 插件',
+  };
+
   Future<bool> importMusicScript(
     String script, {
     String protocol = 'auto',
@@ -902,16 +908,47 @@ extension AppControllerComicMusicExt on AppController {
               : 'musicfree')
         : protocol;
     try {
-      await core!.invoke('music.import_script', {
+      final res = await core!.invoke('music.import_script', {
         'script': script,
         'protocol': proto,
       });
       await refreshSnapshot();
       musicHubLoaded = false;
-      showToast('已导入 ${proto == "lx" ? "洛雪" : "MusicFree"} 音乐脚本');
+      final imported = res is Map ? (res['imported'] as List?)?.length : null;
+      showToast(
+        imported != null
+            ? '已导入${thirdPartyMusicKindLabel(proto)}（$imported 条线路）'
+            : '已导入${thirdPartyMusicKindLabel(proto)}',
+      );
       return true;
     } catch (e) {
-      showToast('导入脚本失败：$e');
+      showToast('导入失败：$e');
+      return false;
+    }
+  }
+
+  /// Third-party music source import by link, with the kind pinned by the
+  /// entry the user tapped (MusicFree plugins.json/.js, 洛雪 .js, 青听
+  /// music.json config). The URL itself is never echoed in source lists.
+  Future<bool> importThirdPartyMusicUrl(String rawUrl, String kind) async {
+    final url = rawUrl.trim();
+    if (core == null || url.isEmpty) return false;
+    try {
+      final res = await core!.invoke('music.import_url', {
+        'url': url,
+        'kind': kind,
+      });
+      await refreshSnapshot();
+      musicHubLoaded = false;
+      final imported = res is Map ? (res['imported'] as List?)?.length : null;
+      showToast(
+        imported != null && imported > 1
+            ? '已导入${thirdPartyMusicKindLabel(kind)}（$imported 条线路）'
+            : '已导入${thirdPartyMusicKindLabel(kind)}',
+      );
+      return true;
+    } catch (e) {
+      showToast('导入失败：$e');
       return false;
     }
   }

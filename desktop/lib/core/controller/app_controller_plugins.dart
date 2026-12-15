@@ -140,7 +140,9 @@ extension AppControllerPluginsExt on AppController {
           await _ensureTvboxEnabled();
           showToast(_tvboxImportToast(res));
         } else if (url.toLowerCase().endsWith('.js') ||
-            url.contains('plugins.json')) {
+            url.contains('plugins.json') ||
+            url.toLowerCase().contains('qingmusic') ||
+            url.toLowerCase().endsWith('/music.json')) {
           importingStatusText = '正在下载并校验音乐音源脚本…';
           notifyListeners();
           await core!.invoke('music.import_url', {'url': url});
@@ -373,7 +375,15 @@ extension AppControllerPluginsExt on AppController {
           showToast(_tvboxImportToast(res));
         } else if (lower.endsWith('.json') || lower.endsWith('.txt')) {
           final content = await File(filePath).readAsString();
-          if (_looksLikeTvboxOrLive(content)) {
+          if (content.contains('"searchApi"') && content.contains('"lines"')) {
+            await core!.invoke('music.import_script', {
+              'script': content,
+              'protocol': 'qingtin',
+            });
+            await refreshSnapshot();
+            musicHubLoaded = false;
+            showToast('已导入青听音频源');
+          } else if (_looksLikeTvboxOrLive(content)) {
             final res = await core!.invoke('tvbox.import_json', {
               'content': content,
               'name': fileName,

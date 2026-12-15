@@ -899,7 +899,7 @@ class MusicPluginConfig {
 class UnifiedMusicSource {
   final String id;
   final String name;
-  final String protocol; // idj1 | musicfree | lx | nas
+  final String protocol; // idj1 | musicfree | lx | qingtin | nas
   final String version;
   final String author;
   final String? sourceUrl;
@@ -939,6 +939,7 @@ class UnifiedMusicSource {
     return switch (protocol) {
       'idj1' => '订阅音源',
       'lx' => '洛雪源',
+      'qingtin' => '青听源',
       _ => 'MusicFree',
     };
   }

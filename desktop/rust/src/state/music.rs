@@ -7,6 +7,7 @@ use crate::music_runtime::{
     fetch_lrclib_lyrics, invoke_lx_source, invoke_musicfree, nas_fetch_tracks, nas_resolve_stream,
     parse_lx_header,
 };
+use crate::maccms_tvbox::parse_lenient_json;
 use crate::plugin_runtime::invoke_idj1;
 use crate::proxy::ProxyTicket;
 use crate::security::{is_blocked_private_host, is_safe_playback_url};
@@ -15,8 +16,117 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use url::Url;
 
+/// Parsed 青听 (QingMusic) audio-source config: header metadata plus the
+/// declared platform lines. The published config format is a JS-style
+/// header comment (`@name`/`@version`/`@author`) followed by JSON
+/// `{ "lines": [{ id, name, enabled, searchApi, detailApi, levels }] }`.
+/// The config itself carries no endpoint or code — `searchApi`/`detailApi`
+/// name adapters built into the 青听 app — so on PC each line is served by
+/// delegating to the matching installed platform music plugin (see
+/// `qingtin_delegate_plugin`); lines without a delegate stay listed and
+/// toggleable but yield no results.
+pub(super) struct QingtinConfig {
+    pub name: String,
+    pub version: String,
+    pub author: String,
+    pub lines: Vec<Value>,
+}
+
+pub(super) fn parse_qingtin_config(text: &str) -> Option<QingtinConfig> {
+    let mut name = String::new();
+    let mut version = String::new();
+    let mut author = String::new();
+    for line in text.lines().take(40) {
+        let t = line.trim().trim_start_matches(['/', '*', ' ']);
+        for (key, slot) in [
+            ("@name", &mut name),
+            ("@version", &mut version),
+            ("@author", &mut author),
+        ] {
+            if let Some(rest) = t.strip_prefix(key) {
+                let v = rest.trim();
+                if !v.is_empty() && slot.is_empty() {
+                    *slot = v.to_string();
+                }
+            }
+        }
+    }
+    let start = text.find(['{', '['])?;
+    let val = parse_lenient_json(&text[start..]).ok()?;
+    let lines: Vec<Value> = if let Some(arr) = val.get("lines").and_then(|v| v.as_array()) {
+        arr.clone()
+    } else if let Some(arr) = val.as_array() {
+        arr.clone()
+    } else if val.get("searchApi").is_some() || val.get("detailApi").is_some() {
+        vec![val.clone()]
+    } else {
+        return None;
+    };
+    // Require the 青听 adapter fields so a MusicFree plugins.json (bare
+    // array of {name,url,...}) is never misread as a 青听 config.
+    let lines: Vec<Value> = lines
+        .into_iter()
+        .filter(|l| l.get("searchApi").is_some() || l.get("detailApi").is_some())
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    Some(QingtinConfig {
+        name: if name.is_empty() {
+            "青听音源".to_string()
+        } else {
+            name
+        },
+        version: if version.is_empty() {
+            "1.0.0".to_string()
+        } else {
+            version
+        },
+        author,
+        lines,
+    })
+}
+
+/// 青听 line platform code stored on an imported source (`script` holds the
+/// line JSON; capabilities carry `qt:<code>` as a fallback).
+fn qingtin_line_code(src: &MusicPluginConfig) -> String {
+    if let Ok(v) = serde_json::from_str::<Value>(&src.script) {
+        let id = str_field(v.get("id")).to_ascii_lowercase();
+        if !id.is_empty() {
+            return id;
+        }
+    }
+    src.capabilities
+        .iter()
+        .find_map(|c| c.strip_prefix("qt:").map(|s| s.to_ascii_lowercase()))
+        .unwrap_or_default()
+}
+
+/// Installed idj1 music plugin that can serve a 青听 platform line.
+/// 青听 configs declare lines only; search/playback run through the user's
+/// own platform plugin for that line (wy 网易 / tx QQ / kg 酷狗 / qs 汽水).
+fn qingtin_delegate_matches(code: &str, plugin_id: &str) -> bool {
+    let id = plugin_id.to_ascii_lowercase();
+    match code {
+        "wy" => id.contains("netease") || id.contains("163"),
+        "tx" => id.ends_with(".qq") || id.contains("qqmusic") || id.contains(".qq."),
+        "kg" => id.contains("kugou"),
+        "qs" => id.contains("qishui") || id.contains("luna"),
+        "kw" => id.contains("kuwo"),
+        "mg" => id.contains("migu"),
+        "bili" => id.contains("bilibili") || id.contains("bili"),
+        _ => false,
+    }
+}
+
 impl CoreEngine {
     // ==================== Unified Music Hub ====================
+
+    fn qingtin_delegate_plugin(&self, code: &str, cap: &str) -> Option<InstalledPlugin> {
+        self.enabled_idj1_music_plugins(cap, None)
+            .into_iter()
+            .find(|p| qingtin_delegate_matches(code, &p.id))
+    }
 
     pub(super) fn list_music_sources(&self) -> Value {
         let s = self.store.read();
@@ -557,7 +667,11 @@ impl CoreEngine {
         }))
     }
 
-    pub(super) async fn import_music_url(&self, url_str: &str) -> Result<Value, (String, String)> {
+    pub(super) async fn import_music_url(
+        &self,
+        url_str: &str,
+        kind_hint: &str,
+    ) -> Result<Value, (String, String)> {
         let parsed = Url::parse(url_str).map_err(|_| ("E_PARSE".into(), "音乐源链接无效".into()))?;
         if is_blocked_private_host(parsed.host_str().unwrap_or("")) {
             return Err(("E_PERMISSION".into(), "禁止内网地址".into()));
@@ -578,6 +692,10 @@ impl CoreEngine {
             .await
             .map_err(|e| ("E_NETWORK".into(), e.to_string()))?;
 
+        // 青听 audio-source config (explicit kind, or auto-detected lines JSON)
+        if kind_hint == "qingtin" || parse_qingtin_config(&text).is_some() {
+            return self.install_qingtin_config(&text, Some(url_str.to_string()));
+        }
         // Check if it's an idj1 music `.idjplugin` archive or subscription first
         if let Ok(val) = serde_json::from_str::<Value>(&text) {
             if val.get("manifest").is_some() && val.get("files").is_some() {
@@ -602,7 +720,9 @@ impl CoreEngine {
                 return Ok(json!({ "imported": imported }));
             }
         }
-        let protocol = if text.contains("globalThis.lx") || text.contains("lx.on") {
+        let protocol = if kind_hint == "lx" || kind_hint == "musicfree" {
+            kind_hint
+        } else if text.contains("globalThis.lx") || text.contains("lx.on") {
             "lx"
         } else {
             "musicfree"
@@ -619,6 +739,46 @@ impl CoreEngine {
         protocol: &str,
         source_url: Option<String>,
     ) -> Result<Value, (String, String)> {
+        if protocol == "qingtin" {
+            return self.install_qingtin_config(script, source_url);
+        }
+        // MusicFree plugins.json pasted/picked as a file: fetch each plugin
+        // script it lists, same as importing the plugins.json link.
+        if protocol == "musicfree" {
+            if let Ok(val) = serde_json::from_str::<Value>(script) {
+                if let Some(arr) = val.get("plugins").and_then(|v| v.as_array()) {
+                    let client = crate::net_proxy::apply_proxy_policy(
+                        reqwest::Client::builder()
+                            .connect_timeout(std::time::Duration::from_secs(10))
+                            .timeout(std::time::Duration::from_secs(25)),
+                    )
+                    .build()
+                    .map_err(|e| ("E_INTERNAL".into(), e.to_string()))?;
+                    let mut imported = Vec::new();
+                    for item in arr {
+                        if let Some(u) = item.get("url").and_then(|v| v.as_str()) {
+                            if let Ok(resp) = client.get(u).send().await {
+                                if let Ok(js_text) = resp.text().await {
+                                    if let Ok(cfg) = Box::pin(self.install_music_script(
+                                        &js_text,
+                                        "musicfree",
+                                        Some(u.to_string()),
+                                    ))
+                                    .await
+                                    {
+                                        imported.push(cfg);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if imported.is_empty() {
+                        return Err(("E_PARSE".into(), "plugins.json 中没有可导入的插件".into()));
+                    }
+                    return Ok(json!({ "imported": imported }));
+                }
+            }
+        }
         let cfg = if protocol == "lx" {
             let (name, ver, author, _) = parse_lx_header(script, "洛雪自定义音源");
             MusicPluginConfig {
@@ -683,6 +843,71 @@ impl CoreEngine {
             &format!("安装音乐源 {} ({})", cfg.name, cfg.protocol),
         );
         Ok(json!(cfg))
+    }
+
+    /// Import a 青听 config: one source per declared line, so each line can
+    /// be enabled/disabled/removed individually like in 青听 itself.
+    /// Re-importing the same config URL replaces its previous lines.
+    pub(super) fn install_qingtin_config(
+        &self,
+        text: &str,
+        source_url: Option<String>,
+    ) -> Result<Value, (String, String)> {
+        let parsed = parse_qingtin_config(text).ok_or((
+            "E_PARSE".into(),
+            "未识别为青听音源配置（需含 lines 线路声明）".into(),
+        ))?;
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut cfgs: Vec<MusicPluginConfig> = Vec::new();
+        for line in &parsed.lines {
+            let code = str_field(line.get("id")).to_ascii_lowercase();
+            let line_name = str_field(line.get("name"));
+            let name = if line_name.is_empty() {
+                parsed.name.clone()
+            } else {
+                line_name
+            };
+            let levels = str_vec(line.get("levels"));
+            let mut capabilities = vec!["search".to_string(), "mediaSource".to_string()];
+            if !code.is_empty() {
+                capabilities.push(format!("qt:{code}"));
+            }
+            capabilities.extend(levels);
+            cfgs.push(MusicPluginConfig {
+                id: format!("qt_{}", uuid::Uuid::new_v4().simple()),
+                protocol: "qingtin".into(),
+                name,
+                version: parsed.version.clone(),
+                author: if parsed.author.is_empty() {
+                    "青听音源".into()
+                } else {
+                    parsed.author.clone()
+                },
+                source_url: source_url.clone(),
+                script: line.to_string(),
+                enabled: line.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
+                capabilities,
+                nas_config: None,
+                added_at_ms: now,
+                last_error: None,
+            });
+        }
+        let mut s = self.store.write();
+        if let Some(url) = source_url.as_deref() {
+            s.state
+                .music_plugins
+                .retain(|m| !(m.protocol == "qingtin" && m.source_url.as_deref() == Some(url)));
+        }
+        for cfg in &cfgs {
+            s.state.music_plugins.push(cfg.clone());
+        }
+        s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+        self.push_log(
+            "music",
+            "OK",
+            &format!("安装青听音源 {}（{} 条线路）", parsed.name, cfgs.len()),
+        );
+        Ok(json!({ "imported": cfgs }))
     }
 
     pub(super) async fn search_music(
@@ -795,6 +1020,32 @@ impl CoreEngine {
                                     raw: Some(t.clone()),
                                     ..Default::default()
                                 });
+                            }
+                        }
+                    }
+                } else if src.protocol == "qingtin" {
+                    // 青听 lines declare platforms only; search runs through
+                    // the matching installed platform plugin, results are
+                    // attributed to the 青听 line source.
+                    let code = qingtin_line_code(&src);
+                    if let Some(pl) = self.qingtin_delegate_plugin(&code, "search") {
+                        if let Ok((_, script, dir)) = self.load_plugin_bundle(&pl.id) {
+                            if let Ok(raw) = invoke_idj1(
+                                pl.clone(),
+                                script,
+                                dir,
+                                "search".into(),
+                                json!({ "keyword": q, "page": 1, "limit": 20 }),
+                                self.log_sink(),
+                            )
+                            .await
+                            {
+                                let arr = raw.get("items").or(Some(&raw));
+                                for mut t in self.parse_idj1_tracks(arr, &pl, 20) {
+                                    t.plugin_id = src.id.clone();
+                                    t.platform = src.name.clone();
+                                    tracks.push(t);
+                                }
                             }
                         }
                     }
@@ -1049,6 +1300,22 @@ impl CoreEngine {
                                 .map(|c| self.proxy_plain_external_image_if_needed(&c)),
                             album: opt_str_field(res.get("album")),
                         }));
+                    }
+                }
+            } else if src.protocol == "qingtin" {
+                let code = qingtin_line_code(&src);
+                if let Some(pl) = self.qingtin_delegate_plugin(&code, "play") {
+                    if let Some(mut res) = self
+                        .resolve_idj1_music_once(
+                            &pl, &song_id, &title, &artist, &quality, &extra_hash,
+                        )
+                        .await
+                    {
+                        if res.entitlement == "full" {
+                            res.actual_source = format!("青听 · {}", src.name);
+                            return Ok(json!(res));
+                        }
+                        best_preview = Some(res);
                     }
                 }
             }
@@ -1310,7 +1577,7 @@ impl CoreEngine {
             }
         };
 
-        let (lx_scripts, mf_plugins, nas_plugins, idj_plugins) = {
+        let (lx_scripts, mf_plugins, nas_plugins, qt_plugins, idj_plugins) = {
             let s = self.store.read();
             let lx: Vec<MusicPluginConfig> = s
                 .state
@@ -1333,6 +1600,13 @@ impl CoreEngine {
                 .filter(|m| m.protocol == "nas" && want(&m.id, m.enabled))
                 .cloned()
                 .collect();
+            let qt: Vec<MusicPluginConfig> = s
+                .state
+                .music_plugins
+                .iter()
+                .filter(|m| m.protocol == "qingtin" && want(&m.id, m.enabled))
+                .cloned()
+                .collect();
             let idj: Vec<InstalledPlugin> = s
                 .state
                 .plugins
@@ -1345,7 +1619,7 @@ impl CoreEngine {
                 })
                 .cloned()
                 .collect();
-            (lx, mf, nas, idj)
+            (lx, mf, nas, qt, idj)
         };
 
         let platform_code = if !lx_platform.is_empty() {
@@ -1601,17 +1875,79 @@ impl CoreEngine {
             }
         });
 
+        // 5) 青听 lines: delegate to the matching platform plugin.
+        let qt_futs = qt_plugins.into_iter().map(|qt| {
+            let kw = kw.clone();
+            let title_l = title_l.clone();
+            let quality = quality.clone();
+            async move {
+                let probe = async {
+                    let code = qingtin_line_code(&qt);
+                    let pl = self.qingtin_delegate_plugin(&code, "play")?;
+                    if kw.is_empty() || !pl.manifest.capabilities.iter().any(|c| c == "search") {
+                        return None;
+                    }
+                    let (_, script, dir) = self.load_plugin_bundle(&pl.id).ok()?;
+                    let sraw = invoke_idj1(
+                        pl.clone(),
+                        script,
+                        dir,
+                        "search".into(),
+                        json!({ "keyword": kw, "page": 1, "limit": 5 }),
+                        self.log_sink(),
+                    )
+                    .await
+                    .ok()?;
+                    let cand_tracks =
+                        self.parse_idj1_tracks(sraw.get("items").or(Some(&sraw)), &pl, 5);
+                    let cand = cand_tracks
+                        .iter()
+                        .find(|t| t.title.to_ascii_lowercase().contains(&title_l))
+                        .or_else(|| cand_tracks.first())?;
+                    let res = self
+                        .resolve_idj1_music_once(
+                            &pl,
+                            &cand.id,
+                            &cand.title,
+                            &cand.artist,
+                            &quality,
+                            cand.extra_hash.as_deref().unwrap_or_default(),
+                        )
+                        .await?;
+                    if !is_safe_playback_url(&res.url, true) {
+                        return None;
+                    }
+                    Some(json!({
+                        "id": format!("alt_qt_{}_{}", qt.id, cand.id),
+                        "sourceId": qt.id,
+                        "sourceLabel": format!("青听 · {}", qt.name),
+                        "url": res.url,
+                        "proxiedUrl": res.proxied_url.unwrap_or_else(|| res.url.clone()),
+                        "quality": res.quality,
+                        "entitlement": res.entitlement,
+                        "title": cand.title,
+                        "artist": cand.artist
+                    }))
+                };
+                tokio::time::timeout(std::time::Duration::from_secs(18), probe)
+                    .await
+                    .ok()
+                    .flatten()
+            }
+        });
+
         // Run every family concurrently; overall deadline bounds the dialog.
         let collect = async {
-            let (lx, idj, mf, nas) = tokio::join!(
+            let (lx, idj, mf, nas, qt) = tokio::join!(
                 join_all(lx_futs),
                 join_all(idj_futs),
                 join_all(mf_futs),
-                join_all(nas_futs)
+                join_all(nas_futs),
+                join_all(qt_futs)
             );
             let mut alts: Vec<Value> = Vec::new();
             let mut seen_urls: HashSet<String> = HashSet::new();
-            for item in lx.into_iter().chain(idj).chain(mf).chain(nas).flatten() {
+            for item in lx.into_iter().chain(idj).chain(mf).chain(nas).chain(qt).flatten() {
                 let url = str_field(item.get("url"));
                 if !url.is_empty() && seen_urls.insert(url) {
                     alts.push(item);
@@ -1666,5 +2002,50 @@ impl CoreEngine {
             .await
             .map(|l| json!(l))
             .map_err(|e| ("E_NOT_FOUND".into(), e))
+    }
+}
+
+#[cfg(test)]
+mod qingtin_tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"/**
+ * @name 青听音源
+ * @version 1.1
+ * @author 某作者
+ */
+{
+  "lines": [
+    {"id":"kw","name":"小窝源","enabled":true,"searchApi":"fetchSearchMusic","detailApi":"fetchMusicDetail","levels":["standard","lossless"]},
+    {"id":"wy","name":"小云源","enabled":false,"searchApi":"wySearchMusic","detailApi":"wyMusicDetail","levels":["standard"]}
+  ]
+}"#;
+
+    #[test]
+    fn parses_qingtin_header_and_lines() {
+        let cfg = parse_qingtin_config(SAMPLE).expect("qingtin config");
+        assert_eq!(cfg.name, "青听音源");
+        assert_eq!(cfg.version, "1.1");
+        assert_eq!(cfg.author, "某作者");
+        assert_eq!(cfg.lines.len(), 2);
+        assert_eq!(str_field(cfg.lines[1].get("id")), "wy");
+    }
+
+    #[test]
+    fn rejects_musicfree_plugins_json() {
+        let mf = r#"{"plugins":[{"name":"某插件","url":"https://example.com/a.js","version":"1.0.0"}]}"#;
+        assert!(parse_qingtin_config(mf).is_none());
+        let bare = r#"[{"name":"某插件","url":"https://example.com/a.js"}]"#;
+        assert!(parse_qingtin_config(bare).is_none());
+    }
+
+    #[test]
+    fn delegate_platform_mapping() {
+        assert!(qingtin_delegate_matches("wy", "com.iduanju.music.netease"));
+        assert!(qingtin_delegate_matches("tx", "com.iduanju.music.qq"));
+        assert!(qingtin_delegate_matches("kg", "com.iduanju.music.kugou"));
+        assert!(qingtin_delegate_matches("qs", "com.iduanju.music.qishui"));
+        assert!(!qingtin_delegate_matches("wy", "com.iduanju.music.qq"));
+        assert!(!qingtin_delegate_matches("kw", "com.iduanju.music.netease"));
     }
 }
