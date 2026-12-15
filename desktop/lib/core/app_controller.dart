@@ -267,6 +267,7 @@ class AppController extends ChangeNotifier {
   bool loadingComic = false;
   int _homeGen = 0;
   int _comicGen = 0;
+  int _musicPlayGen = 0;
   final Map<String, List<ComicImageItem>> _comicChapterCache = {};
   final Set<String> _prefetchingComicChapters = {};
   final Set<String> _prefetchedComicImageUrls = {};
@@ -612,6 +613,10 @@ class AppController extends ChangeNotifier {
       final platform = player.platform;
       if (platform is NativePlayer) {
         await _setMpvProp(platform, 'network-timeout', '30');
+        await _setMpvProp(platform, 'cache', 'yes');
+        await _setMpvProp(platform, 'cache-pause-initial', 'no');
+        await _setMpvProp(platform, 'demuxer-max-bytes', '16777216');
+        await _setMpvProp(platform, 'demuxer-readahead-secs', '10');
         await _setMpvProp(
           platform,
           'stream-lavf-o',

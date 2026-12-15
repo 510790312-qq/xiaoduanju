@@ -343,6 +343,8 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
   int _rightTabDir = 1;
   bool _artworkSquareMode = true; // Coda default: large high-res square cover (optional vinyl toggle)
   bool _eqPanelOpen = false;
+  // Queue rows: single tap selects, play button / double tap plays.
+  String? _selectedQueueUid;
   double? _scrubbingValue;
 
   String _cachedRawLrc = '';
@@ -1210,13 +1212,18 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
         itemBuilder: (_, i) {
           final t = queue[i];
           final on = ctrl.currentTrack?.uid == t.uid;
+          final selected = _selectedQueueUid == t.uid;
           final fav = ctrl.isMusicFavorited(t);
           return Container(
             key: ValueKey('q_${t.uid}_$i'),
             margin: const EdgeInsets.only(bottom: 4),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
             decoration: BoxDecoration(
-              color: on ? Colors.white.withValues(alpha: 0.14) : Colors.transparent,
+              color: on
+                  ? Colors.white.withValues(alpha: 0.14)
+                  : selected
+                      ? Colors.white.withValues(alpha: 0.08)
+                      : Colors.transparent,
               borderRadius: BorderRadius.circular(12),
             ),
             child: Row(
@@ -1250,7 +1257,8 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                     cursor: SystemMouseCursors.click,
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: () => ctrl.playMusicTrack(t),
+                      onTap: () => setState(() => _selectedQueueUid = t.uid),
+                      onDoubleTap: () => ctrl.playMusicTrack(t),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -1274,6 +1282,25 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                         ],
                       ),
                     ),
+                  ),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: on && ctrl.musicPlaying ? '暂停' : '播放',
+                  onPressed: () {
+                    setState(() => _selectedQueueUid = t.uid);
+                    if (on) {
+                      ctrl.musicPlayer.playOrPause();
+                    } else {
+                      ctrl.playMusicTrack(t);
+                    }
+                  },
+                  icon: Icon(
+                    on && ctrl.musicPlaying
+                        ? Icons.pause_circle_filled_rounded
+                        : Icons.play_circle_fill_rounded,
+                    color: on ? _kCodaDarkAccent : Colors.white.withValues(alpha: 0.72),
+                    size: 20,
                   ),
                 ),
                 IconButton(

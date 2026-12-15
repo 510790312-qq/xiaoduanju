@@ -361,6 +361,7 @@ extension AppControllerComicMusicExt on AppController {
     List<MusicTrack>? queue,
   }) async {
     if (core == null) return;
+    final gen = ++_musicPlayGen;
     if (queue != null && queue.isNotEmpty) {
       musicQueue = List<MusicTrack>.from(queue);
       musicQueueIndex = musicQueue.indexWhere((t) => t.uid == track.uid);
@@ -388,12 +389,32 @@ extension AppControllerComicMusicExt on AppController {
     currentAudioSource = track.platform;
     notifyListeners();
 
+    // Lyrics fetch runs alongside stream resolution instead of after it.
+    core!
+        .invoke('music.lyrics', {
+          'pluginId': track.pluginId,
+          'id': track.id,
+          'title': track.title,
+          'artist': track.artist,
+          'extraHash': track.extraHash ?? '',
+        })
+        .then((v) {
+          if (v is Map && gen == _musicPlayGen && currentTrack?.uid == track.uid) {
+            currentLyricsLrc = (v['lrc'] ?? '').toString();
+            currentLyricsTrans = (v['trans'] ?? '').toString();
+            currentLyricsSource = (v['source'] ?? '').toString();
+            notifyListeners();
+          }
+        })
+        .catchError((_) {});
+
     try {
       final res = await core!.invoke('music.resolve', {
         'pluginId': track.pluginId,
         'track': track.toJson(),
         'quality': settings.musicPreferredQuality,
       }) as Map<String, dynamic>;
+      if (gen != _musicPlayGen) return; // a newer tap superseded this one
       final url = (res['proxiedUrl'] ?? res['url'] ?? '').toString();
       if (url.isEmpty) throw const RpcException('E_PLAY', '未能解析歌曲直链');
       currentAudioQuality = (res['quality'] ?? '').toString();
@@ -425,28 +446,27 @@ extension AppControllerComicMusicExt on AppController {
       currentMusicStreamUrl = url;
       await musicPlayer.open(Media(url));
       notifyListeners();
-
-      // Fetch synced lyrics from native plugin first, then LRCLIB fallback
-      core!
-          .invoke('music.lyrics', {
-            'pluginId': track.pluginId,
-            'id': track.id,
-            'title': track.title,
-            'artist': track.artist,
-            'extraHash': track.extraHash ?? '',
-          })
-          .then((v) {
-            if (v is Map && currentTrack?.uid == track.uid) {
-              currentLyricsLrc = (v['lrc'] ?? '').toString();
-              currentLyricsTrans = (v['trans'] ?? '').toString();
-              currentLyricsSource = (v['source'] ?? '').toString();
-              notifyListeners();
-            }
-          })
-          .catchError((_) {});
+      _prefetchNextMusicTrack();
     } catch (e) {
-      showToast('播放歌曲失败：$e');
+      if (gen == _musicPlayGen) showToast('播放歌曲失败：$e');
     }
+  }
+
+  /// Warm the Rust resolve cache for the next queue track so skipping to
+  /// it (or auto-advance) starts sounding immediately.
+  void _prefetchNextMusicTrack() {
+    if (core == null || musicQueue.length < 2) return;
+    final nextIdx = (musicQueueIndex + 1) % musicQueue.length;
+    final next = musicQueue[nextIdx];
+    if (next.uid == currentTrack?.uid) return;
+    core!
+        .invoke('music.resolve', {
+          'pluginId': next.pluginId,
+          'track': next.toJson(),
+          'quality': settings.musicPreferredQuality,
+        })
+        .then((_) {})
+        .catchError((_) {});
   }
 
   Future<({List<Map<String, dynamic>> alts, int previewFiltered})>

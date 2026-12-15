@@ -68,8 +68,12 @@ class IDuanJuDesktopApp extends StatelessWidget {
         final dark = controller.settings.darkMode;
         // Native window backdrop follows the mode so no dark frame strip
         // shows around the Flutter surface in light mode (and vice versa).
+        // The now-playing page is always dark; the native window backdrop
+        // follows it so no light frame strip shows around the page.
         windowManager.setBackgroundColor(
-          dark ? const Color(0xFF0A0A0C) : const Color(0xFFF6F5F1),
+          dark || controller.musicNowPlayingOpen
+              ? const Color(0xFF0C0C10)
+              : const Color(0xFFF6F5F1),
         );
         final preset = controller.settings.fontPreset;
         // Scope above MaterialApp so Navigator-overlay surfaces

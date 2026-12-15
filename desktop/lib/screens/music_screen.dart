@@ -120,6 +120,9 @@ class _MusicScreenState extends State<MusicScreen> {
   String _collectionFilter = '';
   String? _activeMoodId;
   bool _showingSearch = false;
+  // Single tap only selects a row; playback starts from the row's play
+  // button or a double tap (user request 2026-12-15).
+  String? _selectedTrackUid;
   int _lastSearchTrigger = 0;
   int _lastAlbumTrigger = 0;
 
@@ -263,6 +266,21 @@ class _MusicScreenState extends State<MusicScreen> {
       3 => '正在播放',
       _ => '音源与账号',
     };
+  }
+
+
+  void _selectTrack(MusicTrack t) {
+    if (_selectedTrackUid == t.uid) return;
+    setState(() => _selectedTrackUid = t.uid);
+  }
+
+  void _playOrToggleTrack(MusicTrack t, List<MusicTrack> queue) {
+    _selectTrack(t);
+    if (widget.ctrl.currentTrack?.uid == t.uid) {
+      widget.ctrl.musicPlayer.playOrPause();
+    } else {
+      widget.ctrl.playMusicTrack(t, queue: queue);
+    }
   }
 
   @override
@@ -724,6 +742,10 @@ class _MusicScreenState extends State<MusicScreen> {
                                     dense: true,
                                     showDivider: false,
                                     favorited: ctrl.isMusicFavorited(t),
+                                    selected: _selectedTrackUid == t.uid,
+                                    isPlaying: active && ctrl.musicPlaying,
+                                    onSelect: () => _selectTrack(t),
+                                    onPlay: () => _playOrToggleTrack(t, recTracks),
                                     onTap: () => ctrl.playMusicTrack(t, queue: recTracks),
                                     onPlayNext: () => ctrl.playTrackNextInQueue(t),
                                     onOpenAlbum: t.album.trim().isNotEmpty ? () => _openAlbumForTrack(t) : null,
@@ -1270,6 +1292,10 @@ class _MusicScreenState extends State<MusicScreen> {
                 track: t,
                 active: ctrl.currentTrack?.uid == t.uid,
                 favorited: true,
+                selected: _selectedTrackUid == t.uid,
+                isPlaying: ctrl.currentTrack?.uid == t.uid && ctrl.musicPlaying,
+                onSelect: () => _selectTrack(t),
+                onPlay: () => _playOrToggleTrack(t, ctrl.musicFavorites),
                 onTap: () => ctrl.playMusicTrack(t, queue: ctrl.musicFavorites),
                 onPlayNext: () => ctrl.playTrackNextInQueue(t),
                 onOpenAlbum: t.album.trim().isNotEmpty ? () => _openAlbumForTrack(t) : null,
@@ -2002,6 +2028,10 @@ class _MusicScreenState extends State<MusicScreen> {
                           index: i + 1,
                           active: ctrl.currentTrack?.uid == t.uid,
                           favorited: ctrl.isMusicFavorited(t),
+                          selected: _selectedTrackUid == t.uid,
+                          isPlaying: ctrl.currentTrack?.uid == t.uid && ctrl.musicPlaying,
+                          onSelect: () => _selectTrack(t),
+                          onPlay: () => _playOrToggleTrack(t, ctrl.musicResults),
                           onTap: () => ctrl.playMusicTrack(t, queue: ctrl.musicResults),
                           onPlayNext: () => ctrl.playTrackNextInQueue(t),
                           onOpenAlbum: t.album.trim().isNotEmpty ? () => _openAlbumForTrack(t) : null,
@@ -2206,6 +2236,10 @@ class _MusicScreenState extends State<MusicScreen> {
                           index: i + 1,
                           active: ctrl.currentTrack?.uid == t.uid,
                           favorited: ctrl.isMusicFavorited(t),
+                          selected: _selectedTrackUid == t.uid,
+                          isPlaying: ctrl.currentTrack?.uid == t.uid && ctrl.musicPlaying,
+                          onSelect: () => _selectTrack(t),
+                          onPlay: () => _playOrToggleTrack(t, tracks),
                           onTap: () => ctrl.playMusicTrack(t, queue: tracks),
                           onPlayNext: () => ctrl.playTrackNextInQueue(t),
                           onOpenAlbum: t.album.trim().isNotEmpty ? () => _openAlbumForTrack(t) : null,
@@ -2789,6 +2823,10 @@ class _MusicTrackRowTile extends StatelessWidget {
   final bool favorited;
   final bool dense;
   final bool showDivider;
+  final bool selected;
+  final bool isPlaying;
+  final VoidCallback? onSelect;
+  final VoidCallback? onPlay;
   final VoidCallback onTap;
   final VoidCallback? onPlayNext;
   final VoidCallback? onOpenAlbum;
@@ -2801,6 +2839,10 @@ class _MusicTrackRowTile extends StatelessWidget {
     required this.favorited,
     this.dense = false,
     this.showDivider = true,
+    this.selected = false,
+    this.isPlaying = false,
+    this.onSelect,
+    this.onPlay,
     required this.onTap,
     this.onPlayNext,
     this.onOpenAlbum,
@@ -2814,12 +2856,18 @@ class _MusicTrackRowTile extends StatelessWidget {
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
-        onTap: onTap,
+        // Single tap selects only; double tap plays.
+        onTap: onSelect ?? onTap,
+        onDoubleTap: onTap,
         child: Container(
           padding: EdgeInsets.symmetric(horizontal: dense ? 6 : 8, vertical: dense ? 7 : 8),
           decoration: BoxDecoration(
-            color: active ? _CodaPalette.accent(c).withValues(alpha: c.dark ? 0.14 : 0.08) : Colors.transparent,
-            borderRadius: active ? BorderRadius.circular(10) : null,
+            color: active
+                ? _CodaPalette.accent(c).withValues(alpha: c.dark ? 0.14 : 0.08)
+                : selected
+                    ? _CodaPalette.accent(c).withValues(alpha: c.dark ? 0.08 : 0.05)
+                    : Colors.transparent,
+            borderRadius: active || selected ? BorderRadius.circular(10) : null,
             border: showDivider ? Border(bottom: BorderSide(color: _CodaPalette.hairline(c), width: 0.6)) : null,
           ),
           child: Row(
@@ -2903,6 +2951,16 @@ class _MusicTrackRowTile extends StatelessWidget {
                   onPressed: onPlayNext,
                   icon: Icon(Icons.playlist_play_rounded, color: c.secondary, size: 19),
                 ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: isPlaying ? '暂停' : '播放',
+                onPressed: onPlay ?? onTap,
+                icon: Icon(
+                  isPlaying ? Icons.pause_circle_filled_rounded : Icons.play_circle_fill_rounded,
+                  color: active ? _CodaPalette.accent(c) : c.secondary,
+                  size: 20,
+                ),
+              ),
               IconButton(
                 visualDensity: VisualDensity.compact,
                 onPressed: onToggleFav,

@@ -24,6 +24,9 @@ namespace {
 #ifndef DWMWA_COLOR_NONE
 #define DWMWA_COLOR_NONE 0xFFFFFFFE
 #endif
+#ifndef DWMWA_CAPTION_COLOR
+#define DWMWA_CAPTION_COLOR 35
+#endif
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
@@ -143,8 +146,13 @@ bool Win32Window::Create(const std::wstring& title,
   UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
   double scale_factor = dpi / 96.0;
 
+  // Frameless: no caption/border styles (the light frame strip around
+  // the page), but keep WS_THICKFRAME so edge resize and Aero snap keep
+  // working; WM_NCCALCSIZE below makes the client area cover the frame.
   HWND window = CreateWindow(
-      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
+      window_class, title.c_str(),
+      WS_OVERLAPPED | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
+          WS_SYSMENU | WS_CLIPCHILDREN,
       Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
       Scale(size.width, scale_factor), Scale(size.height, scale_factor),
       nullptr, nullptr, GetModuleHandle(nullptr), this);
@@ -191,9 +199,18 @@ Win32Window::MessageHandler(HWND hwnd,
     case WM_NCCALCSIZE: {
       // Frameless: the client area covers the whole window so no system
       // frame/border strip is reserved around the Flutter surface.
-      // Maximized windows keep the default calculation so the window does
-      // not spill over the taskbar or other monitors.
-      if (wparam == TRUE && !IsZoomed(hwnd)) {
+      if (wparam == TRUE) {
+        if (IsZoomed(hwnd)) {
+          // Maximized: client = monitor work area exactly, so no frame
+          // strip shows and the window does not spill over the taskbar.
+          auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+          HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+          MONITORINFO info{};
+          info.cbSize = sizeof(info);
+          if (GetMonitorInfo(monitor, &info)) {
+            params->rgrc[0] = info.rcWork;
+          }
+        }
         return 0;
       }
       return DefWindowProc(window_handle_, message, wparam, lparam);
@@ -307,5 +324,7 @@ void Win32Window::UpdateTheme(HWND const window) {
   }
   COLORREF border_color = DWMWA_COLOR_NONE;
   DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &border_color,
+                        sizeof(border_color));
+  DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &border_color,
                         sizeof(border_color));
 }
