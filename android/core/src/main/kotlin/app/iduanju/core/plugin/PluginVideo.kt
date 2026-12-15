@@ -1,6 +1,5 @@
 package app.iduanju.core.plugin
 
-import app.iduanju.core.cms.CMSCategory
 import app.iduanju.core.hongguo.*
 import app.iduanju.core.util.Base64Codec
 import app.iduanju.core.util.ContentFilter
@@ -16,13 +15,13 @@ object PluginOut {
     fun url(v: Any?): String { val u = s(v, 2000); return if (u.startsWith("https://") || u.startsWith("http://")) u else "" }
     fun strings(v: Any?, max: Int = 30): List<String> { val a = v as? JSONArray ?: return emptyList(); return (0 until minOf(a.length(), max)).map { s(a.opt(it), 60) }.filter { it.isNotEmpty() } }
     fun headers(v: Any?): Map<String, String> { val o = v as? JSONObject ?: return emptyMap(); return o.keys().asSequence().filter { it.lowercase() in allowedHeaders }.associateWith { s(o.opt(it), 500) }.filterValues { value -> value.none { it.code<32 || it.code==127 } } }
-    fun categories(v: Any?): List<CMSCategory> {
+    fun categories(v: Any?): List<VideoCategory> {
         val a = v as? JSONArray ?: return emptyList()
         return (0 until minOf(a.length(), 60)).mapNotNull { i -> val c = a.optJSONObject(i) ?: return@mapNotNull null
             val id = s(c.opt("id")); val name = s(c.opt("name"), 40)
             val group = s(c.opt("group"), 30).ifEmpty { null }
             if (id.isEmpty() || name.isEmpty() || ContentFilter.isBlocked(listOf(name, id))) null
-            else CMSCategory(id, name, isRank = c.optBoolean("isRank", false), group = group, isHome = c.optBoolean("isHome", false)) }
+            else VideoCategory(id, name, isRank = c.optBoolean("isRank", false), group = group, isHome = c.optBoolean("isHome", false)) }
     }
     fun objs(v: Any?, max: Int): List<JSONObject> { val a = v as? JSONArray ?: return emptyList(); return (0 until minOf(a.length(), max)).mapNotNull { a.optJSONObject(it) } }
 }
@@ -32,7 +31,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
     val m get() = inst.bundle.manifest
     val pid get() = m.id
     private val media get() = DomainPolicy(m.mediaDomains + m.httpDomains + extraDomains + inst.host.currentExtraDomains())
-    var categories: List<CMSCategory> = emptyList(); private set
+    var categories: List<VideoCategory> = emptyList(); private set
 
     private fun transformOf(v: Any?): JSONObject? {
         val o = v as? JSONObject ?: return null
@@ -223,9 +222,12 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
         return page(inst.call("search", arg), p)
     }
 
-    fun detail(seriesSid: String): HGSeriesDetail {
+    fun detail(seriesSid: String, page: Int = 1, cursor: String? = null): HGSeriesDetail {
         val id = parseSid(seriesSid)?.second ?: throw ProviderException.invalid("插件条目 id 无效")
-        val o = inst.call("detail", JSONObject().put("id", id)) as? JSONObject ?: JSONObject()
+        val safePage = page.coerceAtLeast(1)
+        val arg = JSONObject().put("id", id).put("page", safePage)
+        if (!cursor.isNullOrEmpty()) arg.put("cursor", cursor)
+        val o = inst.call("detail", arg) as? JSONObject ?: JSONObject()
         val title = PluginOut.s(o.opt("title"), 200)
         val tags = PluginOut.strings(o.opt("tags"))
         if (ContentFilter.isBlocked(listOf(title) + tags)) throw ProviderException.unsupported("该内容已被过滤")
@@ -256,9 +258,17 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
         }
         val actorNames = if (cast.isNotEmpty()) cast.map { it.name } else PluginOut.strings(o.opt("actors"))
         val epLabel = PluginOut.s(o.opt("episodeLabel"), 40)
-        val nested = if (PluginOut.s(o.opt("mode"), 20).equals("list", ignoreCase = true)) {
-            PluginOut.objs(o.opt("items"), 120).mapNotNull(::series).distinctBy { it.seriesId }
+        val isListMode = PluginOut.s(o.opt("mode"), 20).equals("list", ignoreCase = true)
+        val nested = if (isListMode) {
+            PluginOut.objs(o.opt("items"), 2000).mapNotNull(::series).distinctBy { it.seriesId }
         } else emptyList()
+        val rawNestedTotal = if (isListMode) maxOf(o.optInt("total", 0), o.optInt("totalCount", 0)) else 0
+        val nestedTotal = if (isListMode) maxOf(rawNestedTotal, nested.size) else 0
+        val nestedHasMore = isListMode && o.optBoolean("hasMore", false)
+        val nestedNextPage = if (isListMode) maxOf(safePage + 1, o.optInt("nextPage", safePage + 1)) else safePage + 1
+        val nestedNextCursor = if (isListMode) {
+            PluginOut.s(o.opt("nextCursor") ?: o.opt("cursor"), 500).ifEmpty { null }
+        } else null
         val resolvedCover = cover(PluginOut.url(o.opt("cover")), PluginOut.headers(o.opt("coverHeaders")), transformOf(o.opt("coverTransform")))
             .ifEmpty { nested.firstOrNull { it.cover.isNotEmpty() }?.cover.orEmpty() }
         return HGSeriesDetail(
@@ -277,7 +287,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             favoriteCount = o.optLong("favoriteCount", 0L),
             episodeLabel = epLabel.ifEmpty {
                 when {
-                    nested.isNotEmpty() -> "共 ${nested.size} 部作品"
+                    nested.isNotEmpty() -> "共 ${maxOf(nestedTotal, nested.size)} 部作品"
                     eps.size > 1 -> "共${eps.size}集"
                     m.type == PluginType.shortdrama -> if (eps.isNotEmpty()) "共${eps.size}集" else "短剧"
                     else -> "长视频"
@@ -299,6 +309,10 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                 onCheckHost = { h -> allowsMediaHost(h) },
             ),
             nestedItems = nested,
+            nestedHasMore = nestedHasMore,
+            nestedTotal = nestedTotal,
+            nestedNextPage = nestedNextPage,
+            nestedNextCursor = nestedNextCursor,
         )
     }
 

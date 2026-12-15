@@ -15,11 +15,35 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
   int _selectedGroup = 0;
   static const int _groupSize = 30;
   MediaDetail? _retainedDetail;
+  String? _lastDetailSid;
+  final ScrollController _rightScrollCtrl = ScrollController();
 
   @override
   void initState() {
     super.initState();
     _retainedDetail = widget.ctrl.inspectingDetail ?? widget.initialDetail;
+    _lastDetailSid = _retainedDetail?.sid;
+    _rightScrollCtrl.addListener(_onRightScroll);
+  }
+
+  @override
+  void dispose() {
+    _rightScrollCtrl.removeListener(_onRightScroll);
+    _rightScrollCtrl.dispose();
+    super.dispose();
+  }
+
+  void _onRightScroll() {
+    if (!_rightScrollCtrl.hasClients) return;
+    final pos = _rightScrollCtrl.position;
+    if (pos.maxScrollExtent <= 0) return;
+    if (pos.pixels >= pos.maxScrollExtent - 420) {
+      final ctrl = widget.ctrl;
+      final d = ctrl.inspectingDetail;
+      if (d != null && d.nestedHasMore && !ctrl.loadingDetailMore && ctrl.detailMoreError == null) {
+        ctrl.loadMoreDetailNested();
+      }
+    }
   }
 
   @override
@@ -37,6 +61,19 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
     if (liveDetail != null) _retainedDetail = liveDetail;
     final detail = liveDetail ?? widget.initialDetail ?? _retainedDetail;
     if (detail == null) return const SizedBox.shrink();
+    if (_lastDetailSid != detail.sid) {
+      final hadPrev = _lastDetailSid != null;
+      _lastDetailSid = detail.sid;
+      if (hadPrev) {
+        _selectedLine = 0;
+        _selectedGroup = 0;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _rightScrollCtrl.hasClients) {
+            _rightScrollCtrl.jumpTo(0);
+          }
+        });
+      }
+    }
 
     final lines = detail.lines;
     final safeLine = _selectedLine < lines.length ? _selectedLine : 0;
@@ -343,6 +380,7 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
                       // Right 58% Scrollable Metadata, Cast, Seasons & Episode Matrix
                       Expanded(
                         child: ListView(
+                          controller: _rightScrollCtrl,
                           padding: const EdgeInsets.only(bottom: 72),
                           children: [
                             Row(
@@ -430,7 +468,7 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
                             ],
                             if (detail.nestedItems.isNotEmpty) ...[
                               const SizedBox(height: 18),
-                              _RichNestedListSection(items: detail.nestedItems, ctrl: ctrl),
+                              _RichNestedListSection(detail: detail, ctrl: ctrl),
                             ] else if (detail.blocks.isNotEmpty) ...[
                               const SizedBox(height: 18),
                               _RichDetailBlocksSection(detail: detail, ctrl: ctrl),
@@ -805,10 +843,10 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
 }
 
 class _RichNestedListSection extends StatefulWidget {
-  final List<MediaItem> items;
+  final MediaDetail detail;
   final AppController ctrl;
 
-  const _RichNestedListSection({required this.items, required this.ctrl});
+  const _RichNestedListSection({required this.detail, required this.ctrl});
 
   @override
   State<_RichNestedListSection> createState() => _RichNestedListSectionState();
@@ -818,7 +856,7 @@ class _RichNestedListSectionState extends State<_RichNestedListSection> {
   bool _gridMode = true;
 
   bool get _prefersLandscape {
-    final sample = widget.items.take(8).toList();
+    final sample = widget.detail.nestedItems.take(8).toList();
     final wide = sample.where((x) => x.orientation == 'landscape').length;
     return wide >= ((sample.length + 1) ~/ 2).clamp(1, 8);
   }
@@ -826,7 +864,12 @@ class _RichNestedListSectionState extends State<_RichNestedListSection> {
   @override
   Widget build(BuildContext context) {
     final c = context.idj;
-    final items = widget.items;
+    final items = widget.detail.nestedItems;
+    final total = widget.detail.nestedTotal > items.length ? widget.detail.nestedTotal : items.length;
+    final hasMore = widget.detail.nestedHasMore;
+    final badgeText = (hasMore && total > items.length)
+        ? '已加载 ${items.length} / 共 $total 部'
+        : '共 $total 部';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -837,7 +880,7 @@ class _RichNestedListSectionState extends State<_RichNestedListSection> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
               decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(999)),
-              child: Text('共 ${items.length} 部', style: TextStyle(color: c.secondary, fontSize: 12, fontWeight: FontWeight.w600)),
+              child: Text(badgeText, style: TextStyle(color: c.secondary, fontSize: 12, fontWeight: FontWeight.w600)),
             ),
             const Spacer(),
             YMControlSurface(
@@ -982,6 +1025,72 @@ class _RichNestedListSectionState extends State<_RichNestedListSection> {
               ),
             );
           }),
+        if (widget.ctrl.loadingDetailMore) ...[
+          const SizedBox(height: 16),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const YMCrayonWave(active: true, width: 22, height: 10),
+              const SizedBox(width: 10),
+              Text('正在加载更多…', style: TextStyle(color: c.secondary, fontSize: 12.5, fontWeight: FontWeight.w600)),
+            ],
+          ),
+        ] else if (widget.ctrl.detailMoreError != null && hasMore) ...[
+          const SizedBox(height: 14),
+          Center(
+            child: Column(
+              children: [
+                Text(
+                  widget.ctrl.detailMoreError!,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: c.danger, fontSize: 12),
+                ),
+                const SizedBox(height: 8),
+                YMControlSurface(
+                  radius: 999,
+                  height: 34,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  onTap: widget.ctrl.loadMoreDetailNested,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.refresh_rounded, size: 15, color: c.accent),
+                      const SizedBox(width: 6),
+                      Text('重试加载更多', style: TextStyle(color: c.text, fontSize: 12.5, fontWeight: FontWeight.w600)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ] else if (hasMore) ...[
+          const SizedBox(height: 16),
+          Center(
+            child: YMControlSurface(
+              radius: 999,
+              height: 36,
+              padding: const EdgeInsets.symmetric(horizontal: 18),
+              onTap: widget.ctrl.loadMoreDetailNested,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.expand_more_rounded, size: 16, color: c.accent),
+                  const SizedBox(width: 4),
+                  Text('加载更多', style: TextStyle(color: c.text, fontSize: 12.5, fontWeight: FontWeight.w600)),
+                ],
+              ),
+            ),
+          ),
+        ] else if (items.length > 24) ...[
+          const SizedBox(height: 16),
+          Center(
+            child: Text(
+              '已加载全部 $total 部',
+              style: TextStyle(color: c.secondary.withValues(alpha: 0.72), fontSize: 12),
+            ),
+          ),
+        ],
       ],
     );
   }

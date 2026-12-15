@@ -110,7 +110,6 @@ enum Route: Hashable {
     case tdChat(Int64, String)
     case plugins
     case contentFilter
-    case tvboxConfig
     case webdav
 }
 
@@ -177,7 +176,6 @@ extension View {
                 case .tdChat(let id, let t): TDChatView(chatId: id, title: t)
                 case .plugins: PluginsView()
                 case .contentFilter: ContentFilterSettingsView()
-                case .tvboxConfig: TVBoxConfigView()
                 case .webdav: WebDAVSyncView()
                 }
             }
@@ -357,9 +355,35 @@ enum Catalog {
             routed.source = eff
             d = try await p.detail(routed)
         }
-        // live lists are cached (and refreshed) by the TVBox engine; their groups depend on what the user unlocked
-        if eff.tvboxLiveUID == nil { details[s.id] = d }
+        details[s.id] = d
         return d
+    }
+
+    /// Loads the next page for plugin `detail({ mode: "list" })`, deduplicating and updating the detail cache.
+    @MainActor static func detailNextPage(_ s: HGSeries, current: HGSeriesDetail) async throws -> HGSeriesDetail {
+        let eff = effectiveSource(for: s.source)
+        guard eff.pluginID != nil else {
+            var done = current
+            done.nestedHasMore = false
+            return done
+        }
+        var routed = s
+        routed.source = eff
+        let nextPage = max(2, current.nestedNextPage)
+        let incoming = try await JSVideoProvider(source: eff).detail(routed, page: nextPage, cursor: current.nestedNextCursor)
+        var merged = current
+        var seen = Set(merged.nestedItems.map(\.id))
+        var added = 0
+        for item in incoming.nestedItems where seen.insert(item.id).inserted {
+            merged.nestedItems.append(item)
+            added += 1
+        }
+        merged.nestedTotal = max(merged.nestedTotal, incoming.nestedTotal, merged.nestedItems.count)
+        merged.nestedHasMore = added > 0 && incoming.nestedHasMore
+        merged.nestedNextPage = max(nextPage + 1, incoming.nestedNextPage)
+        merged.nestedNextCursor = incoming.nestedNextCursor
+        details[s.id] = merged
+        return merged
     }
 
     /// 红果 second pass: cast / tags / rating from the official site, merged into the cached detail.

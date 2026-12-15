@@ -704,6 +704,10 @@ class MediaDetail {
   final List<ComicChapter> chapters;
   final List<DetailBlock> blocks;
   final List<MediaItem> nestedItems;
+  final bool nestedHasMore;
+  final int nestedTotal;
+  final int nestedNextPage;
+  final String? nestedNextCursor;
 
   const MediaDetail({
     required this.id,
@@ -727,9 +731,49 @@ class MediaDetail {
     required this.chapters,
     this.blocks = const [],
     this.nestedItems = const [],
+    this.nestedHasMore = false,
+    this.nestedTotal = 0,
+    this.nestedNextPage = 2,
+    this.nestedNextCursor,
   });
 
   String get sid => '$pluginId:$id';
+
+  MediaDetail copyWith({
+    String? episodeLabel,
+    List<MediaItem>? nestedItems,
+    bool? nestedHasMore,
+    int? nestedTotal,
+    int? nestedNextPage,
+    String? nestedNextCursor,
+    bool clearNestedNextCursor = false,
+  }) => MediaDetail(
+    id: id,
+    pluginId: pluginId,
+    title: title,
+    cover: cover,
+    desc: desc,
+    author: author,
+    rating: rating,
+    ratingCount: ratingCount,
+    hotText: hotText,
+    favoriteCount: favoriteCount,
+    episodeLabel: episodeLabel ?? this.episodeLabel,
+    releaseTime: releaseTime,
+    totalEps: totalEps,
+    tags: tags,
+    actors: actors,
+    cast: cast,
+    seasons: seasons,
+    lines: lines,
+    chapters: chapters,
+    blocks: blocks,
+    nestedItems: nestedItems ?? this.nestedItems,
+    nestedHasMore: nestedHasMore ?? this.nestedHasMore,
+    nestedTotal: nestedTotal ?? this.nestedTotal,
+    nestedNextPage: nestedNextPage ?? this.nestedNextPage,
+    nestedNextCursor: clearNestedNextCursor ? null : (nestedNextCursor ?? this.nestedNextCursor),
+  );
 
   factory MediaDetail.fromJson(Map<String, dynamic> j) => MediaDetail(
     id: (j['id'] ?? '').toString(),
@@ -765,6 +809,12 @@ class MediaDetail {
     nestedItems: ((j['nestedItems'] as List?) ?? const [])
         .map((e) => MediaItem.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList(),
+    nestedHasMore: j['nestedHasMore'] == true,
+    nestedTotal: (j['nestedTotal'] as num?)?.toInt() ?? 0,
+    nestedNextPage: (j['nestedNextPage'] as num?)?.toInt() ?? 2,
+    nestedNextCursor: (j['nestedNextCursor'] as String?)?.trim().isNotEmpty == true
+        ? (j['nestedNextCursor'] as String).trim()
+        : null,
   );
 }
 

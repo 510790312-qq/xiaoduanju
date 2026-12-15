@@ -151,8 +151,37 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> 
     var err by remember(seriesId) { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var switchSourceOpen by remember { mutableStateOf(false) }
+    var nestedLoadingMore by remember(activeSid) { mutableStateOf(false) }
+    var nestedLoadError by remember(activeSid) { mutableStateOf<String?>(null) }
+    val detailScope = rememberCoroutineScope()
 
-    val availableSwitchSources = remember(activeSid, ia.plugins.plugins.toList(), ia.cms.sites.toList(), ia.cms.adultUnlocked, ia.tvbox.activeRepo) {
+    fun loadMoreNested() {
+        val current = d ?: return
+        if (nestedLoadingMore || !current.nestedHasMore) return
+        val targetSid = activeSid
+        nestedLoadingMore = true
+        nestedLoadError = null
+        detailScope.launch {
+            try {
+                val updated = app.iduanju.data.Catalog.loadNestedNextPage(targetSid, current)
+                if (activeSid == targetSid && d?.seriesId == current.seriesId) {
+                    d = updated
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (activeSid == targetSid) {
+                    nestedLoadError = e.message ?: "加载失败"
+                }
+            } finally {
+                if (activeSid == targetSid) {
+                    nestedLoadingMore = false
+                }
+            }
+        }
+    }
+
+    val availableSwitchSources = remember(activeSid, ia.plugins.plugins.toList(), ia.settings.adultUnlocked) {
         collectSwitchableSources(ia, activeSid)
     }
     val canSwitchSource = availableSwitchSources.isNotEmpty() && d?.isLive != true
@@ -218,6 +247,14 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> 
         app.iduanju.ui.player.EpisodeCache.warm(ep, lib.preferredQuality(activeSid))
     }
     val scroll = rememberScrollState()
+    LaunchedEffect(scroll.value, scroll.maxValue, d?.nestedHasMore, d?.nestedItems?.size, nestedLoadingMore, nestedLoadError) {
+        val cur = d
+        if (cur != null && cur.nestedHasMore && !nestedLoadingMore && nestedLoadError == null &&
+            scroll.maxValue > 0 && scroll.value >= scroll.maxValue - 600
+        ) {
+            loadMoreNested()
+        }
+    }
     LaunchedEffect(d) {
         if (d != null && app.iduanju.BuildConfig.DEBUG && app.iduanju.ui.UiEvidence.scroll) {
             kotlinx.coroutines.delay(1200)
@@ -250,10 +287,10 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> 
 
     val live = d?.isLive == true
     val resumeEp = resume?.let { r -> eps.firstOrNull { it.ep == r.episodeNumber } ?: eps.getOrNull(r.episodeIndex) }
-    val startEp = (if (live && resume != null) eps.getOrNull(app.iduanju.core.tvbox.LiveKey(resume.episodeNumber, resume.episodeGroup, resume.episodeTitle).find(eps))?.ep else resumeEp?.ep ?: resume?.episodeNumber)
+    val startEp = (if (live && resume != null) eps.getOrNull(app.iduanju.core.hongguo.LiveChannelKey(resume.episodeNumber, resume.episodeGroup, resume.episodeTitle).find(eps))?.ep else resumeEp?.ep ?: resume?.episodeNumber)
         ?: eps.firstOrNull()?.ep ?: 1
     val play: (String, Int) -> Unit = { s, ep ->
-        if (live) eps.firstOrNull { it.ep == ep }?.let { app.iduanju.data.Catalog.rememberChannel(s, app.iduanju.core.tvbox.LiveKey(ep, it.page.orEmpty(), it.title)) }
+        if (live) eps.firstOrNull { it.ep == ep }?.let { app.iduanju.data.Catalog.rememberChannel(s, app.iduanju.core.hongguo.LiveChannelKey(ep, it.page.orEmpty(), it.title)) }
         onPlay(s, ep)
     }
     val playTitle = when {
@@ -392,6 +429,9 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> 
                                     startEp = startEp,
                                     canSwitchSource = canSwitchSource,
                                     onSwitchSource = { switchSourceOpen = true },
+                                    nestedLoadingMore = nestedLoadingMore,
+                                    nestedLoadError = nestedLoadError,
+                                    onLoadMoreNested = { loadMoreNested() },
                                     showActions = false,
                                     onActions = { actionsBottom = it },
                                 )
@@ -422,6 +462,11 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> 
                         if (dd.nestedItems.isNotEmpty()) {
                             RichNestedListSection(
                                 items = dd.nestedItems,
+                                total = dd.nestedTotal,
+                                hasMore = dd.nestedHasMore,
+                                loadingMore = nestedLoadingMore,
+                                loadError = nestedLoadError,
+                                onLoadMore = { loadMoreNested() },
                                 horizontalPadding = 24.dp,
                                 onOpenSeries = onOpenSeries,
                             )
@@ -497,6 +542,9 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> 
                                 startEp = startEp,
                                 canSwitchSource = canSwitchSource,
                                 onSwitchSource = { switchSourceOpen = true },
+                                nestedLoadingMore = nestedLoadingMore,
+                                nestedLoadError = nestedLoadError,
+                                onLoadMoreNested = { loadMoreNested() },
                             ) { actionsBottom = it }
                             err != null -> ErrorState(err!!, Modifier.padding(top = 12.dp)) { reload++ }
                             else -> Column(Modifier.padding(horizontal = 20.dp).padding(top = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1123,6 +1171,9 @@ private fun DetailBody(
     startEp: Int,
     canSwitchSource: Boolean = false,
     onSwitchSource: () -> Unit = {},
+    nestedLoadingMore: Boolean = false,
+    nestedLoadError: String? = null,
+    onLoadMoreNested: () -> Unit = {},
     showActions: Boolean = true,
     onActions: (Float) -> Unit,
 ) {
@@ -1190,6 +1241,11 @@ private fun DetailBody(
     if (d.nestedItems.isNotEmpty()) {
         RichNestedListSection(
             items = d.nestedItems,
+            total = d.nestedTotal,
+            hasMore = d.nestedHasMore,
+            loadingMore = nestedLoadingMore,
+            loadError = nestedLoadError,
+            onLoadMore = onLoadMoreNested,
             horizontalPadding = 20.dp,
             onOpenSeries = onOpenSeries,
         )
@@ -1215,11 +1271,18 @@ private fun DetailBody(
 @Composable
 private fun RichNestedListSection(
     items: List<HGSeries>,
+    total: Int = 0,
+    hasMore: Boolean = false,
+    loadingMore: Boolean = false,
+    loadError: String? = null,
+    onLoadMore: () -> Unit = {},
     horizontalPadding: Dp,
     onOpenSeries: (String) -> Unit,
 ) {
     val c = IdjThemeColors
     var gridMode by remember { mutableStateOf(true) }
+    val displayTotal = maxOf(total, items.size)
+    val badgeLabel = if (hasMore && displayTotal > items.size) "已加载 ${items.size} / 共 $displayTotal 部" else "共 $displayTotal 部"
     val prefersLandscape = remember(items) {
         val sample = items.take(8)
         val wide = sample.count { it.orientation.equals("landscape", ignoreCase = true) || it.duration > 0 }
@@ -1237,7 +1300,7 @@ private fun RichNestedListSection(
         ) {
             Text("作品列表", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             Text(
-                "共 ${items.size} 部",
+                badgeLabel,
                 color = c.secondary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1344,6 +1407,42 @@ private fun RichNestedListSection(
                         }
                     }
                 }
+            }
+        }
+
+        when {
+            loadingMore -> Row(
+                Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GlassSpinner(size = 16.dp, stroke = 2.dp)
+                Text("正在加载更多…", color = c.secondary, fontSize = 12.5.sp)
+            }
+            loadError != null && hasMore -> Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    "$loadError · 点击重试",
+                    color = c.secondary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(CircleShape).background(c.glass)
+                        .pressClick(label = "重试加载更多") { onLoadMore() }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                )
+            }
+            hasMore -> Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    "加载更多",
+                    color = c.accent,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(CircleShape).background(c.accentSoft)
+                        .pressClick(label = "加载更多") { onLoadMore() }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+            items.size > 24 -> Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                Text("已加载全部 ${items.size} 部", color = c.tertiary, fontSize = 12.sp)
             }
         }
     }
@@ -2157,8 +2256,6 @@ internal fun sourceKeyOfSid(sid: String): String = when {
         val pid = app.iduanju.core.plugin.PluginVideo.pluginId(sid)
         if (pid != null) "plugin:$pid" else sid
     }
-    sid.startsWith("cms:") -> "cms:" + sid.removePrefix("cms:").substringBefore(':')
-    sid.startsWith("tvb:") -> "tvb:" + sid.removePrefix("tvb:").substringBefore(':')
     sid.startsWith("hg:") -> "huangguo"
     sid.all { it.isDigit() } && sid.isNotEmpty() -> "hongguo"
     else -> sid
@@ -2167,24 +2264,20 @@ internal fun sourceKeyOfSid(sid: String): String = when {
 internal fun mergeSwitchableSources(
     currentSid: String,
     pluginSources: List<Pair<String, String>>,
-    cmsSources: List<Pair<String, String>>,
-    tvboxSources: List<Pair<String, String>>,
 ): List<Pair<String, String>> {
     val curKey = sourceKeyOfSid(currentSid)
     val seen = HashSet<String>()
-    val out = ArrayList<Pair<String, String>>(pluginSources.size + cmsSources.size + tvboxSources.size)
-    for (group in listOf(pluginSources, cmsSources, tvboxSources)) {
-        for (entry in group) {
-            if (entry.first != curKey && seen.add(entry.first)) {
-                out += entry
-            }
+    val out = ArrayList<Pair<String, String>>(pluginSources.size)
+    for (entry in pluginSources) {
+        if (entry.first != curKey && seen.add(entry.first)) {
+            out += entry
         }
     }
     return out
 }
 
 private fun collectSwitchableSources(ia: IdjApp, currentSid: String): List<Pair<String, String>> {
-    val adult = ia.cms.adultUnlocked
+    val adult = ia.settings.adultUnlocked
     val st = ia.settings
     val pluginSources = ia.plugins.visible(adult)
         .filter { it.type == "video" || it.type == "shortdrama" }
@@ -2192,24 +2285,7 @@ private fun collectSwitchableSources(ia: IdjApp, currentSid: String): List<Pair<
             val k = "plugin:${p.id}"
             k to st.displayLabel(k, p.name)
         }
-    val cmsSources = if (st.enableCMS) {
-        ia.cms.visibleSites.map { s ->
-            val k = "cms:${s.key}"
-            k to st.displayLabel(k, s.name)
-        }
-    } else {
-        emptyList()
-    }
-    val tvboxSources = ia.tvbox.activeRepo?.let { repo ->
-        ia.tvbox.visibleSites(repo, adult)
-            .filter {
-                it.site.searchable &&
-                    it.site.kind != app.iduanju.core.tvbox.SiteKind.Unsupported &&
-                    (!it.site.kind.isCode || repo.trusted)
-            }
-            .map { ref -> "tvb:${ref.uid}" to ref.site.name }
-    }.orEmpty()
-    return mergeSwitchableSources(currentSid, pluginSources, cmsSources, tvboxSources)
+    return mergeSwitchableSources(currentSid, pluginSources)
 }
 
 @Composable
@@ -2250,22 +2326,6 @@ private fun SwitchSourceSheet(
                                 withTimeoutOrNull(12_000L) {
                                     when {
                                         srcKey.startsWith("plugin:") -> ia.plugins.video(srcKey.removePrefix("plugin:")).search(q, 1, null).items
-                                        srcKey.startsWith("cms:") -> ia.cms.site(srcKey.removePrefix("cms:"))?.let {
-                                            app.iduanju.core.cms.MacCMS.search(it, q, 1).items
-                                        }.orEmpty()
-                                        srcKey.startsWith("tvb:") -> {
-                                            val uid = srcKey.removePrefix("tvb:")
-                                            ia.tvbox.engine.search(uid, q, 1).items
-                                                .filter { !it.folder && it.action.isEmpty() }
-                                                .map { v ->
-                                                    HGSeries(
-                                                        seriesId = v.sid,
-                                                        title = v.title,
-                                                        cover = v.cover,
-                                                        subtitle = v.remark.ifEmpty { null },
-                                                    )
-                                                }
-                                        }
                                         else -> emptyList()
                                     }
                                 }.orEmpty()

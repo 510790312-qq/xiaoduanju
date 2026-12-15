@@ -48,6 +48,8 @@ extension AppControllerPlaybackExt on AppController {
     inspectingActor = null;
     loadingDetail = true;
     detailError = null;
+    loadingDetailMore = false;
+    detailMoreError = null;
     inspectingDetail = MediaDetail(
       id: item.id,
       pluginId: item.pluginId,
@@ -92,6 +94,66 @@ extension AppControllerPlaybackExt on AppController {
     }
   }
 
+  Future<void> loadMoreDetailNested() async {
+    if (core == null || loadingDetailMore) return;
+    final cur = inspectingDetail;
+    if (cur == null || !cur.nestedHasMore) return;
+    final targetSid = cur.sid;
+    loadingDetailMore = true;
+    detailMoreError = null;
+    notifyListeners();
+    try {
+      final params = <String, dynamic>{
+        'pluginId': cur.pluginId,
+        'id': cur.id,
+        'page': cur.nestedNextPage,
+      };
+      if (cur.nestedNextCursor != null && cur.nestedNextCursor!.isNotEmpty) {
+        params['cursor'] = cur.nestedNextCursor;
+      }
+      final nextJson = await core!.invoke('plugin.detail', params) as Map<String, dynamic>;
+      final incoming = MediaDetail.fromJson(nextJson);
+      final latest = inspectingDetail;
+      if (latest == null || latest.sid != targetSid) return;
+      final seen = latest.nestedItems.map((e) => e.id).toSet();
+      final merged = List<MediaItem>.from(latest.nestedItems);
+      var added = 0;
+      for (final item in incoming.nestedItems) {
+        if (seen.add(item.id)) {
+          merged.add(item);
+          added++;
+        }
+      }
+      final mergedTotal = [latest.nestedTotal, incoming.nestedTotal, merged.length].reduce((a, b) => a > b ? a : b);
+      final nextHasMore = added > 0 && incoming.nestedHasMore;
+      final nextPage = incoming.nestedNextPage > latest.nestedNextPage
+          ? incoming.nestedNextPage
+          : (latest.nestedNextPage + 1);
+      final nextCursor = (incoming.nestedNextCursor != null && incoming.nestedNextCursor!.isNotEmpty)
+          ? incoming.nestedNextCursor
+          : null;
+      final nextLabel = (latest.episodeLabel.isEmpty || latest.episodeLabel.startsWith('共 '))
+          ? (incoming.episodeLabel.isNotEmpty ? incoming.episodeLabel : '共 $mergedTotal 部作品')
+          : latest.episodeLabel;
+      inspectingDetail = latest.copyWith(
+        episodeLabel: nextLabel,
+        nestedItems: merged,
+        nestedHasMore: nextHasMore,
+        nestedTotal: mergedTotal,
+        nestedNextPage: nextPage,
+        nestedNextCursor: nextCursor,
+        clearNestedNextCursor: nextCursor == null,
+      );
+    } catch (e) {
+      if (inspectingDetail?.sid == targetSid) {
+        detailMoreError = e.toString();
+      }
+    } finally {
+      loadingDetailMore = false;
+      notifyListeners();
+    }
+  }
+
   List<(String, String, String)> switchableSourcesFor(String currentPluginId) {
     return allVideoSources.where((s) => s.$3 != 'comic' && s.$1 != currentPluginId).take(12).toList();
   }
@@ -101,8 +163,6 @@ extension AppControllerPlaybackExt on AppController {
     if (hit != null) return displaySourceName(hit.$1, hit.$2);
     final p = plugins.where((x) => x.id == pluginId).firstOrNull;
     if (p != null) return displaySourceName(p.id, p.name);
-    final m = maccmsSites.where((x) => x.key == pluginId).firstOrNull;
-    if (m != null) return displaySourceName(m.key, m.name);
     return pluginId;
   }
 
@@ -654,49 +714,6 @@ extension AppControllerPlaybackExt on AppController {
     notifyListeners();
   }
 
-  Future<void> playLiveChannel(TvChannel ch) async {
-    if (floatingVideoActive) {
-      await closeFloatingVideo();
-    }
-    musicNowPlayingOpen = false;
-    await _resetVideoStageForNewPlayback(clearPlayCache: true);
-    final gen = _playGen;
-    activeDetail = null;
-    activePlayResult = null;
-    activeLiveChannelTitle = ch.name;
-    var playUrl = ch.url;
-    final needsLocalProxy =
-        (settings.proxyMode == 'manual' && settings.proxyUrl.isNotEmpty) ||
-        (settings.proxyMode == 'system' && detectedSystemProxy != null);
-    if (needsLocalProxy &&
-        core != null &&
-        (playUrl.startsWith('http://') || playUrl.startsWith('https://')) &&
-        !playUrl.startsWith('http://127.0.0.1:') &&
-        !playUrl.startsWith('http://localhost:')) {
-      try {
-        final wrapped = await core!.invoke('proxy.wrap_stream', {'url': playUrl});
-        if (_disposed || gen != _playGen) return;
-        if (wrapped is Map) {
-          final u = (wrapped['url'] ?? '').toString().trim();
-          if (u.isNotEmpty) playUrl = u;
-        }
-      } catch (_) {}
-    }
-    _activeStreamUrl = playUrl;
-    _activeStreamHeaders = const {};
-    _interruptMusicForVideo();
-    _awaitingOpenResult = true;
-    _pendingOpenError = null;
-    await videoPlayer.open(Media(playUrl));
-    if (_disposed || gen != _playGen) return;
-    await videoPlayer.setRate(1.0);
-    _openingVideo = false;
-    _flushPendingOpenError(gen);
-    _checkMarkFirstFrameReady();
-    _armBlackScreenWatchdog(gen);
-    notifyListeners();
-  }
-
   Future<void> setPlaybackSpeed(double speed, {bool persistDefault = true}) async {
     playbackSpeed = speed;
     if (!isPlayingLive) {
@@ -782,12 +799,6 @@ extension AppControllerPlaybackExt on AppController {
   void closeComic() {
     comicImmersive = false;
     activeTab = _returnTab == NavTab.comic ? NavTab.home : _returnTab;
-    notifyListeners();
-  }
-
-  void setTvImmersive(bool on) {
-    if (tvImmersive == on) return;
-    tvImmersive = on;
     notifyListeners();
   }
 

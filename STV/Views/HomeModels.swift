@@ -89,18 +89,14 @@ enum HomeSource: Hashable, Identifiable {
         case .discoverEmpty, .channels, .manga, .novel: return "功能"
         case .site(let s):
             if s.pluginID != nil { return "插件" }
-            if s.cmsKey != nil { return "采集站" }
             return "内置"
         }
     }
     var canHideFromHome: Bool { self != .discoverEmpty }
     @MainActor static var defaultAll: [HomeSource] {
         let g = SourceGate.shared
-        let nonTVBoxSites = g.visibleSites.filter { src in
-            if let k = src.cmsKey, let s = CMSStore.site(k), s.origin == "TVBox" || s.origin.hasPrefix("TVBox") { return false }
-            return true
-        }
-        var list: [HomeSource] = nonTVBoxSites.isEmpty ? [.discoverEmpty] : nonTVBoxSites.map { .site($0) }
+        let sites = g.visibleSites
+        var list: [HomeSource] = sites.isEmpty ? [.discoverEmpty] : sites.map { .site($0) }
         if g.showChannelsTab { list.append(.channels) }
         if g.showMangaTab { list.append(.manga) }
         return list

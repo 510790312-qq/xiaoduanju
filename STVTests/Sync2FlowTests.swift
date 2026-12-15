@@ -5,14 +5,14 @@ import XCTest
 @MainActor
 final class Sync2FlowTests: XCTestCase {
     private static let prefKey = "stv.synctest.pref"
-    private static let cmsKey = "stv.cms.sites"
+    private static let tgKey = "stv.tg.channels"
 
     private var savedTransport: (any WebDAVTransport)?
     private var savedBaseStore: SyncBaseStore?
     private var savedCache: Sync2Cache?
     private var savedConfig: (url: String, user: String, password: String, folder: String, auto: Bool)?
     private var savedPref: Any?
-    private var savedCMS: Data?
+    private var savedTG: Data?
 
     override func setUp() async throws {
         let sync = WebDAVSync.shared
@@ -21,7 +21,7 @@ final class Sync2FlowTests: XCTestCase {
         savedCache = sync.sync2Cache
         savedConfig = (sync.serverURL, sync.username, sync.password, sync.remoteFolder, sync.autoSync)
         savedPref = UserDefaults.standard.object(forKey: Self.prefKey)
-        savedCMS = UserDefaults.standard.data(forKey: Self.cmsKey)
+        savedTG = UserDefaults.standard.data(forKey: Self.tgKey)
         sync.serverURL = "https://dav.example.invalid/dav"
         sync.username = "tester"
         sync.password = "secret"
@@ -46,8 +46,8 @@ final class Sync2FlowTests: XCTestCase {
         } else {
             UserDefaults.standard.removeObject(forKey: Self.prefKey)
         }
-        UserDefaults.standard.set(savedCMS, forKey: Self.cmsKey)
-        CMSStore.shared.reloadFromDefaults()
+        UserDefaults.standard.set(savedTG, forKey: Self.tgKey)
+        TGStore.shared.reloadFromDefaults()
     }
 
     // MARK: 增量上传
@@ -216,7 +216,7 @@ final class Sync2FlowTests: XCTestCase {
         let migrated = try? await server.manifest()
         XCTAssertNotNil(migrated)
         let merged = try await server.archive()
-        XCTAssertEqual(merged.portable?.cmsSites?.map(\.key), ["ut-v1-a"], "v1 内容进入 v2")
+        XCTAssertTrue(merged.portable?.tgChannels?.contains(where: { $0.username == "ut-v1-a" }) == true, "v1 内容进入 v2")
     }
 
     func testCorruptManifestDoesNotFallBackToV1() async throws {
@@ -243,7 +243,7 @@ final class Sync2FlowTests: XCTestCase {
             _ = try await WebDAVSync.shared.syncNow()
             XCTFail("段校验失败必须报错")
         } catch is Sync2Error {
-            XCTAssertEqual(CMSStore.shared.sites.count, savedSiteCount, "不得恢复半份归档")
+            XCTAssertEqual(TGStore.shared.channels.count, savedTGCount, "不得恢复半份归档")
         }
     }
 
@@ -277,7 +277,7 @@ final class Sync2FlowTests: XCTestCase {
         }.map(\.rawValue)
     }
 
-    private var savedSiteCount: Int { savedCMS.flatMap { try? JSONDecoder().decode([CMSSite].self, from: $0) }?.count ?? 0 }
+    private var savedTGCount: Int { savedTG.flatMap { try? JSONDecoder().decode([TGChannel].self, from: $0) }?.count ?? 0 }
 
     private func startedServer() async -> InMemoryWebDAV {
         let server = InMemoryWebDAV()
@@ -288,7 +288,7 @@ final class Sync2FlowTests: XCTestCase {
     private func v1Archive(site: String) -> AppBackup.Archive {
         var archive = AppBackup.Archive(appVersion: "peer")
         archive.portable = AppBackup.PortableData(
-            cmsSites: [AppBackup.PortableData.CMSSiteItem(key: site, name: site, api: "https://\(site).example/api")]
+            tgChannels: [AppBackup.PortableData.TGChannelItem(username: site, title: site, isAdult: false)]
         )
         return archive
     }

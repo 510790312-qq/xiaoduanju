@@ -50,20 +50,16 @@ struct RootTabView: View {
     @State private var musicDragProgress: CGFloat = 0
     @Namespace private var musicPlayerNS
 
-    static let tvboxTabId = 1
     static let musicTabId = 3
     static let profileTabId = 4
     static let searchTabId = 5
     static let novelTabId = 6
 
-    static func visibleItems(showTVBox: Bool = false, showMusic: Bool, showNovel: Bool = true) -> [TabItem] {
+    static func visibleItems(showMusic: Bool, showNovel: Bool = true) -> [TabItem] {
         var list: [TabItem] = [
             TabItem(id: 0, title: "首页", symbol: "house.fill"),
+            TabItem(id: 2, title: "找剧", symbol: "square.grid.2x2.fill"),
         ]
-        if showTVBox {
-            list.append(TabItem(id: tvboxTabId, title: "TVBox", symbol: "tv.fill"))
-        }
-        list.append(TabItem(id: 2, title: "找剧", symbol: "square.grid.2x2.fill"))
         if showMusic {
             list.append(TabItem(id: musicTabId, title: "音乐", symbol: "music.note"))
         }
@@ -93,7 +89,7 @@ struct RootTabView: View {
     var body: some View {
         GeometryReader { geo in
             let metrics = LayoutMetrics(width: geo.size.width, height: geo.size.height)
-            let navItems = Self.visibleItems(showTVBox: gate.showTVBoxTab, showMusic: gate.showMusicTab, showNovel: gate.showNovelTab)
+            let navItems = Self.visibleItems(showMusic: gate.showMusicTab, showNovel: gate.showNovelTab)
             let useNativeLiquidTabBar: Bool = {
                 #if compiler(>=6.2)
                 if #available(iOS 26.0, *) {
@@ -193,9 +189,6 @@ struct RootTabView: View {
                     }
                     .compatOnChange(of: gate.showNovelTab) { on in
                         if !on && tab == Self.novelTabId { tab = 0 }
-                    }
-                    .compatOnChange(of: gate.showTVBoxTab) { on in
-                        if !on && tab == Self.tvboxTabId { tab = 0 }
                     }
                     .compatOnChange(of: colorScheme) { _ in
                         StatusBarGate.shared.refreshAppearance()
@@ -301,9 +294,6 @@ struct RootTabView: View {
         ZStack {
             let railInset: CGFloat = metrics.useRail ? metrics.railWidth : 0
             tabSlot(0, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { HomeView() }
-            if gate.showTVBoxTab {
-                tabSlot(Self.tvboxTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { TVBoxHubView() }
-            }
             tabSlot(2, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { CategoryView() }
             if gate.showMusicTab {
                 tabSlot(Self.musicTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { MusicHomeView(isRootTab: true) }
@@ -379,7 +369,6 @@ struct RootTabView: View {
     private func nativeTabRootContent(_ idx: Int) -> some View {
         switch idx {
         case 0: HomeView()
-        case Self.tvboxTabId: TVBoxHubView()
         case 2: CategoryView()
         case Self.musicTabId: MusicHomeView(isRootTab: true)
         case Self.novelTabId: NovelHomeView(embedded: false)

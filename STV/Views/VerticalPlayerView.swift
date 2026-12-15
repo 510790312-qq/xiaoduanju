@@ -1029,7 +1029,6 @@ struct PlayerScreen: View {
         let e = co.episodes[i]
         let epNum = displayEp(i)
         if suppliedDetail != nil { return "第 \(e.ep) 章 · " + e.title }
-        if series.source.isTVBox { return [lineName, e.title].filter { !$0.isEmpty }.joined(separator: " · ") }
         if longForm {
             return co.episodes.count > 1 ? "S1:E\(epNum)" + (e.title.isEmpty ? "" : " · " + e.title) : (series.subtitle ?? Fmt.meta(series))
         }
@@ -1138,11 +1137,6 @@ struct PlayerScreen: View {
             rest = [co.replay == nil ? "" : e.title, e.page ?? "", liveSourceLabel(i)].filter { !$0.isEmpty }.joined(separator: " · ")
         } else if suppliedDetail != nil {
             line = ""; strong = "第\(e.ep)章"; rest = " · " + e.title
-        } else if series.source.isTVBox {
-            source = series.source.label
-            line = lineName.isEmpty ? "" : lineName + " · "
-            strong = e.title.isEmpty ? "第\(epNum)集" : e.title
-            rest = co.episodes.count > 1 ? " / 共\(co.episodes.count)集" : ""
         } else if longList {
             if co.episodes.count > 1 { line = ""; strong = "S1:E\(epNum)"; rest = e.title.isEmpty ? "" : " · " + e.title }
             else { line = series.subtitle ?? Fmt.meta(series); strong = ""; rest = "" }
@@ -1315,7 +1309,7 @@ struct PlayerScreen: View {
         case .quality:
             ScrollView {
                 QualityPopover(streams: co.streams[i] ?? [], chosen: co.chosen[i], sources: sourceRows,
-                               streamsTitle: co.isLive ? "线路" : series.source.isTVBox ? "画质" : longForm ? series.source.streamSectionTitle : "画质",
+                               streamsTitle: co.isLive ? "线路" : longForm ? series.source.streamSectionTitle : "画质",
                                lines: co.lines, lineIndex: co.lineIndex,
                                onLine: { idx in co.selectLine(idx); closePanel() }) { s in
                     co.choose(s, for: i); closePanel()
@@ -1348,7 +1342,7 @@ struct PlayerScreen: View {
             } else {
                 EpisodesPopover(episodes: co.episodes, current: i,
                                 seasons: seasonChips, currentSeason: series.seriesId,
-                                style: series.source.isTVBox || (co.lines.count > 1) ? .titles : (longForm ? .rows : .numbers),
+                                style: co.lines.count > 1 ? .titles : (longForm ? .rows : .numbers),
                                 lines: co.lines, lineIndex: co.lineIndex,
                                 dateLine: series.onlineTime > 0 ? Self.date(series.onlineTime) : nil,
                                 onPick: { idx in closePanel(); co.select(idx) },
@@ -1532,8 +1526,6 @@ struct PlayerScreen: View {
     private func load() async {
         do {
             let d: HGSeriesDetail
-            // the list may be refreshed between the tap and here
-            let picked = startIndex.flatMap { i in series.source.tvboxLiveUID.flatMap { TVBoxStore.engine.listedChannel($0, i) } }
             if let suppliedDetail { d = suppliedDetail } else { d = try await Catalog.detail(series) }
             try Task.checkCancellation()
             loadError = nil
@@ -1541,7 +1533,7 @@ struct PlayerScreen: View {
             if d.isLive {
                 co.detail = d
                 let last = LiveHooks.lastChannel(series)?.index(in: d.episodes)
-                co.select(min(max(0, startIndex.map { LiveHooks.place($0, picked, in: d.episodes) } ?? last ?? 0), d.episodes.count - 1))
+                co.select(min(max(0, startIndex ?? last ?? 0), d.episodes.count - 1))
                 flashChrome()
                 return
             }
@@ -1550,7 +1542,7 @@ struct PlayerScreen: View {
             co.adoptPreferredLine()
             co.select(min(start, max(0, co.episodes.count - 1)))
             flashChrome()
-            if suppliedDetail == nil, !series.source.isTVBox { seasons = await SeasonStore.seasons(for: d, series: series) }
+            if suppliedDetail == nil { seasons = await SeasonStore.seasons(for: d, series: series) }
         } catch { if !Task.isCancelled { loadError = error } }
     }
 

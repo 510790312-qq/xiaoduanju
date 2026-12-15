@@ -189,23 +189,15 @@ final class MusicModuleTests: XCTestCase {
     @MainActor
     func testHomeFeatureTabsCanBeToggledAndRestored() {
         let gate = SourceGate.shared
-        let orig = (gate.showChannelsTab, gate.showMangaTab, gate.showNovelTab, gate.showMusicTab, gate.showTVBoxTab, gate.enableCMS)
+        let orig = (gate.showChannelsTab, gate.showMangaTab, gate.showNovelTab, gate.showMusicTab)
         defer {
             gate.setShowChannelsTab(orig.0)
             gate.setShowMangaTab(orig.1)
             gate.setShowNovelTab(orig.2)
             gate.setShowMusicTab(orig.3)
-            gate.setShowTVBoxTab(orig.4)
-            gate.setEnableCMS(orig.5)
         }
         // Music now lives in the bottom TabBar (not Home's top strip).
         XCTAssertFalse(HomeSource.defaultAll.contains { $0.label == "音乐" })
-
-        // TVBox & CMS are opt-in and default OFF
-        gate.setShowTVBoxTab(false)
-        gate.setEnableCMS(false)
-        XCTAssertFalse(gate.showTVBoxTab)
-        XCTAssertFalse(gate.enableCMS)
 
         gate.setShowMangaTab(false)
         XCTAssertFalse(HomeSource.defaultAll.contains(.manga))
@@ -213,15 +205,11 @@ final class MusicModuleTests: XCTestCase {
         XCTAssertTrue(HomeSource.defaultAll.contains(.manga))
 
         gate.setShowMusicTab(false)
-        XCTAssertEqual(RootTabView.visibleItems(showTVBox: false, showMusic: gate.showMusicTab).count, 3)
-        XCTAssertFalse(RootTabView.visibleItems(showTVBox: false, showMusic: gate.showMusicTab).contains { $0.id == RootTabView.musicTabId })
-        XCTAssertFalse(RootTabView.visibleItems(showTVBox: false, showMusic: gate.showMusicTab).contains { $0.id == RootTabView.tvboxTabId })
+        XCTAssertEqual(RootTabView.visibleItems(showMusic: gate.showMusicTab, showNovel: false).count, 3)
+        XCTAssertFalse(RootTabView.visibleItems(showMusic: gate.showMusicTab, showNovel: false).contains { $0.id == RootTabView.musicTabId })
         gate.setShowMusicTab(true)
-        XCTAssertEqual(RootTabView.visibleItems(showTVBox: false, showMusic: gate.showMusicTab).count, 4)
-        XCTAssertTrue(RootTabView.visibleItems(showTVBox: false, showMusic: gate.showMusicTab).contains { $0.id == RootTabView.musicTabId })
-        gate.setShowTVBoxTab(true)
-        XCTAssertEqual(RootTabView.visibleItems(showTVBox: true, showMusic: gate.showMusicTab).count, 5)
-        XCTAssertTrue(RootTabView.visibleItems(showTVBox: true, showMusic: gate.showMusicTab).contains { $0.id == RootTabView.tvboxTabId })
+        XCTAssertEqual(RootTabView.visibleItems(showMusic: gate.showMusicTab, showNovel: false).count, 4)
+        XCTAssertTrue(RootTabView.visibleItems(showMusic: gate.showMusicTab, showNovel: false).contains { $0.id == RootTabView.musicTabId })
 
         // Verify direct no-proxy configuration (zero HTTP/HTTPS/SOCKS system proxy).
         let proxyDict = MusicDirectNet.session.configuration.connectionProxyDictionary

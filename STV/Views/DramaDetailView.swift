@@ -95,6 +95,8 @@ struct DramaDetailView: View {
     @State private var pushSheetPlay = false
     @State private var activeBlockVideo: HGDetailBlock? = nil
     @State private var lightboxImageURL: String? = nil
+    @State private var nestedLoadingMore = false
+    @State private var nestedLoadError: String? = nil
     @Environment(\.zoomNS) private var ns
 
     @State private var detailPinned = false
@@ -253,9 +255,6 @@ struct DramaDetailView: View {
         .compatOnChange(of: detail?.episodes.count) { settle() }
         .task(id: detail?.seriesId) {
             guard let d = detail else { return }
-            if series.source.isTVBox {
-                return // lines and episodes come with the detail
-            }
             if series.source.isLongVideo, d.episodes.count <= 1 {
                 await loadSources(d)
             }
@@ -688,8 +687,15 @@ struct DramaDetailView: View {
         }
 
         if !d.nestedItems.isEmpty {
-            RichNestedListView(items: d.nestedItems)
-                .padding(.top, 16)
+            RichNestedListView(
+                items: d.nestedItems,
+                total: d.nestedTotal,
+                hasMore: d.nestedHasMore,
+                loadingMore: nestedLoadingMore,
+                loadError: nestedLoadError,
+                onLoadMore: { loadMoreNested() }
+            )
+            .padding(.top, 16)
         } else if !d.blocks.isEmpty {
             RichDetailBlocksView(
                 blocks: d.blocks,
@@ -705,10 +711,8 @@ struct DramaDetailView: View {
                 .padding(.top, d.lines.count > 1 ? 18 : 22)
         } else {
             if d.lines.count > 1 { lineSection(d).padding(.top, 22) }
-            if !series.source.isTVBox {
-                VStack(alignment: .leading, spacing: 0) { sourcesSection }
-                    .padding(.top, 22)
-            }
+            VStack(alignment: .leading, spacing: 0) { sourcesSection }
+                .padding(.top, 22)
         }
 
         let shelf = d.relatedSeries.count > 1 ? d.relatedSeries : seasons
@@ -1110,16 +1114,7 @@ struct DramaDetailView: View {
     }
 
     private var availableSwitchTargets: [DramaSource] {
-        var list = SourceGate.shared.searchSources
-        if let repo = TVBoxStore.shared.activeRepo {
-            let tvb = TVBoxStore.shared.visibleSites(repo, adult: SourceGate.shared.unlocked)
-                .filter { $0.site.searchable && repo.block($0.site.kind) == nil }
-                .map { DramaSource.tvbox($0.uid) }
-            for s in tvb where !list.contains(s) {
-                list.append(s)
-            }
-        }
-        return list.filter { $0 != series.source }
+        SourceGate.shared.searchSources.filter { $0 != series.source }
     }
 
     private var canSwitchSource: Bool {
@@ -1148,10 +1143,14 @@ struct DramaDetailView: View {
         sources = []
         sourcesError = nil
         sourcesVerify = nil
+        nestedLoadingMore = false
+        nestedLoadError = nil
         Task { await load() }
     }
 
     private func load() async {
+        nestedLoadingMore = false
+        nestedLoadError = nil
         do {
             let d = try await Catalog.detail(series)
             detail = d
@@ -1163,6 +1162,29 @@ struct DramaDetailView: View {
                 if let e = await Catalog.enriched(series, d), detail?.seriesId == e.seriesId { detail = e }
             }
         } catch { self.error = error }
+    }
+
+    private func loadMoreNested() {
+        guard !nestedLoadingMore, let current = detail, current.nestedHasMore else { return }
+        let sid = current.seriesId
+        let targetSeries = series
+        nestedLoadingMore = true
+        nestedLoadError = nil
+        Task {
+            do {
+                let updated = try await Catalog.detailNextPage(targetSeries, current: current)
+                if detail?.seriesId == sid {
+                    detail = updated
+                }
+            } catch {
+                if detail?.seriesId == sid {
+                    nestedLoadError = error.localizedDescription
+                }
+            }
+            if detail?.seriesId == sid {
+                nestedLoadingMore = false
+            }
+        }
     }
 }
 
@@ -1366,17 +1388,8 @@ private struct DetailSourceSwitchSheet: View {
 
     private func runSearch() async {
         let kw = currentTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        var allSources = SourceGate.shared.searchSources
-        if let repo = TVBoxStore.shared.activeRepo {
-            let tvb = TVBoxStore.shared.visibleSites(repo, adult: SourceGate.shared.unlocked)
-                .filter { $0.site.searchable && repo.block($0.site.kind) == nil }
-                .map { DramaSource.tvbox($0.uid) }
-            for s in tvb where !allSources.contains(s) {
-                allSources.append(s)
-            }
-        }
         let targets = Array(
-            allSources
+            SourceGate.shared.searchSources
                 .filter { $0 != currentSeries.source }
                 .prefix(12)
         )
@@ -1476,13 +1489,34 @@ private struct DetailInlineStats: View {
 
 private struct RichNestedListView: View {
     let items: [HGSeries]
+    var total: Int = 0
+    var hasMore: Bool = false
+    var loadingMore: Bool = false
+    var loadError: String? = nil
+    var onLoadMore: () -> Void = {}
     @State private var gridMode: Bool = true
     @Environment(\.layoutMetrics) private var layout
+
+    private var displayTotal: Int { max(total, items.count) }
+
+    private var badgeText: String {
+        if hasMore && displayTotal > items.count {
+            return "已加载 \(items.count) / 共 \(displayTotal) 部"
+        }
+        return "共 \(displayTotal) 部"
+    }
 
     private var prefersLandscape: Bool {
         let sample = items.prefix(8)
         let landscapeCount = sample.filter { $0.isLandscapeCover || $0.source.isLongVideo }.count
         return landscapeCount >= max(1, (sample.count + 1) / 2)
+    }
+
+    private func maybeTriggerLoadMore(index: Int) {
+        guard hasMore, !loadingMore, loadError == nil else { return }
+        if index >= max(0, items.count - 4) {
+            onLoadMore()
+        }
     }
 
     var body: some View {
@@ -1491,7 +1525,7 @@ private struct RichNestedListView: View {
                 Text("作品列表")
                     .dsFont(17, .bold, relativeTo: .headline)
                     .foregroundStyle(STVTheme.text)
-                Text("共 \(items.count) 部")
+                Text(badgeText)
                     .dsFont(12, .semibold, relativeTo: .caption)
                     .foregroundStyle(STVTheme.secondary)
                     .padding(.horizontal, 9).padding(.vertical, 3.5)
@@ -1520,7 +1554,7 @@ private struct RichNestedListView: View {
                 }()
                 let cols = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: colsCount)
                 LazyVGrid(columns: cols, spacing: 16) {
-                    ForEach(items) { item in
+                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                         NavigationLink(value: Route.series(item)) {
                             VStack(alignment: .leading, spacing: 6) {
                                 let sub = item.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1563,11 +1597,12 @@ private struct RichNestedListView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(PressScale(scale: 0.98))
+                        .onAppear { maybeTriggerLoadMore(index: idx) }
                     }
                 }
             } else {
                 LazyVStack(spacing: 10) {
-                    ForEach(items) { item in
+                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                         NavigationLink(value: Route.series(item)) {
                             HStack(alignment: .center, spacing: 12) {
                                 if !item.cover.isEmpty {
@@ -1597,8 +1632,55 @@ private struct RichNestedListView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(PressScale(scale: 0.985))
+                        .onAppear { maybeTriggerLoadMore(index: idx) }
                     }
                 }
+            }
+
+            if loadingMore {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在加载更多…")
+                        .dsFont(12.5, .medium, relativeTo: .caption)
+                        .foregroundStyle(STVTheme.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+            } else if let loadError, hasMore {
+                Button {
+                    DS.tick()
+                    onLoadMore()
+                } label: {
+                    Text("\(loadError) · 点击重试")
+                        .dsFont(12.5, .semibold, relativeTo: .caption)
+                        .foregroundStyle(STVTheme.secondary)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(STVTheme.glass, in: Capsule())
+                }
+                .buttonStyle(PressScale())
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+            } else if hasMore {
+                Button {
+                    DS.tick()
+                    onLoadMore()
+                } label: {
+                    Text("加载更多")
+                        .dsFont(12.5, .semibold, relativeTo: .caption)
+                        .foregroundStyle(STVTheme.accent)
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                        .background(STVTheme.accentSoft, in: Capsule())
+                }
+                .buttonStyle(PressScale())
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .onAppear { onLoadMore() }
+            } else if items.count > 24 {
+                Text("已加载全部 \(items.count) 部")
+                    .dsFont(12, relativeTo: .caption)
+                    .foregroundStyle(STVTheme.tertiary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
             }
         }
         .padding(.horizontal, 20)

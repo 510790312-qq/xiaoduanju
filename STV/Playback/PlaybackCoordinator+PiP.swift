@@ -158,7 +158,6 @@ extension PlaybackCoordinator {
     /// Fires before the foreground frame is composited so the inline player never flashes the PiP placeholder pill.
     func willEnterForeground() {
         LocalHLSProxy.shared.ensureListeningAsync()
-        if series.source.isTVBox { TVBoxRuntime.ensureProxyAliveAsync() }
         engine.setBackgroundAudioOnly(false)
         if pip?.isPictureInPictureActive == true || pipActive {
             pausedByBackground = false
@@ -172,7 +171,6 @@ extension PlaybackCoordinator {
     func didBecomeActive() {
         clockAnchor = nil
         LocalHLSProxy.shared.ensureListeningAsync()
-        if series.source.isTVBox { TVBoxRuntime.ensureProxyAliveAsync() }
         let shouldResumeFromBackground = pausedByBackground
         pausedByBackground = false
         guard backgrounded else { return }
