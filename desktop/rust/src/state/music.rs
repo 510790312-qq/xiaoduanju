@@ -2045,7 +2045,11 @@ mod qingtin_tests {
         assert!(qingtin_delegate_matches("tx", "com.iduanju.music.qq"));
         assert!(qingtin_delegate_matches("kg", "com.iduanju.music.kugou"));
         assert!(qingtin_delegate_matches("qs", "com.iduanju.music.qishui"));
+        assert!(qingtin_delegate_matches("kw", "com.iduanju.music.kuwo"));
+        assert!(qingtin_delegate_matches("mg", "com.iduanju.music.migu"));
+        assert!(qingtin_delegate_matches("bili", "com.iduanju.music.bilibili"));
         assert!(!qingtin_delegate_matches("wy", "com.iduanju.music.qq"));
         assert!(!qingtin_delegate_matches("kw", "com.iduanju.music.netease"));
     }
 }
+
