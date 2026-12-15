@@ -1251,6 +1251,12 @@ pub struct AppSettings {
     pub music_preferred_quality: String, // "standard" | "high" | "lossless" | "hires"
     #[serde(default = "default_music_play_mode")]
     pub music_play_mode: String, // "loop" | "single" | "shuffle"
+    /// Desktop lyrics background opacity 0.0 (fully transparent) ..= 1.0.
+    #[serde(default = "default_desktop_lyrics_bg_opacity")]
+    pub desktop_lyrics_bg_opacity: f64,
+    /// Desktop lyrics text color as ARGB; 0 follows the light/dark default.
+    #[serde(default)]
+    pub desktop_lyrics_color: i64,
     #[serde(default)]
     pub close_to_tray: bool,
     #[serde(default)]
@@ -1338,6 +1344,9 @@ fn default_music_eq() -> String {
 fn default_music_quality() -> String {
     "high".to_string()
 }
+fn default_desktop_lyrics_bg_opacity() -> f64 {
+    0.92
+}
 fn default_music_play_mode() -> String {
     "loop".to_string()
 }
@@ -1377,6 +1386,8 @@ impl Default for AppSettings {
             music_eq_preset: default_music_eq(),
             music_preferred_quality: default_music_quality(),
             music_play_mode: default_music_play_mode(),
+            desktop_lyrics_bg_opacity: default_desktop_lyrics_bg_opacity(),
+            desktop_lyrics_color: 0,
             close_to_tray: false,
             onboarding_completed: false,
             home_source_order: Vec::new(),

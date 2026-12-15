@@ -1065,6 +1065,36 @@ class MusicTrack {
     'raw': raw,
   };
 
+
+  /// Cover fallback from the raw source payload when the normalized
+  /// `cover` field is empty (older cached tracks / source spellings
+  /// like artwork, coverImg, picUrl, nested al.picUrl).
+  static String _coverFromRaw(Map<String, dynamic> j) {
+    String pick(Map? m) {
+      if (m == null) return '';
+      for (final k in const [
+        'cover', 'artwork', 'coverImg', 'picUrl', 'coverUrl', 'albumPic',
+        'pic', 'img', 'image', 'thumbnail', 'artworkUrl100',
+      ]) {
+        final v = (m[k] ?? '').toString().trim();
+        if (v.isNotEmpty) return v;
+      }
+      for (final nest in const ['album', 'al', 'albumInfo']) {
+        final inner = m[nest];
+        if (inner is Map) {
+          final v = pick(inner);
+          if (v.isNotEmpty) return v;
+        }
+      }
+      return '';
+    }
+
+    final direct = pick(j);
+    if (direct.isNotEmpty) return direct;
+    final raw = j['raw'];
+    return raw is Map ? pick(raw) : '';
+  }
+
   factory MusicTrack.fromJson(Map<String, dynamic> j) => MusicTrack(
     id: (j['id'] ?? '').toString(),
     pluginId: (j['pluginId'] ?? '').toString(),
@@ -1072,7 +1102,7 @@ class MusicTrack {
     title: (j['title'] ?? '').toString(),
     artist: (j['artist'] ?? '').toString(),
     album: (j['album'] ?? '').toString(),
-    cover: normalizeDesktopCoverUrl((j['cover'] ?? '').toString()),
+    cover: normalizeDesktopCoverUrl(_coverFromRaw(j)),
     durationMs: (j['durationMs'] as num?)?.toInt() ?? 0,
     qualityLabel: (j['qualityLabel'] ?? '标准').toString(),
     entitlement: (j['entitlement'] ?? 'full').toString(),
@@ -1579,6 +1609,8 @@ class AppSettings {
   final String musicEqPreset; // 'flat' | 'bass' | 'pop' | 'rock' | 'jazz' | 'surround' | 'vocal'
   final String musicPreferredQuality; // 'standard' | 'high' | 'lossless' | 'hires'
   final String musicPlayMode; // 'loop' | 'single' | 'shuffle'
+  final double desktopLyricsBgOpacity; // 0 transparent .. 1 opaque
+  final int desktopLyricsColor; // ARGB, 0 = follow light/dark default
   final bool closeToTray;
   final bool onboardingCompleted;
   final List<String> homeSourceOrder;
@@ -1628,6 +1660,8 @@ class AppSettings {
     this.musicEqPreset = 'flat',
     this.musicPreferredQuality = 'high',
     this.musicPlayMode = 'loop',
+    this.desktopLyricsBgOpacity = 0.92,
+    this.desktopLyricsColor = 0,
     this.closeToTray = false,
     this.onboardingCompleted = false,
     this.homeSourceOrder = const [],
@@ -1678,6 +1712,8 @@ class AppSettings {
     String? musicEqPreset,
     String? musicPreferredQuality,
     String? musicPlayMode,
+    double? desktopLyricsBgOpacity,
+    int? desktopLyricsColor,
     bool? closeToTray,
     bool? onboardingCompleted,
     List<String>? homeSourceOrder,
@@ -1726,6 +1762,8 @@ class AppSettings {
     musicEqPreset: musicEqPreset ?? this.musicEqPreset,
     musicPreferredQuality: musicPreferredQuality ?? this.musicPreferredQuality,
     musicPlayMode: musicPlayMode ?? this.musicPlayMode,
+    desktopLyricsBgOpacity: desktopLyricsBgOpacity ?? this.desktopLyricsBgOpacity,
+    desktopLyricsColor: desktopLyricsColor ?? this.desktopLyricsColor,
     closeToTray: closeToTray ?? this.closeToTray,
     onboardingCompleted: onboardingCompleted ?? this.onboardingCompleted,
     homeSourceOrder: homeSourceOrder ?? this.homeSourceOrder,
@@ -1776,6 +1814,8 @@ class AppSettings {
     'musicEqPreset': musicEqPreset,
     'musicPreferredQuality': musicPreferredQuality,
     'musicPlayMode': musicPlayMode,
+    'desktopLyricsBgOpacity': desktopLyricsBgOpacity,
+    'desktopLyricsColor': desktopLyricsColor,
     'closeToTray': closeToTray,
     'onboardingCompleted': onboardingCompleted,
     'homeSourceOrder': homeSourceOrder,
@@ -1836,6 +1876,8 @@ class AppSettings {
     musicEqPreset: (j['musicEqPreset'] ?? 'flat').toString(),
     musicPreferredQuality: (j['musicPreferredQuality'] ?? 'high').toString(),
     musicPlayMode: (j['musicPlayMode'] ?? 'loop').toString(),
+    desktopLyricsBgOpacity: ((j['desktopLyricsBgOpacity'] as num?)?.toDouble() ?? 0.92).clamp(0.0, 1.0).toDouble(),
+    desktopLyricsColor: (j['desktopLyricsColor'] as num?)?.toInt() ?? 0,
     closeToTray: j['closeToTray'] == true,
     onboardingCompleted: j['onboardingCompleted'] == true,
     homeSourceOrder: ((j['homeSourceOrder'] as List?) ?? const []).map((e) => e.toString()).toList(),

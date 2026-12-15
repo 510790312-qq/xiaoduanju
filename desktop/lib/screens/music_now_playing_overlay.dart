@@ -484,6 +484,16 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
     }
   }
 
+  void _openDesktopLyricsSettings(BuildContext context, AppController ctrl) {
+    final c = context.idj;
+    showDialog<void>(
+      context: context,
+      useRootNavigator: true,
+      barrierDismissible: true,
+      builder: (_) => _DesktopLyricsSettingsDialog(ctrl: ctrl, colors: c),
+    );
+  }
+
   void _openSwitchSourceDialog(BuildContext context, AppController ctrl, MusicTrack track) {
     final c = context.idj;
     showDialog<void>(
@@ -732,9 +742,16 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                               size: 20,
                             ),
                           ),
-                          IconButton(
+                          GestureDetector(
+                            onSecondaryTap: () =>
+                                _openDesktopLyricsSettings(context, ctrl),
+                            onLongPress: () =>
+                                _openDesktopLyricsSettings(context, ctrl),
+                            child: IconButton(
                             visualDensity: VisualDensity.compact,
-                            tooltip: ctrl.desktopLyricsOn ? '关闭桌面歌词' : '桌面歌词',
+                            tooltip: ctrl.desktopLyricsOn
+                                ? '关闭桌面歌词（右键设置透明度/颜色）'
+                                : '桌面歌词（右键设置透明度/颜色）',
                             onPressed: ctrl.toggleDesktopLyrics,
                             icon: Icon(
                               Icons.lyrics_rounded,
@@ -742,6 +759,7 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                                   ? c.accent
                                   : c.text.withValues(alpha: 0.76),
                               size: 20,
+                            ),
                             ),
                           ),
                           IconButton(
@@ -1926,6 +1944,308 @@ class _StudioTonearmPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _StudioTonearmPainter old) => old.playing != playing || old.color != color;
+}
+
+/// Desktop-lyrics style settings: background opacity slider and lyric
+/// text color (presets + HSV picker + hex value). Changes apply live
+/// to the native floating window and persist in settings.
+class _DesktopLyricsSettingsDialog extends StatefulWidget {
+  final AppController ctrl;
+  final IdjColors colors;
+  const _DesktopLyricsSettingsDialog({required this.ctrl, required this.colors});
+
+  @override
+  State<_DesktopLyricsSettingsDialog> createState() =>
+      _DesktopLyricsSettingsDialogState();
+}
+
+class _DesktopLyricsSettingsDialogState
+    extends State<_DesktopLyricsSettingsDialog> {
+  late double _opacity;
+  late int _color; // ARGB, 0 = follow light/dark default
+  late HSVColor _hsv;
+  late final TextEditingController _hexCtrl;
+  bool _previewStarted = false;
+
+  static const List<({String label, int argb})> _presets = [
+    (label: '跟随模式', argb: 0),
+    (label: '白色', argb: 0xFFF4F4F6),
+    (label: '黑色', argb: 0xFF141416),
+    (label: '荧光绿', argb: 0xFFC8F542),
+    (label: '粉色', argb: 0xFFFF5FA8),
+    (label: '天蓝', argb: 0xFF4FC3F7),
+    (label: '金黄', argb: 0xFFFFC94D),
+    (label: '紫色', argb: 0xFFB388FF),
+    (label: '红色', argb: 0xFFFF5252),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    final s = widget.ctrl.settings;
+    _opacity = s.desktopLyricsBgOpacity.clamp(0.0, 1.0).toDouble();
+    _color = s.desktopLyricsColor;
+    _hsv = HSVColor.fromColor(
+        _color == 0 ? widget.colors.text : Color(_color));
+    _hexCtrl = TextEditingController(text: _hexOf(_color));
+  }
+
+  @override
+  void dispose() {
+    _hexCtrl.dispose();
+    super.dispose();
+  }
+
+  String _hexOf(int argb) => argb == 0
+      ? ''
+      : '#${(argb & 0xFFFFFF).toRadixString(16).padLeft(6, '0').toUpperCase()}';
+
+  int get _effectiveArgb =>
+      _color == 0 ? widget.colors.text.toARGB32() : _color;
+
+  /// First adjustment turns the floating window on so the effect is
+  /// visible immediately (Windows only; elsewhere just persist).
+  Future<void> _ensurePreview() async {
+    if (_previewStarted) return;
+    _previewStarted = true;
+    if (Platform.isWindows && !widget.ctrl.desktopLyricsOn) {
+      await widget.ctrl.toggleDesktopLyrics();
+    }
+  }
+
+  Future<void> _applyLive() async {
+    await _ensurePreview();
+    widget.ctrl
+        .applyDesktopLyricsStyleLive(bgOpacity: _opacity, color: _color);
+  }
+
+  Future<void> _persist() async {
+    await _ensurePreview();
+    await widget.ctrl
+        .updateDesktopLyricsStyle(bgOpacity: _opacity, color: _color);
+  }
+
+  void _setColor(int argb, {bool persist = true}) {
+    setState(() {
+      _color = argb;
+      if (argb != 0) _hsv = HSVColor.fromColor(Color(argb));
+      _hexCtrl.text = _hexOf(argb);
+    });
+    if (persist) {
+      _persist();
+    } else {
+      _applyLive();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.colors;
+    final previewBg =
+        (c.dark ? const Color(0xFF121216) : const Color(0xFFFAF8F3))
+            .withValues(alpha: _opacity);
+    return AlertDialog(
+      backgroundColor: c.elevated,
+      title: Text('桌面歌词设置',
+          style: TextStyle(color: c.text, fontSize: 16, fontWeight: FontWeight.w700)),
+      content: SizedBox(
+        width: 380,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Live preview strip
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
+                decoration: BoxDecoration(
+                  color: previewBg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: c.hairline),
+                ),
+                child: Column(
+                  children: [
+                    Text('桌面歌词预览',
+                        style: TextStyle(
+                            color: Color(_effectiveArgb),
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 4),
+                    Text('下一行歌词',
+                        style: TextStyle(
+                            color: Color(_effectiveArgb).withValues(alpha: 0.6),
+                            fontSize: 13)),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Text('背景透明度',
+                      style: TextStyle(color: c.text, fontSize: 13, fontWeight: FontWeight.w600)),
+                  const Spacer(),
+                  Text('${(_opacity * 100).round()}%',
+                      style: TextStyle(color: c.secondary, fontSize: 12.5)),
+                ],
+              ),
+              Slider(
+                value: _opacity,
+                min: 0,
+                max: 1,
+                activeColor: c.accent,
+                onChanged: (v) {
+                  setState(() => _opacity = v);
+                  _applyLive();
+                },
+                onChangeEnd: (_) => _persist(),
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('全透明', style: TextStyle(color: c.tertiary, fontSize: 11)),
+                  Text('不透明', style: TextStyle(color: c.tertiary, fontSize: 11)),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Text('歌词颜色',
+                  style: TextStyle(color: c.text, fontSize: 13, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final p in _presets)
+                    MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        onTap: () => _setColor(p.argb),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: _color == p.argb
+                                ? c.accent.withValues(alpha: 0.18)
+                                : c.controlBg,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                                color: _color == p.argb ? c.accent : c.hairline),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (p.argb != 0) ...[
+                                Container(
+                                  width: 12,
+                                  height: 12,
+                                  decoration: BoxDecoration(
+                                    color: Color(p.argb),
+                                    shape: BoxShape.circle,
+                                    border: Border.all(color: c.hairline),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                              ],
+                              Text(p.label,
+                                  style: TextStyle(color: c.text, fontSize: 12)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Text('自定义取色',
+                  style: TextStyle(color: c.secondary, fontSize: 12, fontWeight: FontWeight.w600)),
+              _hsvSlider('色相', _hsv.hue, 0, 360, (v) {
+                _hsv = _hsv.withHue(v);
+                _setColor(_hsv.toColor().toARGB32(), persist: false);
+              }, () => _persist()),
+              _hsvSlider('饱和度', _hsv.saturation, 0, 1, (v) {
+                _hsv = _hsv.withSaturation(v);
+                _setColor(_hsv.toColor().toARGB32(), persist: false);
+              }, () => _persist()),
+              _hsvSlider('明度', _hsv.value, 0, 1, (v) {
+                _hsv = _hsv.withValue(v);
+                _setColor(_hsv.toColor().toARGB32(), persist: false);
+              }, () => _persist()),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Container(
+                    width: 28,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      color: Color(_effectiveArgb),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: c.hairline),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextField(
+                      controller: _hexCtrl,
+                      style: TextStyle(color: c.text, fontSize: 13),
+                      decoration: InputDecoration(
+                        hintText: '#RRGGBB',
+                        hintStyle: TextStyle(color: c.tertiary, fontSize: 13),
+                        isDense: true,
+                        border: const OutlineInputBorder(),
+                      ),
+                      onSubmitted: (raw) {
+                        final hex = raw.trim().replaceFirst('#', '');
+                        final v = int.tryParse(hex, radix: 16);
+                        if (v != null && hex.length == 6) {
+                          _setColor(0xFF000000 | v);
+                        } else {
+                          widget.ctrl.showToast('色值格式应为 #RRGGBB');
+                          _hexCtrl.text = _hexOf(_color);
+                        }
+                      },
+                    ),
+                  ),
+                ],
+              ),
+              if (!Platform.isWindows) ...[
+                const SizedBox(height: 12),
+                Text('桌面歌词目前仅支持 Windows 版，设置已保存。',
+                    style: TextStyle(color: c.secondary, fontSize: 12)),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text('完成', style: TextStyle(color: c.accent)),
+        ),
+      ],
+    );
+  }
+
+  Widget _hsvSlider(String label, double value, double min, double max,
+      ValueChanged<double> onChanged, VoidCallback onEnd) {
+    final c = widget.colors;
+    return Row(
+      children: [
+        SizedBox(
+          width: 44,
+          child: Text(label, style: TextStyle(color: c.secondary, fontSize: 12)),
+        ),
+        Expanded(
+          child: Slider(
+            value: value.clamp(min, max).toDouble(),
+            min: min,
+            max: max,
+            activeColor: Color(_effectiveArgb),
+            onChanged: onChanged,
+            onChangeEnd: (_) => onEnd(),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 class _DesktopMusicAlternativesDialog extends StatefulWidget {

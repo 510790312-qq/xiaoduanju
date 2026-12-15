@@ -1,4 +1,7 @@
-use super::helpers::{extract_headers_map, opt_str_field, parse_lyrics_value, str_field, str_vec};
+use super::helpers::{
+    extract_headers_map, opt_str_field, parse_lyrics_value, str_field, str_vec,
+    track_cover_field,
+};
 use super::CoreEngine;
 use crate::models::{
     InstalledPlugin, MusicChart, MusicPlaylist, MusicPluginConfig, MusicResolveResult, MusicTrack, PluginType,
@@ -352,15 +355,7 @@ impl CoreEngine {
             let artist = opt_str_field(o.get("artist").or_else(|| o.get("singer")))
                 .unwrap_or_else(|| "未知歌手".to_string());
             let album = str_field(o.get("album").or_else(|| o.get("albumName")));
-            let raw_cover = str_field(
-                o.get("cover")
-                    .or_else(|| o.get("artwork"))
-                    .or_else(|| o.get("picUrl"))
-                    .or_else(|| o.get("pic"))
-                    .or_else(|| o.get("img"))
-                    .or_else(|| o.get("coverUrl"))
-                    .or_else(|| o.get("albumPic")),
-            );
+            let raw_cover = track_cover_field(o);
             let cover = self.proxy_image_if_needed(&plugin, &raw_cover, None, None);
             let dur_raw = o.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let duration_ms = if dur_raw > 10_000.0 {
@@ -437,7 +432,7 @@ impl CoreEngine {
                 }
                 let tracks = self.parse_idj1_tracks(o.get("tracks"), &pl, 100);
                 let mut covers = Vec::new();
-                let main_cov = self.proxy_image_if_needed(&pl, &str_field(o.get("cover")), None, None);
+                let main_cov = self.proxy_image_if_needed(&pl, &track_cover_field(o), None, None);
                 if !main_cov.is_empty() {
                     covers.push(main_cov);
                 }
@@ -502,7 +497,7 @@ impl CoreEngine {
                 plugin_name: pl.manifest.name.clone(),
                 name,
                 subtitle,
-                cover: self.proxy_image_if_needed(pl, &str_field(item.get("cover")), None, None),
+                cover: self.proxy_image_if_needed(pl, &track_cover_field(item), None, None),
                 track_count: cnt,
                 play_count_text,
                 is_subscribed: item
@@ -714,7 +709,7 @@ impl CoreEngine {
                             plugin_name: pl.manifest.name.clone(),
                             name,
                             subtitle: format!("{} · 云端歌单 · {} 首", pl.manifest.name, cnt),
-                            cover: self.proxy_image_if_needed(&pl, &str_field(item.get("cover")), None, None),
+                            cover: self.proxy_image_if_needed(&pl, &track_cover_field(item), None, None),
                             track_count: cnt,
                             play_count_text: String::new(),
                             is_subscribed: item
@@ -747,14 +742,14 @@ impl CoreEngine {
         )
         .await?;
         let songs = self.parse_idj1_tracks(raw.get("hotSongs").or_else(|| raw.get("tracks")), &plugin, 100);
-        let artist_cover = self.proxy_image_if_needed(&plugin, &str_field(raw.get("cover")), None, None);
+        let artist_cover = self.proxy_image_if_needed(&plugin, &track_cover_field(&raw), None, None);
         let albums = match raw.get("albums").and_then(|v| v.as_array()) {
             Some(arr) => Value::Array(
                 arr.iter()
                     .map(|item| {
                         if let Some(obj) = item.as_object() {
                             let mut cloned = obj.clone();
-                            let raw_c = str_field(cloned.get("cover"));
+                            let raw_c = track_cover_field(item);
                             if !raw_c.is_empty() {
                                 cloned.insert(
                                     "cover".to_string(),
@@ -798,7 +793,7 @@ impl CoreEngine {
         )
         .await?;
         let tracks = self.parse_idj1_tracks(raw.get("tracks").or_else(|| raw.get("items")), &plugin, 200);
-        let album_cover = self.proxy_image_if_needed(&plugin, &str_field(raw.get("cover")), None, None);
+        let album_cover = self.proxy_image_if_needed(&plugin, &track_cover_field(&raw), None, None);
         Ok(json!({
             "id": opt_str_field(raw.get("id")).unwrap_or_else(|| id.to_string()),
             "name": opt_str_field(raw.get("name")).unwrap_or_else(|| name.to_string()),
@@ -1134,13 +1129,7 @@ impl CoreEngine {
                                     artist: str_field(t.get("artist")),
                                     album: str_field(t.get("album")),
                                     cover: {
-                                        let raw_c = str_field(
-                                            t.get("artwork")
-                                                .or_else(|| t.get("cover"))
-                                                .or_else(|| t.get("picUrl"))
-                                                .or_else(|| t.get("pic"))
-                                                .or_else(|| t.get("img")),
-                                        );
+                                        let raw_c = track_cover_field(t);
                                         if raw_c.starts_with("http://") || raw_c.starts_with("https://") {
                                             let mut hdrs = HashMap::new();
                                             hdrs.insert("User-Agent".into(), "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".into());
@@ -1328,13 +1317,14 @@ impl CoreEngine {
             } else {
                 format!("{} · {}", q, plugin.manifest.name)
             };
-            let resolved_cover = opt_str_field(
-                raw.get("cover")
-                    .or_else(|| raw.get("artwork"))
-                    .or_else(|| raw.get("picUrl"))
-                    .or_else(|| raw.get("pic")),
-            )
-            .map(|c| self.proxy_image_if_needed(plugin, &c, None, None));
+            let resolved_cover = {
+                let c = track_cover_field(&raw);
+                if c.is_empty() {
+                    None
+                } else {
+                    Some(self.proxy_image_if_needed(plugin, &c, None, None))
+                }
+            };
             let resolved_album = opt_str_field(raw.get("album").or_else(|| raw.get("albumName")));
             return Some(MusicResolveResult {
                 url,
@@ -1510,7 +1500,7 @@ impl CoreEngine {
                             quality: format!("{} · {}", musicfree_quality(&quality), src.name),
                             entitlement: classify_stream_entitlement("", "", &url, false, 0.0, track_dur_ms).to_string(),
                             actual_source: src.name,
-                            cover: opt_str_field(res.get("artwork").or_else(|| res.get("cover")))
+                            cover: { let c = track_cover_field(&res); if c.is_empty() { None } else { Some(c) } }
                                 .map(|c| self.proxy_plain_external_image_if_needed(&c)),
                             album: opt_str_field(res.get("album")),
                         }));
@@ -1773,7 +1763,7 @@ impl CoreEngine {
                                 entitlement: classify_stream_entitlement("", "", &url, false, 0.0, track_dur_ms)
                                     .to_string(),
                                 actual_source: mf.name.clone(),
-                                cover: opt_str_field(res.get("artwork").or_else(|| res.get("cover")))
+                                cover: { let c = track_cover_field(&res); if c.is_empty() { None } else { Some(c) } }
                                     .map(|c| engine.proxy_plain_external_image_if_needed(&c)),
                                 album: opt_str_field(res.get("album")),
                             })
@@ -2479,5 +2469,27 @@ mod qingtin_tests {
         assert_eq!(lx_quality_id("standard"), "128k");
         assert_eq!(lx_quality_id("hires"), "flac24bit");
         assert_eq!(lx_quality_id("flac"), "flac");
+    }
+
+    #[test]
+    fn track_cover_field_skips_empty_and_reads_nested() {
+        // Empty first field must not shadow a real later one.
+        let o = json!({ "cover": "", "artwork": "https://x/a.jpg" });
+        assert_eq!(track_cover_field(&o), "https://x/a.jpg");
+        // MusicFree / LX / iTunes spellings.
+        assert_eq!(
+            track_cover_field(&json!({ "coverImg": "https://x/b.jpg" })),
+            "https://x/b.jpg"
+        );
+        assert_eq!(
+            track_cover_field(&json!({ "picUrl": "https://x/c.jpg" })),
+            "https://x/c.jpg"
+        );
+        // NetEase raw nested album object.
+        let o = json!({ "al": { "picUrl": "https://x/d.jpg" } });
+        assert_eq!(track_cover_field(&o), "https://x/d.jpg");
+        let o = json!({ "album": { "cover": "", "blurPicUrl": "https://x/e.jpg" } });
+        assert_eq!(track_cover_field(&o), "https://x/e.jpg");
+        assert_eq!(track_cover_field(&json!({ "title": "x" })), "");
     }
 }

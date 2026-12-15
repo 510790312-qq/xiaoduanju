@@ -20,6 +20,63 @@ pub(super) fn opt_str_field(val: Option<&Value>) -> Option<String> {
     }
 }
 
+
+/// First non-empty string among `keys` on a JSON object. Unlike an
+/// `or_else` chain on `Value::get`, an empty-string field does not
+/// shadow later fallbacks (plugins routinely emit `"cover": ""`
+/// alongside a real `artwork`/`picUrl`).
+pub(super) fn first_str_field(obj: &Value, keys: &[&str]) -> String {
+    for k in keys {
+        let v = str_field(obj.get(k));
+        if !v.is_empty() {
+            return v;
+        }
+    }
+    String::new()
+}
+
+/// Cover URL from a track-shaped JSON object, covering every field
+/// spelling the source families use: idj1 plugins (`cover`), MusicFree
+/// (`artwork`/`coverImg`), LX (`picUrl`), NetEase raw (`al.picUrl`),
+/// QQ/Kugou (`albumPic`/`img`), iTunes (`artworkUrl100`), plus nested
+/// `album`/`al` objects. Search results previously lost covers when the
+/// first-checked field was present but empty or nested.
+pub(super) fn track_cover_field(obj: &Value) -> String {
+    let direct = first_str_field(
+        obj,
+        &[
+            "cover",
+            "artwork",
+            "coverImg",
+            "picUrl",
+            "coverUrl",
+            "albumPic",
+            "pic",
+            "img",
+            "image",
+            "thumbnail",
+            "artworkUrl100",
+            "singerPic",
+            "artistPic",
+        ],
+    );
+    if !direct.is_empty() {
+        return direct;
+    }
+    for nest in ["album", "al", "albumInfo"] {
+        if let Some(inner) = obj.get(nest).filter(|v| v.is_object()) {
+            let v = first_str_field(
+                inner,
+                &["picUrl", "cover", "artwork", "coverImg", "blurPicUrl", "img", "pic"],
+            );
+            if !v.is_empty() {
+                return v;
+            }
+        }
+    }
+    String::new()
+}
+
 pub(super) fn str_vec(val: Option<&Value>) -> Vec<String> {
     val.and_then(|v| v.as_array())
         .map(|a| {

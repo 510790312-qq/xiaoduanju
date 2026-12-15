@@ -1958,6 +1958,88 @@ class _MusicScreenState extends State<MusicScreen> {
 
   // ==================== Inline Search Results & Coda Detail Collection View ====================
 
+
+  /// Right-click menu on a search result row: play, download, and
+  /// search-by-title / search-by-artist entries showing the values.
+  Future<void> _showSearchTrackMenu(
+      Offset globalPosition, MusicTrack t, AppController ctrl) async {
+    _selectTrack(t);
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final c = context.idj;
+    final action = await showMenu<String>(
+      context: context,
+      color: _CodaPalette.card(c),
+      position: RelativeRect.fromRect(
+        Rect.fromPoints(globalPosition, globalPosition),
+        Offset.zero & overlay.size,
+      ),
+      items: [
+        PopupMenuItem<String>(
+          value: 'play',
+          child: Row(children: [
+            Icon(Icons.play_arrow_rounded, size: 18, color: c.text),
+            const SizedBox(width: 10),
+            Text('播放', style: TextStyle(color: c.text, fontSize: 13)),
+          ]),
+        ),
+        PopupMenuItem<String>(
+          value: 'download',
+          enabled: !ctrl.musicDownloading,
+          child: Row(children: [
+            Icon(Icons.download_rounded, size: 18, color: c.text),
+            const SizedBox(width: 10),
+            Text(ctrl.musicDownloading ? '下载中…' : '下载完整版',
+                style: TextStyle(color: c.text, fontSize: 13)),
+          ]),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem<String>(
+          value: 'searchTitle',
+          child: Row(children: [
+            Icon(Icons.music_note_rounded, size: 18, color: c.secondary),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text('歌名：${t.title}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: c.text, fontSize: 13)),
+            ),
+          ]),
+        ),
+        PopupMenuItem<String>(
+          value: 'searchArtist',
+          child: Row(children: [
+            Icon(Icons.person_outline_rounded, size: 18, color: c.secondary),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text('歌手：${t.artist}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: c.text, fontSize: 13)),
+            ),
+          ]),
+        ),
+      ],
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'play':
+        _playOrToggleTrack(t, ctrl.musicResults);
+      case 'download':
+        unawaited(ctrl.downloadMusicTrack(t));
+      case 'searchTitle':
+        _searchCtrl.text = t.title;
+        setState(() => _showingSearch = true);
+        unawaited(ctrl.searchMusic(t.title));
+      case 'searchArtist':
+        _searchCtrl.text = t.artist;
+        setState(() => _showingSearch = true);
+        unawaited(ctrl.searchMusic(t.artist));
+    }
+  }
+
   Widget _buildSearchCatalog(IdjColors c, AppController ctrl) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2036,6 +2118,8 @@ class _MusicScreenState extends State<MusicScreen> {
                           onPlayNext: () => ctrl.playTrackNextInQueue(t),
                           onOpenAlbum: t.album.trim().isNotEmpty ? () => _openAlbumForTrack(t) : null,
                           onToggleFav: () => ctrl.toggleMusicFavorite(t),
+                          onSecondaryTap: (pos) =>
+                              _showSearchTrackMenu(pos, t, ctrl),
                         );
                       },
                     ),
@@ -2831,6 +2915,7 @@ class _MusicTrackRowTile extends StatelessWidget {
   final VoidCallback? onPlayNext;
   final VoidCallback? onOpenAlbum;
   final VoidCallback onToggleFav;
+  final void Function(Offset globalPosition)? onSecondaryTap;
 
   const _MusicTrackRowTile({
     required this.track,
@@ -2847,6 +2932,7 @@ class _MusicTrackRowTile extends StatelessWidget {
     this.onPlayNext,
     this.onOpenAlbum,
     required this.onToggleFav,
+    this.onSecondaryTap,
   });
 
   @override
@@ -2859,6 +2945,9 @@ class _MusicTrackRowTile extends StatelessWidget {
         // Single tap selects only; double tap plays.
         onTap: onSelect ?? onTap,
         onDoubleTap: onTap,
+        onSecondaryTapDown: onSecondaryTap == null
+            ? null
+            : (d) => onSecondaryTap!(d.globalPosition),
         child: Container(
           padding: EdgeInsets.symmetric(horizontal: dense ? 6 : 8, vertical: dense ? 7 : 8),
           decoration: BoxDecoration(
@@ -2894,7 +2983,12 @@ class _MusicTrackRowTile extends StatelessWidget {
                         height: artSide,
                         fit: BoxFit.cover,
                         gaplessPlayback: true,
-                        errorBuilder: (_, _, _) => Container(width: artSide, height: artSide, color: _CodaPalette.card(c)),
+                        errorBuilder: (_, _, _) => Container(
+                          width: artSide,
+                          height: artSide,
+                          color: _CodaPalette.card(c),
+                          child: Icon(Icons.music_note_rounded, color: c.secondary, size: 18),
+                        ),
                       )
                     : Container(
                         width: artSide,

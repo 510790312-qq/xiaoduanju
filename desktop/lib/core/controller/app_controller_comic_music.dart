@@ -1049,6 +1049,12 @@ extension AppControllerComicMusicExt on AppController {
       showToast('暂无正在播放的歌曲');
       return;
     }
+    await downloadMusicTrack(track);
+  }
+
+  /// Download any track (current or from a list/search row) with the
+  /// same complete-line rules as [downloadCurrentMusic].
+  Future<void> downloadMusicTrack(MusicTrack track) async {
     if (musicDownloading) {
       showToast('正在下载中，请稍候');
       return;
@@ -1056,8 +1062,9 @@ extension AppControllerComicMusicExt on AppController {
     musicDownloading = true;
     notifyListeners();
     try {
-      var url = currentMusicStreamUrl;
-      if (url.isEmpty || _currentStreamLooksPreview) {
+      var url = currentTrack?.uid == track.uid ? currentMusicStreamUrl : '';
+      if (url.isEmpty ||
+          (currentTrack?.uid == track.uid && _currentStreamLooksPreview)) {
         showToast('正在寻找完整版线路下载…');
         final result = await fetchMusicAlternatives(track);
         Map<String, dynamic>? picked;
@@ -1187,6 +1194,8 @@ extension AppControllerComicMusicExt on AppController {
         });
         await AppController._desktopLyricsChannel.invokeMethod('show', {
           'dark': settings.darkMode,
+          'bgOpacity': settings.desktopLyricsBgOpacity,
+          'color': settings.desktopLyricsColor,
         });
         desktopLyricsOn = true;
         _desktopLyricsLine = '';
@@ -1198,6 +1207,37 @@ extension AppControllerComicMusicExt on AppController {
       notifyListeners();
       showToast('桌面歌词打开失败：$e');
     }
+  }
+
+  /// Persist desktop-lyrics style and apply it live to the native
+  /// window (background opacity 0..1, text color ARGB, 0 = default).
+  Future<void> updateDesktopLyricsStyle({
+    double? bgOpacity,
+    int? color,
+  }) async {
+    await updateSettings(settings.copyWith(
+      desktopLyricsBgOpacity: bgOpacity?.clamp(0.0, 1.0).toDouble(),
+      desktopLyricsColor: color,
+    ));
+    if (Platform.isWindows && desktopLyricsOn) {
+      try {
+        await AppController._desktopLyricsChannel.invokeMethod('setStyle', {
+          'dark': settings.darkMode,
+          'bgOpacity': settings.desktopLyricsBgOpacity,
+          'color': settings.desktopLyricsColor,
+        });
+      } catch (_) {}
+    }
+  }
+
+  /// Apply style to the native window without persisting (slider drags).
+  void applyDesktopLyricsStyleLive({double? bgOpacity, int? color}) {
+    if (!Platform.isWindows || !desktopLyricsOn) return;
+    AppController._desktopLyricsChannel.invokeMethod('setStyle', {
+      'dark': settings.darkMode,
+      'bgOpacity': bgOpacity ?? settings.desktopLyricsBgOpacity,
+      'color': color ?? settings.desktopLyricsColor,
+    }).catchError((_) => null);
   }
 
   /// Push the current lyric line to the native window when it changes.
