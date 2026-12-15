@@ -709,6 +709,6 @@ class _AddMusicSourceDialogState extends State<AddMusicSourceDialog> {
         ],
       ),
     ],
-  ),
+    );
   }
 }
