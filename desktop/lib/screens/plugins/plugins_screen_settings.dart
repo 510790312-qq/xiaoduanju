@@ -196,12 +196,6 @@ extension _PluginsScreenSettingsExt on _PluginsScreenState {
                 onChanged: (v) => ctrl.updateSettings(ctrl.settings.copyWith(hardwareDecode: v)),
               ),
               _SettingSwitchRow(
-                title: 'HDR 色调映射',
-                subtitle: '自动适配 SDR / XDR 桌面显示器，杜绝灰片与过曝',
-                value: ctrl.settings.hdrToneMapping,
-                onChanged: (v) => ctrl.updateSettings(ctrl.settings.copyWith(hdrToneMapping: v)),
-              ),
-              _SettingSwitchRow(
                 title: '默认开启弹幕',
                 subtitle: '顶部防碰撞固定轨道渲染，支持红果官方弹幕流与小窗自适应',
                 value: ctrl.settings.danmakuEnabled,

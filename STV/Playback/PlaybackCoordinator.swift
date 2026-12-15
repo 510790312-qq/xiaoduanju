@@ -137,20 +137,6 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
     var sleepTimerTask: Task<Void, Never>?
     var mediaPrefetchTask: Task<Void, Never>?
     var onSleepTriggered: ((String) -> Void)?
-    /// GPU sharpening level (0 = off, 1 = standard, 2 = strong), persisted across sessions.
-    @Published var enhanceLevel: Int = UserDefaults.standard.integer(forKey: "stv.player.enhance") {
-        didSet {
-            UserDefaults.standard.set(enhanceLevel, forKey: "stv.player.enhance")
-            engine.setSharpen(enhanceLevel)
-        }
-    }
-    /// SDR-to-HDR inverse tone mapping, persisted across sessions (auto-bypassed for native HDR/DV).
-    @Published var sdrToHdr: Bool = UserDefaults.standard.bool(forKey: "stv.player.sdrToHdr") {
-        didSet {
-            UserDefaults.standard.set(sdrToHdr, forKey: "stv.player.sdrToHdr")
-            engine.setSdrToHdr(sdrToHdr && !nativeHDR)
-        }
-    }
     @Published var pipPossible = false
     /// Design v3 chrome: rendered video size, audio / subtitle options, auto-advance.
     @Published var videoSize: CGSize = .zero

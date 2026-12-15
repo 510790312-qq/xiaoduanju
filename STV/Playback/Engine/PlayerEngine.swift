@@ -247,10 +247,6 @@ struct MediaTrack: Identifiable, Hashable, Sendable {
     func setPiPActive(_ active: Bool)
     /// Short route note for the tech strip ("Aether · loopback").
     var routeLabel: String { get }
-    /// Real-time GPU sharpening level (0 = off, 1 = standard, 2 = strong).
-    func setSharpen(_ level: Int)
-    /// Real-time SDR-to-HDR inverse tone mapping on SDR content.
-    func setSdrToHdr(_ enabled: Bool)
     /// Audio-only background playback mode (detach video layer / disable video track while backgrounded, #123).
     func setBackgroundAudioOnly(_ enabled: Bool)
 }
@@ -261,7 +257,5 @@ extension PlayerEngine {
     var isVideoSurfaceHealthy: Bool { true }
     var isSeeking: Bool { false }
     func recoverVideoSurface() {}
-    func setSharpen(_ level: Int) {}
-    func setSdrToHdr(_ enabled: Bool) {}
     func setBackgroundAudioOnly(_ enabled: Bool) {}
 }

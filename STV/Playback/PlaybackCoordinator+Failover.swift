@@ -548,8 +548,6 @@ extension PlaybackCoordinator {
             engine = next
         }
         engine.fill = fill
-        engine.setSharpen(enhanceLevel)
-        engine.setSdrToHdr(sdrToHdr && !nativeHDR)
         bindTransportRequests(engine)
         if engineKind != next.kind { engineKind = next.kind }
     }

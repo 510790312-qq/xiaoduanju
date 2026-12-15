@@ -109,12 +109,10 @@ final class MPVMetalView: UIView {
     private var savedVidForBackground = "auto"
     private var resumeAfterBackground = false
     private var detectedHDR = false
-    private var sdrToHdrActive = false
 
     private func syncEDR() {
-        let want = detectedHDR || sdrToHdrActive
-        if hostView.metalLayer.wantsExtendedDynamicRangeContent != want {
-            hostView.metalLayer.wantsExtendedDynamicRangeContent = want
+        if hostView.metalLayer.wantsExtendedDynamicRangeContent != detectedHDR {
+            hostView.metalLayer.wantsExtendedDynamicRangeContent = detectedHDR
         }
     }
 
@@ -331,10 +329,6 @@ final class MPVMetalView: UIView {
         // Enable native HDR / Dolby Vision colorspace hint (libdovi parses Profile 5/7/8 RPU).
         setOpt("target-colorspace-hint", "yes")
         setOpt("tone-mapping", "auto")
-        let savedEnhance = UserDefaults.standard.integer(forKey: "stv.player.enhance")
-        if savedEnhance > 0 {
-            setOpt("sharpen", savedEnhance >= 2 ? "1.0" : "0.55")
-        }
         // Audio: AudioUnit output with FFmpeg decoding DTS / DTS-HD / TrueHD / AC3 / E-AC3.
         // Pin `video-sync=audio` + `autosync=30` + `audio-stream-silence=yes` to prevent cumulative A/V drift
         // across multi-hour playback, AudioUnit jitter, or HLS segment discontinuities.
@@ -932,25 +926,6 @@ final class MPVMetalView: UIView {
             var panscan: Double = fill ? 1.0 : 0.0
             _ = mpv_set_property(handle, "panscan", MPV_FORMAT_DOUBLE, &panscan)
         }
-    }
-
-    func setSharpen(_ level: Int) {
-        guard let handle = mpv else { return }
-        var amount: Double = level >= 2 ? 1.0 : (level == 1 ? 0.55 : 0.0)
-        _ = mpv_set_property(handle, "sharpen", MPV_FORMAT_DOUBLE, &amount)
-    }
-
-    func setSdrToHdr(_ enabled: Bool) {
-        sdrToHdrActive = enabled
-        syncEDR()
-        guard let handle = mpv else { return }
-        _ = mpv_set_property_string(handle, "inverse-tone-mapping", enabled ? "yes" : "no")
-        var contrast: Int64 = enabled ? 5 : 0
-        var saturation: Int64 = enabled ? 7 : 0
-        var gamma: Int64 = enabled ? 3 : 0
-        _ = mpv_set_property(handle, "contrast", MPV_FORMAT_INT64, &contrast)
-        _ = mpv_set_property(handle, "saturation", MPV_FORMAT_INT64, &saturation)
-        _ = mpv_set_property(handle, "gamma", MPV_FORMAT_INT64, &gamma)
     }
 
     // MARK: Tracks

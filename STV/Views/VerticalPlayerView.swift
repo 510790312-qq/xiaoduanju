@@ -1048,9 +1048,6 @@ struct PlayerScreen: View {
         MoreSettingsHost(telemetry: co.telemetry) { info in
             MoreSettingsPopover(
                 fillScreen: fillScreen,
-                enhanceLevel: co.enhanceLevel,
-                sdrToHdr: co.sdrToHdr,
-                isNativeHdr: co.nativeHDR,
                 sleepMode: co.sleepMode,
                 autoNext: co.autoNext,
                 autoNextDrama: co.autoNextDrama,
@@ -1070,14 +1067,6 @@ struct PlayerScreen: View {
                 onFillScreen: { fill in
                     fillScreen = fill
                     showOSD(fill ? "画面：铺满全屏" : "画面：完整自适应")
-                },
-                onEnhance: { lvl in
-                    co.enhanceLevel = lvl
-                    showOSD(lvl == 0 ? "画质增强：已关闭" : "画质增强：\(lvl == 1 ? "标准" : "强效")锐化")
-                },
-                onSdrToHdr: { on in
-                    co.sdrToHdr = on
-                    showOSD(on ? "SDR 转 HDR：已开启" : "SDR 转 HDR：已关闭")
                 },
                 onSleep: { mode in
                     co.setSleepTimer(mode) { msg in showOSD(msg) }

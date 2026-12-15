@@ -334,10 +334,15 @@ struct HomeHeader {
 }
 
 private struct HomeHeaderKey: EnvironmentKey { static let defaultValue = HomeHeader() }
+private struct UsesNativeLiquidTabBarKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
     var homeHeader: HomeHeader {
         get { self[HomeHeaderKey.self] }
         set { self[HomeHeaderKey.self] = newValue }
+    }
+    var usesNativeLiquidTabBar: Bool {
+        get { self[UsesNativeLiquidTabBarKey.self] }
+        set { self[UsesNativeLiquidTabBarKey.self] = newValue }
     }
 }
 
@@ -345,14 +350,16 @@ extension EnvironmentValues {
 /// compares where its content would start and end with where the header and the tab bar really are.
 private struct HomePageInset: ViewModifier {
     @Environment(\.homeHeader) private var header
+    @Environment(\.usesNativeLiquidTabBar) private var usesNativeLiquidTabBar
     @State private var own: VSpan?
     /// A cell that is not on screen yet can report a frame of its own coordinate space: only believe plausible ones.
-    private var placed: VSpan? { own.flatMap { abs($0.top - header.pagerTop) < 40 ? $0 : nil } }
+    private var placed: VSpan? { own.flatMap { abs($0.top - header.pagerTop) < 90 || $0.top < 90 ? $0 : nil } }
     private var top: CGFloat {
-        guard let rest = header.rest else { return 114 }
+        guard let rest = header.rest else { return usesNativeLiquidTabBar ? 168 : 114 }
         return max(0, rest.top - (placed?.top ?? header.pagerTop))
     }
     private var bottom: CGFloat {
+        if usesNativeLiquidTabBar { return 88 }
         guard let rest = header.rest, let placed else { return header.tabBar }
         return max(0, placed.bottom - rest.bottom)
     }
@@ -360,7 +367,9 @@ private struct HomePageInset: ViewModifier {
         if header.active {
             content
                 .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: top) }
-                .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: bottom) }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if bottom > 0 { Color.clear.frame(height: bottom) }
+                }
                 .compatOnScrolled(threshold: 6) { header.onScrolled($0) }
                 .background { SpanReader(span: $own) }
         } else {

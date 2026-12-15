@@ -43,6 +43,7 @@ struct HomeView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.railLeadingInset) private var railInset
     @Environment(\.rootTabActive) private var rootTabActive
+    @Environment(\.usesNativeLiquidTabBar) private var usesNativeLiquidTabBar
     private var rest: VSpan? {
         guard let h = headerSpan, let s = safeSpan else { return nil }
         return VSpan(top: h.bottom, bottom: s.bottom)
@@ -95,9 +96,9 @@ struct HomeView: View {
             if isActivePage {
                 HomeTabBarScrollBinder(
                     bindToken: "\(s.key)|\(subTab.hashValue)|\(sourceRevisionToken)",
-                    headerTravel: max(headerSpan.map { $0.bottom - $0.top } ?? 108, 72),
+                    headerTravel: max(headerSpan?.bottom ?? 168, 108),
                     onHeaderCollapse: { next in
-                        if abs(next - headerCollapse) > 0.004 {
+                        if abs(next - headerCollapse) > 0.008 {
                             headerCollapse = next
                         }
                     }
@@ -171,31 +172,33 @@ struct HomeView: View {
         }
     }
 
+    @ViewBuilder
+    private var adaptedPagerContainer: some View {
+        if usesNativeLiquidTabBar {
+            // Full-bleed edge-to-edge under iOS 26+ native Liquid Glass TabView: cards scroll all the way
+            // past the Dynamic Island at the top and behind the minimized/expanded glass Dock at the bottom.
+            pagerContent
+                .ignoresSafeArea(.container, edges: .vertical)
+        } else {
+            pagerContent
+                .padding(.bottom, indicator)
+                .ignoresSafeArea(.container, edges: .vertical)
+        }
+    }
+
     var body: some View {
-        pagerContent
-        // The pager stops at the home indicator: iOS 26 centres pages in the UIKit safe region,
-        // so overlapping the indicator lifts every page by half its inset.
-        .padding(.bottom, indicator)
-        .ignoresSafeArea(.container, edges: .bottom)
-        .background { SpanReader(span: $safeSpan).ignoresSafeArea(.keyboard) }
-        .overlay(alignment: .top) {
-            let headerTravel = max(headerSpan.map { $0.bottom - $0.top } ?? 108, 72)
+        ZStack(alignment: .top) {
+            adaptedPagerContainer
+
+            let headerTravel = max(headerSpan?.bottom ?? 168, 108)
             let clampedCollapse = min(max(headerCollapse, 0), 1)
             header
                 .offset(y: -headerTravel * clampedCollapse)
-                .opacity(Double(max(0, 1 - clampedCollapse * 1.15)))
+                .opacity(clampedCollapse >= 0.99 ? 0 : 1)
                 .allowsHitTesting(clampedCollapse < 0.85)
                 .background { SpanReader(span: $headerSpan) }
         }
-        .overlay(alignment: .top) {
-            GeometryReader { g in
-                STVTheme.bg
-                    .frame(height: g.safeAreaInsets.top)
-                    .ignoresSafeArea(edges: .top)
-            }
-            .frame(height: 0)
-            .allowsHitTesting(false)
-        }
+        .background { SpanReader(span: $safeSpan).ignoresSafeArea(.keyboard) }
         .dsAmbient(visible: !pinned)
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showChannels, onDismiss: { reorderingSources = false; draggingSourceRow = false }) { channelPanel }
@@ -407,7 +410,7 @@ struct HomeView: View {
         }
         .padding(.top, 8)
         .padding(.bottom, 8)
-        .background { LiquidEdgeFade(visible: pinned) }
+        .background { LiquidEdgeFade(visible: pinned, alwaysSolid: true) }
     }
 
     private var topChannelBar: some View {

@@ -289,7 +289,6 @@ extension PlaybackCoordinator {
                 if t.resolution != self.resolutionLabel { self.resolutionLabel = t.resolution }
                 if t.hdr != self.nativeHDR {
                     self.nativeHDR = t.hdr
-                    self.engine.setSdrToHdr(self.sdrToHdr && !t.hdr)
                 }
                 self.refreshMediaOptions()
                 self.refreshPiP()

@@ -108,10 +108,16 @@ extension View {
     func onGlassSurface(_ on: Bool = true) -> some View { environment(\.onGlass, on) }
 
     /// Top header bar for scrolling pages: crisp solid background (no foggy blur gradient edge)
-    /// that smoothly collapses upward on scroll-down and expands on scroll-up when `collapsible` is true.
+    /// that smoothly slides upward on scroll-down and slides back on scroll-up when `collapsible` is true.
     @ViewBuilder
     func liquidTopBar<Bar: View>(collapsible: Bool = true, @ViewBuilder _ bar: () -> Bar) -> some View {
-        modifier(CollapsibleTopBarModifier(collapsible: collapsible, bar: bar()))
+        if collapsible {
+            modifier(CollapsibleTopBarModifier(collapsible: true, bar: bar()))
+        } else {
+            self.safeAreaInset(edge: .top, spacing: 0) {
+                bar().background { LiquidEdgeFade(edge: .top, visible: true, alwaysSolid: true) }
+            }
+        }
     }
 
     /// Floating footer (action bar) of a scrolling page.
@@ -199,18 +205,23 @@ private struct LiquidGlassFallback<S: Shape>: ViewModifier {
 }
 
 /// Clean solid bar backing with a crisp hairline edge (no foggy blur overhang).
+/// Set `alwaysSolid: true` for fixed top bars so fast scrolling never flashes transparent behind the bar;
+/// keep `alwaysSolid: false` for immersive hero headers (e.g. detail pages) where the cover bleeds to the top edge.
 struct LiquidEdgeFade: View {
     var edge: VerticalEdge = .top
     var visible = true
+    var alwaysSolid = false
     var overhang: CGFloat = 0
 
     var body: some View {
         STVTheme.bg
             .overlay(alignment: edge == .top ? .bottom : .top) {
                 Hairline()
+                    .opacity(visible ? 1 : 0)
+                    .animation(.easeOut(duration: 0.18), value: visible)
             }
             .ignoresSafeArea(edges: edge == .top ? .top : .bottom)
-            .opacity(visible ? 1 : 0)
+            .opacity((alwaysSolid || visible) ? 1 : 0)
             .animation(.easeOut(duration: 0.18), value: visible)
             .allowsHitTesting(false)
     }
@@ -442,32 +453,39 @@ private struct TopBarScrollCollapseObserver: UIViewRepresentable {
     }
 }
 
-private struct TopBarHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+private struct TopBarMetrics: Equatable {
+    var height: CGFloat = 0
+    var globalBottom: CGFloat = 0
+}
+
+private struct TopBarMetricsKey: PreferenceKey {
+    static var defaultValue = TopBarMetrics()
+    static func reduce(value: inout TopBarMetrics, nextValue: () -> TopBarMetrics) {
         let next = nextValue()
-        if next > 0 { value = next }
+        if next.height > 0 { value = next }
     }
 }
 
 private struct CollapsibleTopBarModifier<Bar: View>: ViewModifier {
     let collapsible: Bool
     let bar: Bar
-    @State private var barHeight: CGFloat = 0
+    @State private var metrics = TopBarMetrics()
     @State private var collapseProgress: CGFloat = 0
 
     func body(content: Content) -> some View {
         let clamped = collapsible ? min(max(collapseProgress, 0), 1) : 0
-        let travel = max(barHeight, 56)
+        // Slide all the way past the physical top screen edge (including status bar / Dynamic Island)
+        // so scrolled cards bleed edge-to-edge to the very top once collapsed.
+        let travel = max(metrics.globalBottom, metrics.height + 56, 96)
         content
             .safeAreaInset(edge: .top, spacing: 0) {
                 // Keep a stable layout reservation so the ScrollView never jumps while the header visually collapses.
-                Color.clear.frame(height: barHeight > 0 ? barHeight : nil)
+                Color.clear.frame(height: metrics.height > 0 ? metrics.height : nil)
             }
             .background {
                 if collapsible {
                     TopBarScrollCollapseObserver(enabled: collapsible, travel: travel) { next in
-                        if abs(next - collapseProgress) > 0.004 {
+                        if abs(next - collapseProgress) > 0.008 {
                             collapseProgress = next
                         }
                     }
@@ -478,26 +496,27 @@ private struct CollapsibleTopBarModifier<Bar: View>: ViewModifier {
                 bar
                     .background {
                         GeometryReader { g in
-                            Color.clear.preference(key: TopBarHeightKey.self, value: g.size.height)
+                            Color.clear.preference(
+                                key: TopBarMetricsKey.self,
+                                value: TopBarMetrics(
+                                    height: g.size.height,
+                                    globalBottom: max(g.frame(in: .global).maxY, g.size.height)
+                                )
+                            )
                         }
                     }
-                    .background { LiquidEdgeFade(edge: .top, visible: clamped < 0.98) }
+                    .background { LiquidEdgeFade(edge: .top, visible: clamped < 0.98, alwaysSolid: true) }
                     .offset(y: -travel * clamped)
-                    .opacity(Double(max(0, 1 - clamped * 1.15)))
+                    .opacity(clamped >= 0.99 ? 0 : 1)
                     .allowsHitTesting(clamped < 0.85)
-                    .onPreferenceChange(TopBarHeightKey.self) { h in
-                        if abs(h - barHeight) > 0.5 { barHeight = h }
+                    .onPreferenceChange(TopBarMetricsKey.self) { m in
+                        // Only update resting metrics while uncollapsed so `.offset` never feeds back into `travel`.
+                        if clamped < 0.01 && (abs(m.height - metrics.height) > 0.5 || abs(m.globalBottom - metrics.globalBottom) > 1) {
+                            metrics = m
+                        } else if metrics.height == 0 && m.height > 0 {
+                            metrics = m
+                        }
                     }
-            }
-            .overlay(alignment: .top) {
-                // Crisp solid status-bar guard so scrolled content never bleeds behind the clock/battery icons.
-                GeometryReader { g in
-                    STVTheme.bg
-                        .frame(height: g.safeAreaInsets.top)
-                        .ignoresSafeArea(edges: .top)
-                }
-                .frame(height: 0)
-                .allowsHitTesting(false)
             }
             .compatOnChange(of: collapsible) { on in
                 if !on && collapseProgress > 0 {
