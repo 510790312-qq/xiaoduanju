@@ -359,9 +359,9 @@ class _DesktopShellState extends State<DesktopShell> {
                               visible: ctrl.musicNowPlayingOpen,
                               originRect: miniDockOrigin,
                               originRadius: miniDockCollapsed ? 27.0 : 29.0,
-                              // Follow the always-dark now-playing page,
-                              // never the light scaffold color.
-                              surfaceColor: const Color(0xFF0C0C10),
+                              // Now-playing page follows 昼光/深色; the
+                              // morph surface matches the scaffold tone.
+                              surfaceColor: c.bg,
                               duration: IdjMotion.miniDockExpand,
                               originPreview: _buildMiniDockOriginPreview(c, ctrl),
                               child: ctrl.musicNowPlayingOpen

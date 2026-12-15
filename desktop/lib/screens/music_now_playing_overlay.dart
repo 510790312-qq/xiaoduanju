@@ -12,6 +12,11 @@ import '../widgets/desktop_chrome.dart';
 
 const Color _kCodaDarkAccent = Color(0xFFC8F542);
 const Color _kCodaHeart = Color(0xFFFF5FA8);
+// ShaderMask fade stops (mask alpha only, not a surface color) and the
+// artwork-corner toggle that sits on the cover image itself.
+const Color _kMaskWhite = Colors.white;
+const Color _kOnCoverScrim = Color(0x57000000);
+const Color _kOnCoverFg = Color(0xCCFFFFFF);
 
 /// Studio EQ presets applied live through libmpv `af` filter graphs in `AppController`.
 const List<({String id, String label, String desc})> kMusicEqPresets = [
@@ -223,10 +228,12 @@ class MusicNowPlayingOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.idj;
     final cover = ctrl.currentTrack?.cover ?? '';
 
     return Material(
-      color: const Color(0xFF0C0C10),
+      // Follows 昼光/深色 like every other page — no always-dark block.
+      color: c.bg,
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -264,7 +271,7 @@ class MusicNowPlayingOverlay extends StatelessWidget {
                                 width: 46,
                                 height: 5,
                                 decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.42),
+                                  color: c.text.withValues(alpha: 0.42),
                                   borderRadius: BorderRadius.circular(999),
                                 ),
                               ),
@@ -616,7 +623,7 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                                             right: 12,
                                             child: CustomPaint(
                                               size: const Size(58, 138),
-                                              painter: _StudioTonearmPainter(playing: ctrl.musicPlaying, color: Colors.white),
+                                              painter: _StudioTonearmPainter(playing: ctrl.musicPlaying, color: c.text),
                                             ),
                                           ),
                                         ],
@@ -637,12 +644,12 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                                     width: 30,
                                     height: 30,
                                     decoration: BoxDecoration(
-                                      color: Colors.black.withValues(alpha: 0.34),
+                                      color: _kOnCoverScrim,
                                       shape: BoxShape.circle,
                                     ),
                                     child: Icon(
                                       _artworkSquareMode ? Icons.album_rounded : Icons.photo_rounded,
-                                      color: Colors.white.withValues(alpha: 0.80),
+                                      color: _kOnCoverFg,
                                       size: 16,
                                     ),
                                   ),
@@ -667,7 +674,7 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                                 track?.title ?? '前往「推荐」或「歌单」挑一首歌',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(color: Colors.white, fontSize: 19, fontWeight: FontWeight.w700),
+                                style: TextStyle(color: c.text, fontSize: 19, fontWeight: FontWeight.w700),
                               ),
                               const SizedBox(height: 3),
                               if (track != null)
@@ -683,12 +690,12 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                                           track.artist,
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(color: Colors.white.withValues(alpha: 0.65), fontSize: 14.5, fontWeight: FontWeight.w500),
+                                          style: TextStyle(color: c.text.withValues(alpha: 0.65), fontSize: 14.5, fontWeight: FontWeight.w500),
                                         ),
                                       ),
                                     ),
                                     if (track.album.trim().isNotEmpty) ...[
-                                      Text('·', style: TextStyle(color: Colors.white.withValues(alpha: 0.36))),
+                                      Text('·', style: TextStyle(color: c.text.withValues(alpha: 0.36))),
                                       MouseRegion(
                                         cursor: SystemMouseCursors.click,
                                         child: GestureDetector(
@@ -697,7 +704,7 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                                             track.album,
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(color: Colors.white.withValues(alpha: 0.54), fontSize: 13.5),
+                                            style: TextStyle(color: c.text.withValues(alpha: 0.54), fontSize: 13.5),
                                           ),
                                         ),
                                       ),
@@ -707,7 +714,7 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                               else
                                 Text(
                                   '支持逐句滚动歌词、音源优选与 7 档专业音效',
-                                  style: TextStyle(color: Colors.white.withValues(alpha: 0.55), fontSize: 12.5),
+                                  style: TextStyle(color: c.text.withValues(alpha: 0.55), fontSize: 12.5),
                                 ),
                             ],
                           ),
@@ -715,9 +722,33 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                         if (track != null) ...[
                           IconButton(
                             visualDensity: VisualDensity.compact,
+                            tooltip: ctrl.musicDownloading ? '下载中…' : '下载完整版到 Downloads',
+                            onPressed: ctrl.musicDownloading ? null : ctrl.downloadCurrentMusic,
+                            icon: Icon(
+                              ctrl.musicDownloading
+                                  ? Icons.downloading_rounded
+                                  : Icons.download_rounded,
+                              color: c.text.withValues(alpha: 0.76),
+                              size: 20,
+                            ),
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: ctrl.desktopLyricsOn ? '关闭桌面歌词' : '桌面歌词',
+                            onPressed: ctrl.toggleDesktopLyrics,
+                            icon: Icon(
+                              Icons.lyrics_rounded,
+                              color: ctrl.desktopLyricsOn
+                                  ? c.accent
+                                  : c.text.withValues(alpha: 0.76),
+                              size: 20,
+                            ),
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
                             tooltip: '换源 · 音源优选',
                             onPressed: () => _openSwitchSourceDialog(context, ctrl, track),
-                            icon: Icon(Icons.swap_horiz_rounded, color: Colors.white.withValues(alpha: 0.76), size: 20),
+                            icon: Icon(Icons.swap_horiz_rounded, color: c.text.withValues(alpha: 0.76), size: 20),
                           ),
                           IconButton(
                             visualDensity: VisualDensity.compact,
@@ -725,7 +756,7 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                             onPressed: () => ctrl.toggleMusicFavorite(track),
                             icon: Icon(
                               ctrl.isMusicFavorited(track) ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                              color: ctrl.isMusicFavorited(track) ? _kCodaHeart : Colors.white.withValues(alpha: 0.80),
+                              color: ctrl.isMusicFavorited(track) ? _kCodaHeart : c.text.withValues(alpha: 0.80),
                               size: 21,
                             ),
                           ),
@@ -738,9 +769,9 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                     SliderTheme(
                       data: SliderThemeData(
                         trackHeight: 5,
-                        activeTrackColor: Colors.white,
-                        inactiveTrackColor: Colors.white.withValues(alpha: 0.25),
-                        thumbColor: Colors.white,
+                        activeTrackColor: c.text,
+                        inactiveTrackColor: c.text.withValues(alpha: 0.25),
+                        thumbColor: c.text,
                         overlayShape: const RoundSliderOverlayShape(overlayRadius: 11),
                         thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
                       ),
@@ -767,11 +798,11 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                                 _fmtDur(_scrubbingValue != null
                                     ? Duration(milliseconds: (_scrubbingValue! * durMs).round())
                                     : ctrl.musicPosition),
-                                style: IdjFonts.monoStyle(color: Colors.white.withValues(alpha: 0.55), fontSize: 11),
+                                style: IdjFonts.monoStyle(color: c.text.withValues(alpha: 0.55), fontSize: 11),
                               ),
                               Text(
                                 '-${_fmtDur(ctrl.musicDuration - ctrl.musicPosition)}',
-                                style: IdjFonts.monoStyle(color: Colors.white.withValues(alpha: 0.55), fontSize: 11),
+                                style: IdjFonts.monoStyle(color: c.text.withValues(alpha: 0.55), fontSize: 11),
                               ),
                             ],
                           ),
@@ -783,21 +814,21 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
                                   decoration: BoxDecoration(
-                                    color: Colors.white.withValues(alpha: 0.08),
+                                    color: c.text.withValues(alpha: 0.08),
                                     borderRadius: BorderRadius.circular(999),
-                                    border: Border.all(color: Colors.white.withValues(alpha: 0.28), width: 0.75),
+                                    border: Border.all(color: c.text.withValues(alpha: 0.28), width: 0.75),
                                   ),
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       if (isLossless) ...[
-                                        Icon(Icons.waves_rounded, color: Colors.white.withValues(alpha: 0.80), size: 12),
+                                        Icon(Icons.waves_rounded, color: c.text.withValues(alpha: 0.80), size: 12),
                                         const SizedBox(width: 4),
                                       ],
                                       Text(
                                         qualityText,
                                         style: TextStyle(
-                                          color: Colors.white.withValues(alpha: 0.78),
+                                          color: c.text.withValues(alpha: 0.78),
                                           fontSize: 10.5,
                                           fontWeight: FontWeight.w600,
                                         ),
@@ -859,16 +890,16 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                           cursor: SystemMouseCursors.click,
                           child: GestureDetector(
                             onTap: ctrl.toggleMusicMute,
-                            child: Icon(volIcon, color: Colors.white.withValues(alpha: 0.60), size: 16),
+                            child: Icon(volIcon, color: c.text.withValues(alpha: 0.60), size: 16),
                           ),
                         ),
                         Expanded(
                           child: SliderTheme(
                             data: SliderThemeData(
                               trackHeight: 4,
-                              activeTrackColor: Colors.white.withValues(alpha: 0.84),
-                              inactiveTrackColor: Colors.white.withValues(alpha: 0.22),
-                              thumbColor: Colors.white,
+                              activeTrackColor: c.text.withValues(alpha: 0.84),
+                              inactiveTrackColor: c.text.withValues(alpha: 0.22),
+                              thumbColor: c.text,
                               overlayShape: const RoundSliderOverlayShape(overlayRadius: 9),
                               thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 4.5),
                             ),
@@ -879,7 +910,7 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                             ),
                           ),
                         ),
-                        Icon(Icons.volume_up_rounded, color: Colors.white.withValues(alpha: 0.60), size: 16),
+                        Icon(Icons.volume_up_rounded, color: c.text.withValues(alpha: 0.60), size: 16),
                       ],
                     ),
 
@@ -893,9 +924,9 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                               child: Container(
                                 padding: const EdgeInsets.all(10),
                                 decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.10),
+                                  color: c.text.withValues(alpha: 0.10),
                                   borderRadius: BorderRadius.circular(14),
-                                  border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+                                  border: Border.all(color: c.text.withValues(alpha: 0.14)),
                                 ),
                                 child: Wrap(
                                   spacing: 6,
@@ -909,13 +940,13 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                                         child: Container(
                                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                                           decoration: BoxDecoration(
-                                            color: on ? Colors.white : Colors.white.withValues(alpha: 0.10),
+                                            color: on ? c.text : c.text.withValues(alpha: 0.10),
                                             borderRadius: BorderRadius.circular(999),
                                           ),
                                           child: Text(
                                             preset.label,
                                             style: TextStyle(
-                                              color: on ? Colors.black : Colors.white.withValues(alpha: 0.85),
+                                              color: on ? c.bg : c.text.withValues(alpha: 0.85),
                                               fontSize: 11.5,
                                               fontWeight: on ? FontWeight.w700 : FontWeight.w500,
                                             ),
@@ -942,14 +973,14 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
           height: 42,
           child: Row(
             children: [
-              Icon(Icons.laptop_mac_rounded, color: Colors.white.withValues(alpha: 0.78), size: 16),
+              Icon(Icons.laptop_mac_rounded, color: c.text.withValues(alpha: 0.78), size: 16),
               const SizedBox(width: 7),
               Expanded(
                 child: Text(
                   ctrl.currentAudioSource.isNotEmpty ? '系统输出 · ${ctrl.currentAudioSource}' : '系统默认输出',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: Colors.white.withValues(alpha: 0.78), fontSize: 12, fontWeight: FontWeight.w500),
+                  style: TextStyle(color: c.text.withValues(alpha: 0.78), fontSize: 12, fontWeight: FontWeight.w500),
                 ),
               ),
               _CodaFooterPanelBtn(
@@ -993,9 +1024,9 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
               children: [
                 if (_rightTab == 1)
                   Text('待播清单 · ${ctrl.musicQueue.length} 首',
-                      style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800))
+                      style: TextStyle(color: c.text, fontSize: 20, fontWeight: FontWeight.w800))
                 else if (_rightTab == 2)
-                  const Text('歌单与典藏', style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800)),
+                  Text('歌单与典藏', style: TextStyle(color: c.text, fontSize: 20, fontWeight: FontWeight.w800)),
                 const Spacer(),
                 if (_rightTab == 0 && manualPaused && _parsedLines.isNotEmpty)
                   _DarkGlassPill(
@@ -1041,11 +1072,11 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(Icons.format_quote_rounded, color: Colors.white.withValues(alpha: 0.35), size: 42),
+              Icon(Icons.format_quote_rounded, color: c.text.withValues(alpha: 0.35), size: 42),
               const SizedBox(height: 12),
               Text(
                 ctrl.currentTrack == null ? '等待播放歌曲' : '暂无同步歌词',
-                style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w700),
+                style: TextStyle(color: c.text, fontSize: 20, fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 6),
               Text(
@@ -1053,7 +1084,7 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                     ? '播放歌曲后将自动匹配滚动双语歌词，点击任意歌词即可精确跳转进度。'
                     : '${ctrl.currentTrack!.title} — ${ctrl.currentTrack!.artist}',
                 textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.white.withValues(alpha: 0.55), fontSize: 13.5, height: 1.55),
+                style: TextStyle(color: c.text.withValues(alpha: 0.55), fontSize: 13.5, height: 1.55),
               ),
             ],
           ),
@@ -1077,8 +1108,8 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
             end: Alignment.bottomCenter,
             colors: [
               Colors.transparent,
-              Colors.white,
-              Colors.white,
+              _kMaskWhite,
+              _kMaskWhite,
               Colors.transparent,
             ],
             stops: [0.0, 0.10, 0.86, 1.0],
@@ -1109,12 +1140,12 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                       style: TextStyle(
                         fontFamily: IdjFonts.primarySans(ctrl.settings.fontPreset),
                         fontFamilyFallback: IdjFonts.sansFallback(ctrl.settings.fontPreset),
-                        color: Colors.white.withValues(alpha: alpha),
+                        color: c.text.withValues(alpha: alpha),
                         fontSize: on ? 28 : 23,
                         fontWeight: FontWeight.w700,
                         height: 1.38,
                         shadows: on
-                            ? const [Shadow(color: Color(0x40FFFFFF), blurRadius: 14)]
+                            ? [Shadow(color: c.text.withValues(alpha: 0.25), blurRadius: 14)]
                             : null,
                       ),
                       child: Text(item.$2),
@@ -1127,7 +1158,7 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                           style: TextStyle(
                             fontFamily: IdjFonts.primarySans(ctrl.settings.fontPreset),
                             fontFamilyFallback: IdjFonts.sansFallback(ctrl.settings.fontPreset),
-                            color: Colors.white.withValues(alpha: on ? 0.76 : alpha * 0.78),
+                            color: c.text.withValues(alpha: on ? 0.76 : alpha * 0.78),
                             fontSize: on ? 16.5 : 14.5,
                             fontWeight: FontWeight.w600,
                             height: 1.36,
@@ -1181,9 +1212,9 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.queue_music_rounded, color: Colors.white.withValues(alpha: 0.35), size: 38),
+            Icon(Icons.queue_music_rounded, color: c.text.withValues(alpha: 0.35), size: 38),
             const SizedBox(height: 10),
-            Text('当前播放队列为空', style: TextStyle(color: Colors.white.withValues(alpha: 0.75), fontSize: 15, fontWeight: FontWeight.w600)),
+            Text('当前播放队列为空', style: TextStyle(color: c.text.withValues(alpha: 0.75), fontSize: 15, fontWeight: FontWeight.w600)),
           ],
         ),
       );
@@ -1194,7 +1225,7 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
       shaderCallback: (bounds) => const LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
-        colors: [Colors.transparent, Colors.white, Colors.white, Colors.transparent],
+        colors: [Colors.transparent, _kMaskWhite, _kMaskWhite, Colors.transparent],
         stops: [0.0, 0.03, 0.92, 1.0],
       ).createShader(bounds),
       blendMode: BlendMode.dstIn,
@@ -1220,9 +1251,9 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
             decoration: BoxDecoration(
               color: on
-                  ? Colors.white.withValues(alpha: 0.14)
+                  ? c.text.withValues(alpha: 0.14)
                   : selected
-                      ? Colors.white.withValues(alpha: 0.08)
+                      ? c.text.withValues(alpha: 0.08)
                       : Colors.transparent,
               borderRadius: BorderRadius.circular(12),
             ),
@@ -1234,7 +1265,7 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                     cursor: SystemMouseCursors.grab,
                     child: Padding(
                       padding: const EdgeInsets.only(right: 8),
-                      child: Icon(Icons.drag_indicator_rounded, color: Colors.white.withValues(alpha: 0.35), size: 16),
+                      child: Icon(Icons.drag_indicator_rounded, color: c.text.withValues(alpha: 0.35), size: 16),
                     ),
                   ),
                 ),
@@ -1267,7 +1298,7 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              color: Colors.white.withValues(alpha: on ? 1.0 : 0.88),
+                              color: c.text.withValues(alpha: on ? 1.0 : 0.88),
                               fontSize: 14,
                               fontWeight: on ? FontWeight.w700 : FontWeight.w500,
                             ),
@@ -1277,7 +1308,7 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                             '${t.artist}${t.album.isNotEmpty ? " - ${t.album}" : ""}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(color: Colors.white.withValues(alpha: 0.54), fontSize: 12),
+                            style: TextStyle(color: c.text.withValues(alpha: 0.54), fontSize: 12),
                           ),
                         ],
                       ),
@@ -1299,7 +1330,7 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                     on && ctrl.musicPlaying
                         ? Icons.pause_circle_filled_rounded
                         : Icons.play_circle_fill_rounded,
-                    color: on ? _kCodaDarkAccent : Colors.white.withValues(alpha: 0.72),
+                    color: on ? c.accent : c.text.withValues(alpha: 0.72),
                     size: 20,
                   ),
                 ),
@@ -1309,7 +1340,7 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                   onPressed: () => ctrl.toggleMusicFavorite(t),
                   icon: Icon(
                     fav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                    color: fav ? _kCodaHeart : Colors.white.withValues(alpha: 0.48),
+                    color: fav ? _kCodaHeart : c.text.withValues(alpha: 0.48),
                     size: 17,
                   ),
                 ),
@@ -1317,7 +1348,7 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                   visualDensity: VisualDensity.compact,
                   tooltip: '移除',
                   onPressed: () => ctrl.removeFromMusicQueue(i),
-                  icon: Icon(Icons.close_rounded, color: Colors.white.withValues(alpha: 0.45), size: 17),
+                  icon: Icon(Icons.close_rounded, color: c.text.withValues(alpha: 0.45), size: 17),
                 ),
               ],
             ),
@@ -1354,7 +1385,7 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
             ),
             _QuickCollectionCard(
               icon: Icons.auto_awesome_rounded,
-              iconColor: _kCodaDarkAccent,
+              iconColor: c.accent,
               title: '每日推荐',
               subtitle: ctrl.musicDailyTracks.isNotEmpty ? '${ctrl.musicDailyTracks.length} 首精选' : '加载中',
               onTap: () {
@@ -1401,7 +1432,7 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                   child: Container(
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.09),
+                      color: c.text.withValues(alpha: 0.09),
                       borderRadius: BorderRadius.circular(13),
                     ),
                     child: Row(
@@ -1429,19 +1460,19 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                                 pl.name,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                                style: TextStyle(color: c.text, fontSize: 13, fontWeight: FontWeight.w600),
                               ),
                               const SizedBox(height: 2),
                               Text(
                                 pl.pluginName,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(color: Colors.white.withValues(alpha: 0.56), fontSize: 11),
+                                style: TextStyle(color: c.text.withValues(alpha: 0.56), fontSize: 11),
                               ),
                             ],
                           ),
                         ),
-                        Icon(Icons.play_arrow_rounded, color: Colors.white.withValues(alpha: 0.8), size: 20),
+                        Icon(Icons.play_arrow_rounded, color: c.text.withValues(alpha: 0.8), size: 20),
                       ],
                     ),
                   ),
@@ -1509,18 +1540,19 @@ class _AmbientCoverBackdrop extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.idj;
     return IgnorePointer(
       child: Stack(
         fit: StackFit.expand,
         children: [
-          const ColoredBox(color: Color(0xFF0E0E14)),
+          ColoredBox(color: c.bg),
           if (coverUrl.isNotEmpty)
             Transform.scale(
               scale: 1.35,
               child: ImageFiltered(
                 imageFilter: ImageFilter.blur(sigmaX: 72, sigmaY: 72),
                 child: Opacity(
-                  opacity: 0.62,
+                  opacity: c.dark ? 0.62 : 0.34,
                   child: Image.network(
                     coverUrl,
                     fit: BoxFit.cover,
@@ -1537,7 +1569,7 @@ class _AmbientCoverBackdrop extends StatelessWidget {
                 center: const Alignment(-0.55, -0.45),
                 radius: 1.1,
                 colors: [
-                  const Color(0xFF4B2D5C).withValues(alpha: coverUrl.isEmpty ? 0.55 : 0.25),
+                  const Color(0xFF4B2D5C).withValues(alpha: (coverUrl.isEmpty ? 0.55 : 0.25) * (c.dark ? 1.0 : 0.45)),
                   Colors.transparent,
                 ],
               ),
@@ -1549,24 +1581,31 @@ class _AmbientCoverBackdrop extends StatelessWidget {
                 center: const Alignment(0.65, 0.55),
                 radius: 1.1,
                 colors: [
-                  const Color(0xFF1D3248).withValues(alpha: coverUrl.isEmpty ? 0.55 : 0.28),
+                  const Color(0xFF1D3248).withValues(alpha: (coverUrl.isEmpty ? 0.55 : 0.28) * (c.dark ? 1.0 : 0.45)),
                   Colors.transparent,
                 ],
               ),
             ),
           ),
-          // Readability dark veil (matches Coda brightness ceiling & bottom scrim)
-          const DecoratedBox(
+          // Readability veil in the page's own tone: dark scrim in 深色,
+          // paper scrim in 昼光, so text stays readable in both modes.
+          DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                stops: [0.0, 0.55, 1.0],
-                colors: [
-                  Color(0x52000000),
-                  Color(0x66000000),
-                  Color(0x88000000),
-                ],
+                stops: const [0.0, 0.55, 1.0],
+                colors: c.dark
+                    ? const [
+                        Color(0x52000000),
+                        Color(0x66000000),
+                        Color(0x88000000),
+                      ]
+                    : [
+                        c.bg.withValues(alpha: 0.55),
+                        c.bg.withValues(alpha: 0.72),
+                        c.bg.withValues(alpha: 0.90),
+                      ],
               ),
             ),
           ),
@@ -1585,6 +1624,7 @@ class _DarkGlassPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.idj;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -1593,15 +1633,15 @@ class _DarkGlassPill extends StatelessWidget {
           height: 32,
           padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.12),
+            color: c.text.withValues(alpha: 0.12),
             borderRadius: BorderRadius.circular(999),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, color: Colors.white.withValues(alpha: 0.88), size: 17),
+              Icon(icon, color: c.text.withValues(alpha: 0.88), size: 17),
               const SizedBox(width: 4),
-              Text(label, style: TextStyle(color: Colors.white.withValues(alpha: 0.88), fontSize: 12.5, fontWeight: FontWeight.w600)),
+              Text(label, style: TextStyle(color: c.text.withValues(alpha: 0.88), fontSize: 12.5, fontWeight: FontWeight.w600)),
             ],
           ),
         ),
@@ -1627,6 +1667,7 @@ class _CodaTransportIconBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.idj;
     return Tooltip(
       message: tooltip,
       child: MouseRegion(
@@ -1638,10 +1679,10 @@ class _CodaTransportIconBtn extends StatelessWidget {
             height: math.max(36, size + 10),
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: active ? Colors.white.withValues(alpha: 0.16) : Colors.transparent,
+              color: active ? c.text.withValues(alpha: 0.16) : Colors.transparent,
               borderRadius: BorderRadius.circular(10),
             ),
-            child: Icon(icon, color: Colors.white.withValues(alpha: active || size >= 28 ? 1.0 : 0.68), size: size),
+            child: Icon(icon, color: c.text.withValues(alpha: active || size >= 28 ? 1.0 : 0.68), size: size),
           ),
         ),
       ),
@@ -1664,6 +1705,7 @@ class _CodaFooterPanelBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.idj;
     return Tooltip(
       message: tooltip,
       child: MouseRegion(
@@ -1675,10 +1717,10 @@ class _CodaFooterPanelBtn extends StatelessWidget {
             height: 34,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: active ? Colors.white.withValues(alpha: 0.18) : Colors.transparent,
+              color: active ? c.text.withValues(alpha: 0.18) : Colors.transparent,
               borderRadius: BorderRadius.circular(9),
             ),
-            child: Icon(icon, color: Colors.white.withValues(alpha: active ? 1.0 : 0.62), size: 19),
+            child: Icon(icon, color: c.text.withValues(alpha: active ? 1.0 : 0.62), size: 19),
           ),
         ),
       ),
@@ -1725,17 +1767,20 @@ class _LargeCoverFallback extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.idj;
     final initial = title.trim().isNotEmpty ? title.trim().substring(0, 1) : '♪';
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF2B2B36), Color(0xFF15151C)],
+          colors: c.dark
+              ? const [Color(0xFF2B2B36), Color(0xFF15151C)]
+              : [c.elevated, c.surface],
         ),
       ),
       alignment: Alignment.center,
-      child: Text(initial, style: TextStyle(color: Colors.white.withValues(alpha: 0.55), fontSize: 64, fontWeight: FontWeight.w800)),
+      child: Text(initial, style: TextStyle(color: c.text.withValues(alpha: 0.55), fontSize: 64, fontWeight: FontWeight.w800)),
     );
   }
 }
@@ -1747,12 +1792,13 @@ class _MiniCoverFallback extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.idj;
     return Container(
       width: size,
       height: size,
-      color: const Color(0xFF262630),
+      color: c.elevated,
       alignment: Alignment.center,
-      child: const Icon(Icons.music_note_rounded, color: _kCodaDarkAccent, size: 18),
+      child: Icon(Icons.music_note_rounded, color: c.accent, size: 18),
     );
   }
 }
@@ -1774,6 +1820,7 @@ class _QuickCollectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.idj;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -1782,7 +1829,7 @@ class _QuickCollectionCard extends StatelessWidget {
           width: 180,
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.10),
+            color: c.text.withValues(alpha: 0.10),
             borderRadius: BorderRadius.circular(15),
           ),
           child: Row(
@@ -1802,10 +1849,10 @@ class _QuickCollectionCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(title, maxLines: 1, overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w700)),
+                        style: TextStyle(color: c.text, fontSize: 13, fontWeight: FontWeight.w700)),
                     const SizedBox(height: 2),
                     Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: Colors.white.withValues(alpha: 0.56), fontSize: 11)),
+                        style: TextStyle(color: c.text.withValues(alpha: 0.56), fontSize: 11)),
                   ],
                 ),
               ),

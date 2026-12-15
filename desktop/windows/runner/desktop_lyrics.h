@@ -1,0 +1,42 @@
+#ifndef RUNNER_DESKTOP_LYRICS_H_
+#define RUNNER_DESKTOP_LYRICS_H_
+
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+#include <windows.h>
+
+#include <memory>
+#include <string>
+
+// Native always-on-top desktop lyrics window (separate from the Flutter
+// view, so it stays visible while the main window is minimized).
+// Drag to move; double-click to close (reported back to Dart).
+class DesktopLyricsWindow {
+ public:
+  DesktopLyricsWindow() = default;
+  ~DesktopLyricsWindow();
+
+  DesktopLyricsWindow(const DesktopLyricsWindow&) = delete;
+  DesktopLyricsWindow& operator=(const DesktopLyricsWindow&) = delete;
+
+  // Registers the "app.iduanju/desktop_lyrics" method channel on the
+  // given binary messenger. Double-clicking the window closed invokes
+  // the "closed" method back into Dart.
+  void RegisterChannel(flutter::BinaryMessenger* messenger);
+
+ private:
+  void Show(bool dark);
+  void Hide();
+  void SetText(const std::string& line, const std::string& next, bool dark);
+  void Paint(HDC hdc);
+  static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam,
+                                  LPARAM lparam);
+
+  HWND hwnd_ = nullptr;
+  bool dark_ = true;
+  std::wstring line_;
+  std::wstring next_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
+};
+
+#endif  // RUNNER_DESKTOP_LYRICS_H_

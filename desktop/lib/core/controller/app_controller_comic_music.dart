@@ -403,6 +403,8 @@ extension AppControllerComicMusicExt on AppController {
             currentLyricsLrc = (v['lrc'] ?? '').toString();
             currentLyricsTrans = (v['trans'] ?? '').toString();
             currentLyricsSource = (v['source'] ?? '').toString();
+            _desktopLyricsLine = '';
+            syncDesktopLyrics();
             notifyListeners();
           }
         })
@@ -418,6 +420,7 @@ extension AppControllerComicMusicExt on AppController {
       final url = (res['proxiedUrl'] ?? res['url'] ?? '').toString();
       if (url.isEmpty) throw const RpcException('E_PLAY', '未能解析歌曲直链');
       currentAudioQuality = (res['quality'] ?? '').toString();
+      currentAudioEntitlement = (res['entitlement'] ?? '').toString();
       currentAudioSource = (res['actualSource'] ?? track.platform).toString();
       if ((res['entitlement'] ?? '').toString() == 'preview') {
         showToast('当前音源仅返回 30 秒试听片段，正在尝试自动换源完整版…');
@@ -600,6 +603,7 @@ extension AppControllerComicMusicExt on AppController {
     }
     final resumePos = musicPosition;
     currentAudioQuality = (alt['quality'] ?? '').toString();
+    currentAudioEntitlement = (alt['entitlement'] ?? '').toString();
     currentAudioSource = (alt['sourceLabel'] ?? currentAudioSource).toString();
     await videoPlayer.pause();
     await _applyMusicEqPreset(settings.musicEqPreset);
@@ -631,6 +635,7 @@ extension AppControllerComicMusicExt on AppController {
         final url = (res['proxiedUrl'] ?? res['url'] ?? '').toString();
         if (url.isNotEmpty) {
           currentAudioQuality = (res['quality'] ?? '').toString();
+          currentAudioEntitlement = (res['entitlement'] ?? '').toString();
           currentAudioSource = (res['actualSource'] ?? sourceName).toString();
           await videoPlayer.pause();
           await _applyMusicEqPreset(settings.musicEqPreset);
@@ -1021,5 +1026,238 @@ extension AppControllerComicMusicExt on AppController {
       showToast('导入失败：$e');
       return false;
     }
+  }
+
+  // ==================== Download current track ====================
+
+  bool get _currentStreamLooksPreview {
+    if (currentAudioEntitlement == 'preview') return true;
+    final track = currentTrack;
+    if (track == null) return false;
+    final expected = track.durationMs / 1000.0;
+    final actual = musicDuration.inMilliseconds / 1000.0;
+    return expected > 75 && actual >= 10 && actual <= 65 && actual < expected * 0.55;
+  }
+
+  /// Download the current track's complete audio to the user Downloads
+  /// folder. Preview (30s trial) lines are never saved as if complete:
+  /// a full alternative line is fetched first, and when only a preview
+  /// exists the download is refused with an explicit prompt.
+  Future<void> downloadCurrentMusic() async {
+    final track = currentTrack;
+    if (track == null) {
+      showToast('暂无正在播放的歌曲');
+      return;
+    }
+    if (musicDownloading) {
+      showToast('正在下载中，请稍候');
+      return;
+    }
+    musicDownloading = true;
+    notifyListeners();
+    try {
+      var url = currentMusicStreamUrl;
+      if (url.isEmpty || _currentStreamLooksPreview) {
+        showToast('正在寻找完整版线路下载…');
+        final result = await fetchMusicAlternatives(track);
+        Map<String, dynamic>? picked;
+        for (final alt in result.alts) {
+          final u = (alt['proxiedUrl'] ?? alt['url'] ?? '').toString();
+          final ent = (alt['entitlement'] ?? '').toString();
+          if (u.isNotEmpty && ent != 'preview') {
+            picked = alt;
+            break;
+          }
+        }
+        if (picked == null) {
+          showToast('当前音源只有 30 秒试听，无法下载完整版；可点「换源」或登录账号后再试');
+          return;
+        }
+        url = (picked['proxiedUrl'] ?? picked['url'] ?? '').toString();
+      }
+
+      final home = Platform.environment['USERPROFILE'] ??
+          Platform.environment['HOME'] ??
+          '';
+      if (home.isEmpty) throw const FileSystemException('找不到用户目录');
+      final dir = Directory('$home${Platform.pathSeparator}Downloads');
+      await dir.create(recursive: true);
+      String clean(String v) => v
+          .replaceAll(RegExp(r'[\\/:*?"<>|]'), ' ')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      final base = clean('${track.title} - ${track.artist}');
+
+      final client = HttpClient();
+      try {
+        final req = await client.getUrl(Uri.parse(url));
+        req.headers.set(HttpHeaders.userAgentHeader, 'Mozilla/5.0');
+        final resp = await req.close();
+        if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          throw HttpException('HTTP ${resp.statusCode}');
+        }
+        final ext = _audioExtension(url, resp.headers.contentType?.mimeType ?? '');
+        var file = File('${dir.path}${Platform.pathSeparator}$base.$ext');
+        var n = 1;
+        while (await file.exists()) {
+          file = File('${dir.path}${Platform.pathSeparator}$base ($n).$ext');
+          n++;
+        }
+        final part = File('${file.path}.part');
+        final sink = part.openWrite();
+        final total = resp.contentLength;
+        var received = 0;
+        var lastPct = -1;
+        showToast('开始下载「${track.title}」…');
+        try {
+          await for (final chunk in resp) {
+            sink.add(chunk);
+            received += chunk.length;
+            if (total > 0) {
+              final pct = (received * 100 ~/ total).clamp(0, 100);
+              if (pct >= lastPct + 10) {
+                lastPct = pct;
+                showToast('下载「${track.title}」$pct%');
+              }
+            }
+          }
+          await sink.flush();
+          await sink.close();
+        } catch (e) {
+          await sink.close();
+          if (await part.exists()) await part.delete();
+          rethrow;
+        }
+        if (received < 1024) {
+          if (await part.exists()) await part.delete();
+          throw const HttpException('下载内容异常（文件过小）');
+        }
+        await part.rename(file.path);
+        final mb = (received / 1048576).toStringAsFixed(1);
+        showToast('已下载至 Downloads：${file.uri.pathSegments.last}（$mb MB）');
+      } finally {
+        client.close(force: true);
+      }
+    } catch (e) {
+      showToast('下载失败：$e');
+    } finally {
+      musicDownloading = false;
+      notifyListeners();
+    }
+  }
+
+  String _audioExtension(String url, String mime) {
+    final path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
+    for (final e in ['flac', 'mp3', 'm4a', 'aac', 'ogg', 'opus', 'wav', 'ape']) {
+      if (path.endsWith('.$e')) return e;
+    }
+    return switch (mime) {
+      'audio/flac' || 'audio/x-flac' => 'flac',
+      'audio/mpeg' => 'mp3',
+      'audio/mp4' || 'audio/x-m4a' => 'm4a',
+      'audio/aac' => 'aac',
+      'audio/ogg' => 'ogg',
+      'audio/opus' => 'opus',
+      'audio/wav' || 'audio/x-wav' => 'wav',
+      _ => 'mp3',
+    };
+  }
+
+  // ==================== Desktop lyrics (native floating window) ====================
+
+  /// Toggle the native always-on-top desktop lyrics window (Windows).
+  /// It keeps showing the current line while the main window is
+  /// minimized; drag it to move, double-click it to close.
+  Future<void> toggleDesktopLyrics() async {
+    if (!Platform.isWindows) {
+      showToast('桌面歌词目前仅支持 Windows 版');
+      return;
+    }
+    try {
+      if (desktopLyricsOn) {
+        await AppController._desktopLyricsChannel.invokeMethod('hide');
+        desktopLyricsOn = false;
+      } else {
+        AppController._desktopLyricsChannel.setMethodCallHandler((call) async {
+          if (call.method == 'closed') {
+            desktopLyricsOn = false;
+            notifyListeners();
+          }
+          return null;
+        });
+        await AppController._desktopLyricsChannel.invokeMethod('show', {
+          'dark': settings.darkMode,
+        });
+        desktopLyricsOn = true;
+        _desktopLyricsLine = '';
+        syncDesktopLyrics(force: true);
+      }
+      notifyListeners();
+    } catch (e) {
+      desktopLyricsOn = false;
+      notifyListeners();
+      showToast('桌面歌词打开失败：$e');
+    }
+  }
+
+  /// Push the current lyric line to the native window when it changes.
+  void syncDesktopLyrics({bool force = false}) {
+    if (!desktopLyricsOn || !Platform.isWindows) return;
+    final track = currentTrack;
+    var line = '';
+    var next = '';
+    if (track != null) {
+      final lines = _parseLrcLines(currentLyricsLrc);
+      if (lines.isEmpty) {
+        line = '${track.title} - ${track.artist}';
+        next = currentLyricsLrc.trim().isEmpty ? '暂无同步歌词' : '';
+      } else {
+        final posSec = musicPosition.inMilliseconds / 1000.0 + 0.15;
+        var idx = 0;
+        for (var i = 0; i < lines.length; i++) {
+          if (posSec >= lines[i].$1) {
+            idx = i;
+          } else {
+            break;
+          }
+        }
+        line = lines[idx].$2;
+        next = idx + 1 < lines.length ? lines[idx + 1].$2 : '';
+      }
+    }
+    final key = '$line\n$next';
+    if (!force && key == _desktopLyricsLine) return;
+    _desktopLyricsLine = key;
+    AppController._desktopLyricsChannel
+        .invokeMethod('setText', {'line': line, 'next': next, 'dark': settings.darkMode})
+        .catchError((_) => null);
+  }
+
+  List<(double, String)> _parseLrcLines(String raw) {
+    if (raw.trim().isEmpty) return const [];
+    final out = <(double, String)>[];
+    final tagRe = RegExp(r'\[(\d{1,3}):(\d{1,2})(?:[\.:](\d{1,3}))?\]');
+    for (final rawLine in raw.split('\n')) {
+      final matches = tagRe.allMatches(rawLine).toList();
+      if (matches.isEmpty) continue;
+      final text = rawLine.replaceAll(tagRe, '').trim();
+      if (text.isEmpty) continue;
+      for (final m in matches) {
+        final min = int.tryParse(m.group(1) ?? '') ?? 0;
+        final sec = int.tryParse(m.group(2) ?? '') ?? 0;
+        final fracStr = m.group(3) ?? '';
+        var frac = 0.0;
+        if (fracStr.length == 1) {
+          frac = (int.tryParse(fracStr) ?? 0) / 10.0;
+        } else if (fracStr.length == 2) {
+          frac = (int.tryParse(fracStr) ?? 0) / 100.0;
+        } else if (fracStr.length >= 3) {
+          frac = (int.tryParse(fracStr.substring(0, 3)) ?? 0) / 1000.0;
+        }
+        out.add((min * 60.0 + sec + frac, text));
+      }
+    }
+    out.sort((a, b) => a.$1.compareTo(b.$1));
+    return out;
   }
 }

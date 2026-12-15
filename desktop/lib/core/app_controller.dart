@@ -293,6 +293,12 @@ class AppController extends ChangeNotifier {
   String currentAudioQuality = '';
   String currentAudioSource = '';
   String currentMusicStreamUrl = '';
+  String currentAudioEntitlement = '';
+  bool musicDownloading = false;
+  bool desktopLyricsOn = false;
+  String _desktopLyricsLine = '';
+  static const MethodChannel _desktopLyricsChannel =
+      MethodChannel('app.iduanju/desktop_lyrics');
   String _previewUpgradeTriedKey = '';
   bool _previewUpgrading = false;
   bool musicPlaying = false;
@@ -449,6 +455,7 @@ class AppController extends ChangeNotifier {
       musicPlayer.stream.position.listen((pos) {
         if (_disposed) return;
         musicPosition = pos;
+        syncDesktopLyrics();
         notifyListeners();
       }),
     );
