@@ -1281,7 +1281,15 @@ impl CoreEngine {
         plugin_id: &str,
         track: Value,
         quality: String,
+        only_source_id: &str,
     ) -> Result<Value, (String, String)> {
+        // Every source is probed in parallel with its own deadline. The old
+        // implementation walked sources sequentially with no timeout on the
+        // idj1 plugin HTTP client, so one slow/dead source froze the whole
+        // "音源优选与换源" dialog (spinner forever, close felt dead).
+        // `only_source_id` probes exactly one imported source (even if it is
+        // currently disabled) so tapping a source in the picker always shows
+        // that source's playable audio instead of silently omitting it.
         let song_id = str_field(track.get("id"));
         let title = str_field(track.get("title"));
         let artist = str_field(track.get("artist"));
@@ -1293,112 +1301,142 @@ impl CoreEngine {
             format!("{} {}", title, artist)
         };
         let title_l = title.to_ascii_lowercase();
+        let only = only_source_id.trim();
+        let want = |id: &str, enabled: bool| -> bool {
+            if only.is_empty() {
+                enabled
+            } else {
+                id == only
+            }
+        };
 
-        let (lx_scripts, mf_plugins, nas_plugins) = {
+        let (lx_scripts, mf_plugins, nas_plugins, idj_plugins) = {
             let s = self.store.read();
             let lx: Vec<MusicPluginConfig> = s
                 .state
                 .music_plugins
                 .iter()
-                .filter(|m| m.enabled && m.protocol == "lx")
+                .filter(|m| m.protocol == "lx" && want(&m.id, m.enabled))
                 .cloned()
                 .collect();
             let mf: Vec<MusicPluginConfig> = s
                 .state
                 .music_plugins
                 .iter()
-                .filter(|m| m.enabled && m.protocol == "musicfree")
+                .filter(|m| m.protocol == "musicfree" && want(&m.id, m.enabled))
                 .cloned()
                 .collect();
             let nas: Vec<MusicPluginConfig> = s
                 .state
                 .music_plugins
                 .iter()
-                .filter(|m| m.enabled && m.protocol == "nas")
+                .filter(|m| m.protocol == "nas" && want(&m.id, m.enabled))
                 .cloned()
                 .collect();
-            (lx, mf, nas)
+            let idj: Vec<InstalledPlugin> = s
+                .state
+                .plugins
+                .iter()
+                .filter(|p| {
+                    p.manifest.kind == PluginType::Music
+                        && !p.id.contains("catalog")
+                        && want(&p.id, p.enabled)
+                        && p.manifest.capabilities.iter().any(|c| c == "play")
+                })
+                .cloned()
+                .collect();
+            (lx, mf, nas, idj)
         };
-        let idj_plugins = self.enabled_idj1_music_plugins("play", None);
 
-        let mut alts: Vec<Value> = Vec::new();
-        let mut seen_urls: HashSet<String> = HashSet::new();
+        let platform_code = if !lx_platform.is_empty() {
+            lx_platform.clone()
+        } else if plugin_id.contains("netease") {
+            "wy".to_string()
+        } else if plugin_id.contains("qq") {
+            "tx".to_string()
+        } else if plugin_id.contains("kugou") {
+            "kg".to_string()
+        } else {
+            "wy".to_string()
+        };
+        let lx_quality = match quality.as_str() {
+            "hires" | "flac24bit" => "flac24bit",
+            "lossless" | "flac" => "flac",
+            "high" | "exhigh" | "320k" => "320k",
+            _ => "128k",
+        }
+        .to_string();
+        let song_info = json!({
+            "songmid": song_id,
+            "id": song_id,
+            "hash": if extra_hash.is_empty() { &song_id } else { &extra_hash },
+            "name": title,
+            "singer": artist
+        });
 
-        // 1) Each enabled LX custom source tested individually
-        if !lx_scripts.is_empty() {
-            let platform_code = if !lx_platform.is_empty() {
-                lx_platform.clone()
-            } else if plugin_id.contains("netease") {
-                "wy".to_string()
-            } else if plugin_id.contains("qq") {
-                "tx".to_string()
-            } else if plugin_id.contains("kugou") {
-                "kg".to_string()
-            } else {
-                "wy".to_string()
-            };
-            let lx_quality = match quality.as_str() {
-                "hires" | "flac24bit" => "flac24bit",
-                "lossless" | "flac" => "flac",
-                "high" | "exhigh" | "320k" => "320k",
-                _ => "128k",
-            };
-            let song_info = json!({
-                "songmid": song_id,
-                "id": song_id,
-                "hash": if extra_hash.is_empty() { &song_id } else { &extra_hash },
-                "name": title,
-                "singer": artist
-            });
-            let lx_futs = lx_scripts.into_iter().map(|lx| {
-                let pc = platform_code.clone();
-                let si = song_info.clone();
-                let lq = lx_quality.to_string();
-                async move {
-                    let u = invoke_lx_source(lx.script.clone(), pc, si, lq.clone())
+        // 1) LX custom sources, each on its own deadline.
+        let lx_futs = lx_scripts.into_iter().map(|lx| {
+            let pc = platform_code.clone();
+            let si = song_info.clone();
+            let lq = lx_quality.clone();
+            let title = title.clone();
+            let artist = artist.clone();
+            async move {
+                let u = tokio::time::timeout(
+                    std::time::Duration::from_secs(14),
+                    invoke_lx_source(lx.script.clone(), pc, si, lq.clone()),
+                )
+                .await
+                .ok()?
+                .ok()?;
+                if !is_safe_playback_url(&u, true) {
+                    return None;
+                }
+                Some(json!({
+                    "id": format!("alt_lx_{}", lx.id),
+                    "sourceId": lx.id,
+                    "sourceLabel": format!("洛雪 · {}", lx.name),
+                    "lxSourceId": lx.id,
+                    "url": u,
+                    "proxiedUrl": u,
+                    "quality": format!("{} · {}", lq, lx.name),
+                    "entitlement": "full",
+                    "title": title,
+                    "artist": artist
+                }))
+            }
+        });
+
+        // 2) idj1 music plugins: search (unless same plugin) then resolve.
+        let idj_futs = idj_plugins.into_iter().map(|pl| {
+            let kw = kw.clone();
+            let title_l = title_l.clone();
+            let quality = quality.clone();
+            let song_id = song_id.clone();
+            let title = title.clone();
+            let artist = artist.clone();
+            let extra_hash = extra_hash.clone();
+            let plugin_id = plugin_id.to_string();
+            async move {
+                let probe = async {
+                    let cand = if pl.id == plugin_id {
+                        Some((song_id.clone(), title.clone(), artist.clone(), extra_hash.clone()))
+                    } else if !kw.is_empty()
+                        && pl.manifest.capabilities.iter().any(|c| c == "search")
+                    {
+                        let (_, script, dir) = self.load_plugin_bundle(&pl.id).ok()?;
+                        let sraw = invoke_idj1(
+                            pl.clone(),
+                            script,
+                            dir,
+                            "search".into(),
+                            json!({ "keyword": kw, "page": 1, "limit": 5 }),
+                            self.log_sink(),
+                        )
                         .await
                         .ok()?;
-                    Some((lx, lq, u))
-                }
-            });
-            for item in join_all(lx_futs).await.into_iter().flatten() {
-                let (lx, lq, u) = item;
-                if is_safe_playback_url(&u, true) && seen_urls.insert(u.clone()) {
-                    alts.push(json!({
-                        "id": format!("alt_lx_{}", lx.id),
-                        "sourceLabel": format!("洛雪 · {}", lx.name),
-                        "lxSourceId": lx.id,
-                        "url": u,
-                        "proxiedUrl": u,
-                        "quality": format!("{} · {}", lq, lx.name),
-                        "entitlement": "full",
-                        "title": title,
-                        "artist": artist
-                    }));
-                }
-            }
-        }
-
-        // 2) Enabled idj1 music plugins
-        for pl in idj_plugins {
-            if pl.id.contains("catalog") {
-                continue;
-            }
-            let cand = if pl.id == plugin_id {
-                Some((song_id.clone(), title.clone(), artist.clone(), extra_hash.clone()))
-            } else if !kw.is_empty() && pl.manifest.capabilities.iter().any(|c| c == "search") {
-                if let Ok((_, script, dir)) = self.load_plugin_bundle(&pl.id) {
-                    if let Ok(sraw) = invoke_idj1(
-                        pl.clone(),
-                        script,
-                        dir,
-                        "search".into(),
-                        json!({ "keyword": kw, "page": 1, "limit": 5 }),
-                        self.log_sink(),
-                    )
-                    .await
-                    {
-                        let cand_tracks = self.parse_idj1_tracks(sraw.get("items").or(Some(&sraw)), &pl, 5);
+                        let cand_tracks =
+                            self.parse_idj1_tracks(sraw.get("items").or(Some(&sraw)), &pl, 5);
                         cand_tracks
                             .iter()
                             .find(|t| t.title.to_ascii_lowercase().contains(&title_l))
@@ -1413,144 +1451,177 @@ impl CoreEngine {
                             })
                     } else {
                         None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            if let Some((cid, ct, ca, ch)) = cand {
-                if let Some(res) = self
-                    .resolve_idj1_music_once(&pl, &cid, &ct, &ca, &quality, &ch)
-                    .await
-                {
-                    if seen_urls.insert(res.url.clone()) {
-                        alts.push(json!({
-                            "id": format!("alt_idj_{}_{}", pl.id, cid),
-                            "sourceLabel": pl.manifest.name,
-                            "url": res.url,
-                            "proxiedUrl": res.proxied_url.unwrap_or_else(|| res.url.clone()),
-                            "quality": res.quality,
-                            "entitlement": res.entitlement,
-                            "title": ct,
-                            "artist": ca
-                        }));
-                    }
-                }
-            }
-        }
-
-        // 3) Enabled MusicFree plugins
-        for mf in mf_plugins {
-            let raw_cand = if mf.id == plugin_id {
-                Some(track.get("raw").cloned().unwrap_or_else(|| track.clone()))
-            } else if !kw.is_empty() {
-                if let Ok(sraw) = invoke_musicfree(
-                    mf.clone(),
-                    "search".into(),
-                    json!({ "query": kw, "page": 1, "type": "music" }),
-                )
-                .await
-                {
-                    let arr = sraw
-                        .get("data")
-                        .and_then(|v| v.as_array())
-                        .or_else(|| sraw.as_array())
-                        .cloned()
-                        .unwrap_or_default();
-                    arr.iter()
-                        .find(|item| {
-                            str_field(item.get("title").or_else(|| item.get("name")))
-                                .to_ascii_lowercase()
-                                .contains(&title_l)
-                        })
-                        .or_else(|| arr.first())
-                        .cloned()
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            if let Some(raw_item) = raw_cand {
-                if let Ok(res) = invoke_musicfree(
-                    mf.clone(),
-                    "mediaSource".into(),
-                    json!({ "track": raw_item, "quality": quality }),
-                )
-                .await
-                {
-                    let url = str_field(res.get("url"));
-                    if !url.is_empty() && is_safe_playback_url(&url, true) && seen_urls.insert(url.clone()) {
-                        let headers = extract_headers_map(res.get("headers"));
-                        let proxied =
-                            if headers.is_empty() && !crate::net_proxy::should_proxy_external_streams() {
-                                url.clone()
-                            } else {
-                                self.proxy.register_stream(ProxyTicket {
-                                    url: url.clone(),
-                                    headers,
-                                    format: "audio".into(),
-                                    ..Default::default()
-                                })
-                            };
-                        alts.push(json!({
-                            "id": format!("alt_mf_{}", mf.id),
-                            "sourceLabel": format!("MusicFree · {}", mf.name),
-                            "url": url,
-                            "proxiedUrl": proxied,
-                            "quality": format!("{} · {}", quality, mf.name),
-                            "entitlement": "full",
-                            "title": title,
-                            "artist": artist
-                        }));
-                    }
-                }
-            }
-        }
-
-        // 4) Enabled personal NAS matches
-        if !title.is_empty() {
-            for nas in nas_plugins {
-                let Some(ncfg) = nas.nas_config.as_ref() else {
-                    continue;
+                    }?;
+                    let (cid, ct, ca, ch) = cand;
+                    let res = self
+                        .resolve_idj1_music_once(&pl, &cid, &ct, &ca, &quality, &ch)
+                        .await?;
+                    Some(json!({
+                        "id": format!("alt_idj_{}_{}", pl.id, cid),
+                        "sourceId": pl.id,
+                        "sourceLabel": pl.manifest.name,
+                        "url": res.url,
+                        "proxiedUrl": res.proxied_url.unwrap_or_else(|| res.url.clone()),
+                        "quality": res.quality,
+                        "entitlement": res.entitlement,
+                        "title": ct,
+                        "artist": ca
+                    }))
                 };
-                if let Ok(tracks) = nas_fetch_tracks(ncfg, Some(&title), &nas.id).await {
-                    if let Some(hit) = tracks
-                        .iter()
-                        .find(|t| t.title.to_ascii_lowercase().contains(&title_l))
-                    {
-                        if let Ok(mut res) = nas_resolve_stream(ncfg, &hit.id).await {
-                            if seen_urls.insert(res.url.clone()) {
-                                let proxied = if res.headers.is_empty() {
-                                    res.url.clone()
-                                } else {
-                                    self.proxy.register_stream(ProxyTicket {
-                                        url: res.url.clone(),
-                                        headers: res.headers.clone(),
-                                        format: "audio".into(),
-                                        ..Default::default()
-                                    })
-                                };
-                                res.proxied_url = Some(proxied.clone());
-                                alts.push(json!({
-                                    "id": format!("alt_nas_{}_{}", nas.id, hit.id),
-                                    "sourceLabel": format!("NAS · {}", nas.name),
-                                    "url": res.url,
-                                    "proxiedUrl": proxied,
-                                    "quality": res.quality,
-                                    "entitlement": "full",
-                                    "title": hit.title,
-                                    "artist": hit.artist
-                                }));
-                            }
-                        }
+                tokio::time::timeout(std::time::Duration::from_secs(18), probe)
+                    .await
+                    .ok()
+                    .flatten()
+            }
+        });
+
+        // 3) MusicFree plugins.
+        let mf_futs = mf_plugins.into_iter().map(|mf| {
+            let kw = kw.clone();
+            let title_l = title_l.clone();
+            let quality = quality.clone();
+            let title = title.clone();
+            let artist = artist.clone();
+            let plugin_id = plugin_id.to_string();
+            let track = track.clone();
+            async move {
+                let probe = async {
+                    let raw_cand = if mf.id == plugin_id {
+                        Some(track.get("raw").cloned().unwrap_or_else(|| track.clone()))
+                    } else if !kw.is_empty() {
+                        let sraw = invoke_musicfree(
+                            mf.clone(),
+                            "search".into(),
+                            json!({ "query": kw, "page": 1, "type": "music" }),
+                        )
+                        .await
+                        .ok()?;
+                        let arr = sraw
+                            .get("data")
+                            .and_then(|v| v.as_array())
+                            .or_else(|| sraw.as_array())
+                            .cloned()
+                            .unwrap_or_default();
+                        arr.iter()
+                            .find(|item| {
+                                str_field(item.get("title").or_else(|| item.get("name")))
+                                    .to_ascii_lowercase()
+                                    .contains(&title_l)
+                            })
+                            .or_else(|| arr.first())
+                            .cloned()
+                    } else {
+                        None
+                    }?;
+                    let res = invoke_musicfree(
+                        mf.clone(),
+                        "mediaSource".into(),
+                        json!({ "track": raw_cand, "quality": quality }),
+                    )
+                    .await
+                    .ok()?;
+                    let url = str_field(res.get("url"));
+                    if url.is_empty() || !is_safe_playback_url(&url, true) {
+                        return None;
                     }
+                    let headers = extract_headers_map(res.get("headers"));
+                    let proxied =
+                        if headers.is_empty() && !crate::net_proxy::should_proxy_external_streams()
+                        {
+                            url.clone()
+                        } else {
+                            self.proxy.register_stream(ProxyTicket {
+                                url: url.clone(),
+                                headers,
+                                format: "audio".into(),
+                                ..Default::default()
+                            })
+                        };
+                    Some(json!({
+                        "id": format!("alt_mf_{}", mf.id),
+                        "sourceId": mf.id,
+                        "sourceLabel": format!("MusicFree · {}", mf.name),
+                        "url": url,
+                        "proxiedUrl": proxied,
+                        "quality": format!("{} · {}", quality, mf.name),
+                        "entitlement": "full",
+                        "title": title,
+                        "artist": artist
+                    }))
+                };
+                tokio::time::timeout(std::time::Duration::from_secs(18), probe)
+                    .await
+                    .ok()
+                    .flatten()
+            }
+        });
+
+        // 4) Personal NAS sources.
+        let nas_futs = nas_plugins.into_iter().map(|nas| {
+            let title = title.clone();
+            let title_l = title_l.clone();
+            async move {
+                if title.is_empty() {
+                    return None;
+                }
+                let probe = async {
+                    let ncfg = nas.nas_config.as_ref()?;
+                    let tracks = nas_fetch_tracks(ncfg, Some(&title), &nas.id).await.ok()?;
+                    let hit = tracks
+                        .iter()
+                        .find(|t| t.title.to_ascii_lowercase().contains(&title_l))?;
+                    let mut res = nas_resolve_stream(ncfg, &hit.id).await.ok()?;
+                    let proxied = if res.headers.is_empty() {
+                        res.url.clone()
+                    } else {
+                        self.proxy.register_stream(ProxyTicket {
+                            url: res.url.clone(),
+                            headers: res.headers.clone(),
+                            format: "audio".into(),
+                            ..Default::default()
+                        })
+                    };
+                    res.proxied_url = Some(proxied.clone());
+                    Some(json!({
+                        "id": format!("alt_nas_{}_{}", nas.id, hit.id),
+                        "sourceId": nas.id,
+                        "sourceLabel": format!("NAS · {}", nas.name),
+                        "url": res.url,
+                        "proxiedUrl": proxied,
+                        "quality": res.quality,
+                        "entitlement": "full",
+                        "title": hit.title,
+                        "artist": hit.artist
+                    }))
+                };
+                tokio::time::timeout(std::time::Duration::from_secs(14), probe)
+                    .await
+                    .ok()
+                    .flatten()
+            }
+        });
+
+        // Run every family concurrently; overall deadline bounds the dialog.
+        let collect = async {
+            let (lx, idj, mf, nas) = tokio::join!(
+                join_all(lx_futs),
+                join_all(idj_futs),
+                join_all(mf_futs),
+                join_all(nas_futs)
+            );
+            let mut alts: Vec<Value> = Vec::new();
+            let mut seen_urls: HashSet<String> = HashSet::new();
+            for item in lx.into_iter().chain(idj).chain(mf).chain(nas).flatten() {
+                let url = str_field(item.get("url"));
+                if !url.is_empty() && seen_urls.insert(url) {
+                    alts.push(item);
                 }
             }
-        }
-
+            alts
+        };
+        let alts = tokio::time::timeout(std::time::Duration::from_secs(24), collect)
+            .await
+            .unwrap_or_default();
         Ok(json!({ "alternatives": alts }))
     }
 

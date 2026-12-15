@@ -271,6 +271,38 @@ mod tests {
     }
 
     #[test]
+    fn test_music_alternatives_no_sources_returns_empty_promptly() {
+        // Regression: the 音源优选 dialog used to spin forever when probing
+        // sources sequentially with no deadline. With no imported sources
+        // (or an unknown sourceId) it must return an empty list at once.
+        let tmp = std::env::temp_dir().join(format!("idj_test_{}", uuid::Uuid::new_v4().simple()));
+        let eng = CoreEngine::init(tmp.clone()).unwrap();
+        let started = std::time::Instant::now();
+        for source_id in ["", "no-such-source"] {
+            let res = eng.invoke(
+                "music.alternatives",
+                json!({
+                    "pluginId": "com.test.music",
+                    "track": { "id": "1", "title": "测试歌曲", "artist": "歌手" },
+                    "quality": "high",
+                    "sourceId": source_id
+                }),
+            );
+            assert!(res.ok, "alternatives failed: {:?}", res.error);
+            let alts = res
+                .data
+                .as_ref()
+                .and_then(|d| d.get("alternatives"))
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            assert!(alts.is_empty());
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn test_idj1_quickjs_sandbox_end_to_end() {
         let tmp = std::env::temp_dir().join(format!("idj_test_{}", uuid::Uuid::new_v4().simple()));
         let eng = CoreEngine::init(tmp.clone()).unwrap();

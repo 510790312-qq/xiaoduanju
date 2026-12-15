@@ -477,13 +477,13 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
 
   void _openSwitchSourceDialog(BuildContext context, AppController ctrl, MusicTrack track) {
     final c = context.idj;
-    final lxSources = ctrl.musicPlugins.where((m) => m.protocol == 'lx').toList();
     showDialog<void>(
       context: context,
+      useRootNavigator: true,
+      barrierDismissible: true,
       builder: (_) => _DesktopMusicAlternativesDialog(
         ctrl: ctrl,
         track: track,
-        lxSources: lxSources,
         colors: c,
       ),
     );
@@ -1857,13 +1857,11 @@ class _StudioTonearmPainter extends CustomPainter {
 class _DesktopMusicAlternativesDialog extends StatefulWidget {
   final AppController ctrl;
   final MusicTrack track;
-  final List<MusicPluginConfig> lxSources;
   final IdjColors colors;
 
   const _DesktopMusicAlternativesDialog({
     required this.ctrl,
     required this.track,
-    required this.lxSources,
     required this.colors,
   });
 
@@ -1873,7 +1871,16 @@ class _DesktopMusicAlternativesDialog extends StatefulWidget {
 
 class _DesktopMusicAlternativesDialogState extends State<_DesktopMusicAlternativesDialog> {
   bool _loading = true;
+  bool _timedOut = false;
   List<Map<String, dynamic>> _alts = const [];
+  // Bumped on every (re)load and on dispose: a late result from a cancelled
+  // probe must never resurrect state in a closed dialog.
+  int _generation = 0;
+  String _probingSourceId = '';
+  String _lastSourceId = '';
+  String _probedSourceName = '';
+  late String _quality = widget.ctrl.settings.musicPreferredQuality;
+  bool _applyingQuality = false;
 
   @override
   void initState() {
@@ -1881,26 +1888,81 @@ class _DesktopMusicAlternativesDialogState extends State<_DesktopMusicAlternativ
     _load();
   }
 
-  Future<void> _load() async {
-    final list = await widget.ctrl.fetchMusicAlternatives(widget.track);
-    if (!mounted) return;
+  @override
+  void dispose() {
+    _generation++;
+    super.dispose();
+  }
+
+  Future<void> _load({String sourceId = '', String sourceName = ''}) async {
+    final gen = ++_generation;
+    setState(() {
+      _loading = true;
+      _timedOut = false;
+      _probingSourceId = sourceId;
+      _lastSourceId = sourceId;
+      _probedSourceName = sourceName;
+    });
+    final list = await widget.ctrl.fetchMusicAlternatives(widget.track, sourceId: sourceId);
+    if (!mounted || gen != _generation) return;
     setState(() {
       _alts = list;
       _loading = false;
+      _probingSourceId = '';
     });
+  }
+
+  void _cancelLoad() {
+    _generation++;
+    setState(() {
+      _loading = false;
+      _timedOut = true;
+      _probingSourceId = '';
+    });
+  }
+
+  void _close() {
+    _generation++;
+    Navigator.of(context, rootNavigator: true).pop();
+  }
+
+  Future<void> _applyQuality(String quality) async {
+    if (_applyingQuality) return;
+    if (quality == _quality &&
+        quality == widget.ctrl.settings.musicPreferredQuality) {
+      return;
+    }
+    // Update the chip immediately and keep the dialog open: the old flow
+    // popped first and then blocked on a no-timeout re-resolve, which read
+    // as "点击音质卡住、关闭没反应".
+    setState(() {
+      _quality = quality;
+      _applyingQuality = true;
+    });
+    await widget.ctrl.setMusicPreferredQuality(quality, reResolveCurrent: true);
+    if (!mounted) return;
+    setState(() => _applyingQuality = false);
   }
 
   @override
   Widget build(BuildContext context) {
     final c = widget.colors;
-    final topLxId = widget.lxSources.where((m) => m.enabled).firstOrNull?.id;
+    // ALL imported music sources (idj1 subscription + LX + MusicFree + NAS,
+    // enabled or not) are selectable; tapping one probes that source and
+    // lists its playable audio below.
+    final sources = widget.ctrl.unifiedMusicSources;
+    final screen = MediaQuery.sizeOf(context);
     return Dialog(
       backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
       child: YMDockSurface(
         radius: 22,
         padding: const EdgeInsets.all(22),
-        child: SizedBox(
-          width: 520,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 560,
+            maxHeight: screen.height * 0.86,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1923,141 +1985,250 @@ class _DesktopMusicAlternativesDialogState extends State<_DesktopMusicAlternativ
                       ],
                     ),
                   ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: Icon(Icons.close_rounded, color: c.secondary, size: 19),
+                  // Generous, always-live close target (plus barrier tap and
+                  // the bottom 关闭 button): closing never waits on a probe.
+                  Tooltip(
+                    message: '关闭',
+                    child: Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(999),
+                        onTap: _close,
+                        child: SizedBox(
+                          width: 40,
+                          height: 40,
+                          child: Icon(Icons.close_rounded, color: c.secondary, size: 20),
+                        ),
+                      ),
+                    ),
                   ),
                 ],
               ),
               const SizedBox(height: 14),
-              Text('默认请求音质', style: TextStyle(color: c.secondary, fontSize: 11.5, fontWeight: FontWeight.w700)),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: const [
-                  ('standard', '标准 128k'),
-                  ('high', '极高 320k'),
-                  ('lossless', '无损 FLAC'),
-                  ('hires', 'Hi-Res'),
-                ].map((q) {
-                  final on = widget.ctrl.settings.musicPreferredQuality == q.$1;
-                  return YMControlSurface(
-                    radius: 999,
-                    height: 30,
-                    focused: on,
-                    padding: const EdgeInsets.symmetric(horizontal: 11),
-                    onTap: () async {
-                      Navigator.of(context).pop();
-                      await widget.ctrl.setMusicPreferredQuality(q.$1, reResolveCurrent: true);
-                    },
-                    child: Text(
-                      q.$2,
-                      style: TextStyle(
-                        color: on ? c.accent : c.text,
-                        fontSize: 12,
-                        fontWeight: on ? FontWeight.w700 : FontWeight.w500,
-                      ),
-                    ),
-                  );
-                }).toList(),
-              ),
-              if (widget.lxSources.isNotEmpty) ...[
-                const SizedBox(height: 14),
-                Text('快捷切换洛雪音源', style: TextStyle(color: c.secondary, fontSize: 11.5, fontWeight: FontWeight.w700)),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: widget.lxSources.map((lx) {
-                    final isTop = lx.id == topLxId;
-                    return YMControlSurface(
-                      radius: 999,
-                      height: 30,
-                      focused: isTop,
-                      padding: const EdgeInsets.symmetric(horizontal: 11),
-                      onTap: () async {
-                        Navigator.of(context).pop();
-                        await widget.ctrl.promoteAndResolveMusicSource(lx.id, lx.name);
-                      },
-                      child: Text(
-                        isTop ? '★ ${lx.name}' : (lx.enabled ? lx.name : '${lx.name}（停用）'),
-                        style: TextStyle(
-                          color: isTop ? c.accent : (lx.enabled ? c.text : c.tertiary),
-                          fontSize: 12,
-                          fontWeight: isTop ? FontWeight.w700 : FontWeight.w500,
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-              ],
-              const SizedBox(height: 14),
-              Text('本曲可用直连线路', style: TextStyle(color: c.secondary, fontSize: 11.5, fontWeight: FontWeight.w700)),
-              const SizedBox(height: 8),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 280),
-                child: _loading
-                    ? Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 28),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: c.accent)),
-                            const SizedBox(width: 10),
-                            Text('正在并行检索全部已启用音源…', style: TextStyle(color: c.secondary, fontSize: 13)),
-                          ],
-                        ),
-                      )
-                    : _alts.isEmpty
-                        ? Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 24),
-                            child: Center(
-                              child: Text('暂未匹配到其他可播线路', style: TextStyle(color: c.secondary, fontSize: 12.5)),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text('默认请求音质', style: TextStyle(color: c.secondary, fontSize: 11.5, fontWeight: FontWeight.w700)),
+                          if (_applyingQuality) ...[
+                            const SizedBox(width: 8),
+                            SizedBox(
+                              width: 12,
+                              height: 12,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: c.accent),
                             ),
-                          )
-                        : ListView.separated(
-                            shrinkWrap: true,
-                            itemCount: _alts.length,
-                            separatorBuilder: (_, _) => const SizedBox(height: 8),
-                            itemBuilder: (_, idx) {
-                              final alt = _alts[idx];
-                              final label = (alt['sourceLabel'] ?? '').toString();
-                              final quality = (alt['quality'] ?? '').toString();
-                              final ent = (alt['entitlement'] ?? 'full').toString();
+                            const SizedBox(width: 6),
+                            Text('正在按新音质解析…', style: TextStyle(color: c.secondary, fontSize: 11.5)),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: const [
+                          ('standard', '标准 128k'),
+                          ('high', '极高 320k'),
+                          ('lossless', '无损 FLAC'),
+                          ('hires', 'Hi-Res'),
+                        ].map((q) {
+                          final on = _quality == q.$1;
+                          return YMControlSurface(
+                            radius: 999,
+                            height: 30,
+                            focused: on,
+                            padding: const EdgeInsets.symmetric(horizontal: 11),
+                            onTap: () => _applyQuality(q.$1),
+                            child: Text(
+                              q.$2,
+                              style: TextStyle(
+                                color: on ? c.accent : c.text,
+                                fontSize: 12,
+                                fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 16),
+                      Text('可选音源（点击查看该音源的可播音频）',
+                          style: TextStyle(color: c.secondary, fontSize: 11.5, fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 8),
+                      if (sources.isEmpty)
+                        Text('尚未导入音乐源，可在「音源」里导入洛雪 / MusicFree / 订阅音源',
+                            style: TextStyle(color: c.secondary, fontSize: 12.5))
+                      else
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            YMControlSurface(
+                              radius: 999,
+                              height: 30,
+                              focused: _probedSourceName.isEmpty,
+                              padding: const EdgeInsets.symmetric(horizontal: 11),
+                              onTap: () => _load(),
+                              child: Text(
+                                '全部已启用音源',
+                                style: TextStyle(
+                                  color: _probedSourceName.isEmpty ? c.accent : c.text,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            ...sources.map((src) {
+                              final probing = _probingSourceId == src.id;
+                              final selected = _probedSourceName == src.name && !probing;
                               return YMControlSurface(
-                                radius: 12,
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                                onTap: () async {
-                                  Navigator.of(context).pop();
-                                  await widget.ctrl.switchMusicToAlternative(alt);
-                                },
+                                radius: 999,
+                                height: 30,
+                                focused: selected || probing,
+                                padding: const EdgeInsets.symmetric(horizontal: 11),
+                                onTap: () => _load(sourceId: src.id, sourceName: src.name),
                                 child: Row(
+                                  mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Text('$label · $quality',
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(color: c.text, fontSize: 13, fontWeight: FontWeight.w700)),
-                                          Text('${alt['title'] ?? widget.track.title} — ${alt['artist'] ?? widget.track.artist}',
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(color: c.secondary, fontSize: 11.5)),
-                                        ],
+                                    if (probing) ...[
+                                      SizedBox(
+                                        width: 12,
+                                        height: 12,
+                                        child: CircularProgressIndicator(strokeWidth: 2, color: c.accent),
+                                      ),
+                                      const SizedBox(width: 6),
+                                    ],
+                                    Text(
+                                      src.enabled ? src.name : '${src.name}（停用）',
+                                      style: TextStyle(
+                                        color: selected || probing
+                                            ? c.accent
+                                            : (src.enabled ? c.text : c.tertiary),
+                                        fontSize: 12,
+                                        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                                       ),
                                     ),
-                                    const SizedBox(width: 8),
-                                    Text(ent == 'full' ? '完整' : '试听',
-                                        style: TextStyle(color: c.accent, fontSize: 11.5, fontWeight: FontWeight.w700)),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      src.protocolLabel,
+                                      style: TextStyle(color: c.tertiary, fontSize: 10.5),
+                                    ),
                                   ],
                                 ),
                               );
-                            },
+                            }),
+                          ],
+                        ),
+                      const SizedBox(height: 16),
+                      Text(
+                        _probedSourceName.isEmpty ? '本曲可用直连线路' : '「$_probedSourceName」的可播音频',
+                        style: TextStyle(color: c.secondary, fontSize: 11.5, fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 8),
+                      if (_loading)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 20),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: c.accent)),
+                              const SizedBox(width: 10),
+                              Flexible(
+                                child: Text(
+                                  _probedSourceName.isEmpty
+                                      ? '正在并行检索全部已启用音源…'
+                                      : '正在检索「$_probedSourceName」…',
+                                  style: TextStyle(color: c.secondary, fontSize: 13),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              TextButton(onPressed: _cancelLoad, child: const Text('取消')),
+                            ],
                           ),
+                        )
+                      else if (_alts.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 18),
+                          child: Center(
+                            child: Column(
+                              children: [
+                                Text(
+                                  _timedOut
+                                      ? '检索已取消或超时，可点上方音源重试'
+                                      : (_probedSourceName.isEmpty
+                                          ? '暂未匹配到其他可播线路，可点上方某个音源单独检索'
+                                          : '该音源暂未匹配到本曲的可播音频'),
+                                  style: TextStyle(color: c.secondary, fontSize: 12.5),
+                                ),
+                                const SizedBox(height: 8),
+                                TextButton(
+                                  onPressed: () => _load(
+                                    sourceId: _lastSourceId,
+                                    sourceName: _probedSourceName,
+                                  ),
+                                  child: const Text('重新检索'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      else
+                        Column(
+                          children: [
+                            for (var idx = 0; idx < _alts.length; idx++) ...[
+                              if (idx > 0) const SizedBox(height: 8),
+                              Builder(builder: (_) {
+                                final alt = _alts[idx];
+                                final label = (alt['sourceLabel'] ?? '').toString();
+                                final quality = (alt['quality'] ?? '').toString();
+                                final ent = (alt['entitlement'] ?? 'full').toString();
+                                return YMControlSurface(
+                                  radius: 12,
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                  onTap: () async {
+                                    _close();
+                                    await widget.ctrl.switchMusicToAlternative(alt);
+                                  },
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text('$label · $quality',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(color: c.text, fontSize: 13, fontWeight: FontWeight.w700)),
+                                            Text('${alt['title'] ?? widget.track.title} — ${alt['artist'] ?? widget.track.artist}',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(color: c.secondary, fontSize: 11.5)),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(ent == 'full' ? '完整' : '试听',
+                                          style: TextStyle(color: c.accent, fontSize: 11.5, fontWeight: FontWeight.w700)),
+                                    ],
+                                  ),
+                                );
+                              }),
+                            ],
+                          ],
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: _close,
+                  child: Text('关闭', style: TextStyle(color: c.accent, fontWeight: FontWeight.w700)),
+                ),
               ),
             ],
           ),

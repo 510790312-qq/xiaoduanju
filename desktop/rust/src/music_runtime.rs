@@ -38,9 +38,11 @@ pub async fn invoke_musicfree(
     args: Value,
 ) -> Result<Value, String> {
     let rt_handle = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || {
+    let task = tokio::task::spawn_blocking(move || {
         let client = crate::net_proxy::apply_proxy_policy(
-            reqwest::Client::builder().timeout(std::time::Duration::from_secs(18)),
+            reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(8))
+                .timeout(std::time::Duration::from_secs(15)),
         )
         .build()
         .map_err(|e| e.to_string())?;
@@ -216,7 +218,8 @@ pub async fn invoke_musicfree(
             Ok(())
         })?;
 
-        while runtime.is_job_pending() {
+        let drive_deadline = std::time::Instant::now() + std::time::Duration::from_secs(18);
+        while runtime.is_job_pending() && std::time::Instant::now() < drive_deadline {
             let _ = runtime.execute_pending_job();
         }
 
@@ -238,9 +241,11 @@ pub async fn invoke_musicfree(
                 .unwrap_or_else(|| "null".to_string());
             serde_json::from_str(&os).map_err(|e| e.to_string())
         })
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    });
+    match tokio::time::timeout(std::time::Duration::from_secs(22), task).await {
+        Ok(joined) => joined.map_err(|e| e.to_string())?,
+        Err(_) => Err("MusicFree 音源请求超时（22 秒），已跳过".to_string()),
+    }
 }
 
 /// Fetches synced karaoke/LRC lyrics from free public LRCLIB as serverless fallback.
@@ -859,9 +864,11 @@ pub async fn invoke_lx_source(
     quality: String,
 ) -> Result<String, String> {
     let rt_handle = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || {
+    let task = tokio::task::spawn_blocking(move || {
         let client = crate::net_proxy::apply_proxy_policy(
-            reqwest::Client::builder().timeout(std::time::Duration::from_secs(15)),
+            reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(8))
+                .timeout(std::time::Duration::from_secs(12)),
         )
         .build()
         .map_err(|e| e.to_string())?;
@@ -964,7 +971,8 @@ pub async fn invoke_lx_source(
             Ok(())
         })?;
 
-        while runtime.is_job_pending() {
+        let drive_deadline = std::time::Instant::now() + std::time::Duration::from_secs(18);
+        while runtime.is_job_pending() && std::time::Instant::now() < drive_deadline {
             let _ = runtime.execute_pending_job();
         }
 
@@ -990,7 +998,9 @@ pub async fn invoke_lx_source(
                 Err("LX 未返回有效链接".to_string())
             }
         })
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    });
+    match tokio::time::timeout(std::time::Duration::from_secs(20), task).await {
+        Ok(joined) => joined.map_err(|e| e.to_string())?,
+        Err(_) => Err("洛雪音源请求超时（20 秒），已跳过".to_string()),
+    }
 }

@@ -1318,6 +1318,7 @@ impl CoreEngine {
                 let plugin_id = str_p("pluginId");
                 let track = p.get("track").cloned().unwrap_or(json!({}));
                 let quality = str_p("quality");
+                let source_id = str_p("sourceId");
                 self.music_alternatives(
                     &plugin_id,
                     track,
@@ -1326,6 +1327,7 @@ impl CoreEngine {
                     } else {
                         quality
                     },
+                    &source_id,
                 )
                 .await
             }

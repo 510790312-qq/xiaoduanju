@@ -445,14 +445,22 @@ extension AppControllerComicMusicExt on AppController {
     }
   }
 
-  Future<List<Map<String, dynamic>>> fetchMusicAlternatives(MusicTrack track) async {
+  Future<List<Map<String, dynamic>>> fetchMusicAlternatives(
+    MusicTrack track, {
+    String sourceId = '',
+  }) async {
     if (core == null) return const [];
     try {
-      final res = await core!.invoke('music.alternatives', {
-        'pluginId': track.pluginId,
-        'track': track.toJson(),
-        'quality': settings.musicPreferredQuality,
-      }) as Map<String, dynamic>;
+      // Hard deadline: a slow/dead source must never leave the
+      // 音源优选 dialog spinning (and its close button feeling dead).
+      final res = await core!
+          .invoke('music.alternatives', {
+            'pluginId': track.pluginId,
+            'track': track.toJson(),
+            'quality': settings.musicPreferredQuality,
+            if (sourceId.isNotEmpty) 'sourceId': sourceId,
+          })
+          .timeout(const Duration(seconds: 28)) as Map<String, dynamic>;
       return ((res['alternatives'] as List?) ?? const [])
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
@@ -468,7 +476,7 @@ extension AppControllerComicMusicExt on AppController {
     final lxId = (alt['lxSourceId'] ?? '').toString();
     if (lxId.isNotEmpty && core != null) {
       try {
-        await core!.invoke('music.promote_source', {'id': lxId});
+        await core!.invoke('music.promote_source', {'id': lxId}).timeout(const Duration(seconds: 10));
         await refreshSnapshot();
       } catch (_) {}
     }
@@ -489,16 +497,18 @@ extension AppControllerComicMusicExt on AppController {
   Future<void> promoteAndResolveMusicSource(String sourceId, String sourceName) async {
     if (core == null) return;
     try {
-      await core!.invoke('music.promote_source', {'id': sourceId});
+      await core!.invoke('music.promote_source', {'id': sourceId}).timeout(const Duration(seconds: 10));
       await refreshSnapshot();
       final track = currentTrack;
       if (track != null) {
         final resumePos = musicPosition;
-        final res = await core!.invoke('music.resolve', {
-          'pluginId': track.pluginId,
-          'track': track.toJson(),
-          'quality': settings.musicPreferredQuality,
-        }) as Map<String, dynamic>;
+        final res = await core!
+            .invoke('music.resolve', {
+              'pluginId': track.pluginId,
+              'track': track.toJson(),
+              'quality': settings.musicPreferredQuality,
+            })
+            .timeout(const Duration(seconds: 35)) as Map<String, dynamic>;
         final url = (res['proxiedUrl'] ?? res['url'] ?? '').toString();
         if (url.isNotEmpty) {
           currentAudioQuality = (res['quality'] ?? '').toString();
@@ -556,13 +566,19 @@ extension AppControllerComicMusicExt on AppController {
     };
     final track = currentTrack;
     if (reResolveCurrent && track != null && core != null) {
+      // Setting is already persisted; tell the user immediately and
+      // re-resolve in the background with a deadline so a slow source
+      // never makes the quality tap feel frozen.
+      showToast('默认音质已设为 $label，正在按新音质重新解析…');
       try {
         final resumePos = musicPosition;
-        final res = await core!.invoke('music.resolve', {
-          'pluginId': track.pluginId,
-          'track': track.toJson(),
-          'quality': normalized,
-        }) as Map<String, dynamic>;
+        final res = await core!
+            .invoke('music.resolve', {
+              'pluginId': track.pluginId,
+              'track': track.toJson(),
+              'quality': normalized,
+            })
+            .timeout(const Duration(seconds: 35)) as Map<String, dynamic>;
         final url = (res['proxiedUrl'] ?? res['url'] ?? '').toString();
         if (url.isNotEmpty) {
           currentAudioQuality = (res['quality'] ?? '').toString();
@@ -578,7 +594,10 @@ extension AppControllerComicMusicExt on AppController {
           showToast('默认音质已设为 $label（当前：$currentAudioQuality）');
           return;
         }
-      } catch (_) {}
+      } catch (_) {
+        showToast('默认音质已设为 $label，当前曲目重新解析超时，继续原线路播放');
+        return;
+      }
     }
     showToast('默认音质已设为 $label');
   }

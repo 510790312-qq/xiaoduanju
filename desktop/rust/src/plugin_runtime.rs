@@ -1232,7 +1232,7 @@ pub async fn invoke_idj1(
     log_sink: LogSink,
 ) -> Result<Value, (String, String)> {
     let rt_handle = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || {
+    let task = tokio::task::spawn_blocking(move || {
         let storage_path = storage_dir.join("storage.json");
         let kv: HashMap<String, Value> = std::fs::read(&storage_path)
             .ok()
@@ -1246,13 +1246,18 @@ pub async fn invoke_idj1(
         let policy = DomainPolicy::new(&all_domains);
 
         let http_client = crate::net_proxy::apply_proxy_policy(
-            reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()),
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(std::time::Duration::from_secs(8))
+                .timeout(std::time::Duration::from_secs(15)),
         )
         .build()
         .map_err(|e| ("E_INTERNAL".to_string(), e.to_string()))?;
         let direct_client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(8))
+            .timeout(std::time::Duration::from_secs(15))
             .build()
             .map_err(|e| ("E_INTERNAL".to_string(), e.to_string()))?;
 
@@ -1345,7 +1350,10 @@ pub async fn invoke_idj1(
         })?;
 
         // Drive QuickJS microtask/promise queue outside `ctx.with` to avoid RefCell re-borrow.
-        while runtime.is_job_pending() {
+        // Cap the drive loop: a plugin that keeps queueing microtasks must not
+        // spin this blocking thread forever and wedge later music calls.
+        let drive_deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+        while runtime.is_job_pending() && std::time::Instant::now() < drive_deadline {
             let _ = runtime.execute_pending_job();
         }
 
@@ -1409,9 +1417,17 @@ pub async fn invoke_idj1(
                 .collect();
             (code, format!("{}{}", markers, message))
         })
-    })
-    .await
-    .map_err(|e| ("E_INTERNAL".to_string(), format!("沙箱线程异常：{}", e)))?
+    });
+    // Hard cap: even if the blocking sandbox thread is stuck in plugin JS,
+    // the caller (music resolve / alternatives) must regain control so the
+    // UI never appears frozen. The detached thread finishes on its own.
+    match tokio::time::timeout(std::time::Duration::from_secs(28), task).await {
+        Ok(joined) => joined.map_err(|e| ("E_INTERNAL".to_string(), format!("沙箱线程异常：{}", e)))?,
+        Err(_) => Err((
+            "E_TIMEOUT".to_string(),
+            "插件请求超时（28 秒），已跳过该音源".to_string(),
+        )),
+    }
 }
 
 fn extract_js_error<'js>(ctx: &rquickjs::Ctx<'js>, err: rquickjs::Error) -> (String, String) {
