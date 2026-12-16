@@ -107,6 +107,7 @@ class AppController extends ChangeNotifier {
   String detailRelatedNote = '';
   bool loadingDetail = false;
   String? detailError;
+  String? detailMoreError;
   ActorProfileResult? inspectingActor;
   bool loadingActor = false;
   String? actorError;
