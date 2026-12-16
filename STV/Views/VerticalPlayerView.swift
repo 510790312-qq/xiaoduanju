@@ -182,7 +182,7 @@ struct PlayerScreen: View {
                     }
                     let previewDanmaku = panel == .danmaku
                     if danmakuAvailable, !inPiP,
-                       (previewDanmaku || (danmaku.enabled && co.current != nil && co.readyIndex == co.current)) {
+                       (previewDanmaku || (danmaku.enabled && co.current != nil)) {
                         danmakuLayer(co.current ?? 0, full: full, ins: ins, previewActive: previewDanmaku)
                     }
                     // Expanded controls alone need contrast scrims. Compact always-on chrome is transparent.
@@ -297,7 +297,7 @@ struct PlayerScreen: View {
         .toolbar(.hidden, for: .tabBar)
         .persistentSystemOverlays(.hidden)
         .task(id: co.current) {
-            guard !series.source.isLongVideo, suppliedDetail == nil, co.autoNextDrama,
+            guard !series.source.isLongVideo, !series.source.isLivePlugin, !co.channelList, suppliedDetail == nil, co.autoNextDrama,
                   let cur = co.current, let d = co.detail, !co.episodes.isEmpty,
                   cur >= co.episodes.count - 2, nextDramaPick == nil else { return }
             let watched = Set(library.continueWatching.map(\.series.seriesId))
@@ -400,8 +400,16 @@ struct PlayerScreen: View {
                 if !hideEpisodeToast { showOSD("\(new + 1)  \(co.episodes[new].title)") }
                 return
             }
-            if new != nil {
+            if let new {
                 centerSuppressed = true
+                if co.lastTransitionKind == .seamlessAuto && co.readyIndex == new && co.hasFirstFrame {
+                    revealedIndex = new
+                    releaseHeldIfSettled()
+                }
+                if #available(iOS 18.0, *), co.lastTransitionKind == .seamlessAuto,
+                   co.episodes.indices.contains(new), !co.isLive, !hideEpisodeToast {
+                    showOSD("第\(displayEp(new))集")
+                }
                 if co.lastAdvanceWasAuto {
                     withAnimation(.easeOut(duration: 0.2)) { showChrome = false }
                 } else if showChrome {
@@ -416,6 +424,11 @@ struct PlayerScreen: View {
         .task(id: "\(co.readyIndex ?? -1)|\(co.hasFirstFrame)") {
             guard let idx = co.readyIndex, co.hasFirstFrame else {
                 revealedIndex = nil
+                return
+            }
+            if co.lastTransitionKind == .seamlessAuto {
+                revealedIndex = idx
+                releaseHeldIfSettled()
                 return
             }
             try? await Task.sleep(for: .milliseconds(90))
@@ -1051,7 +1064,7 @@ struct PlayerScreen: View {
                 autoNext: co.autoNext,
                 autoNextDrama: co.autoNextDrama,
                 showAutoNext: !co.isLive,
-                showAutoNextDrama: !series.source.isLongVideo && suppliedDetail == nil,
+                showAutoNextDrama: !series.source.isLongVideo && !series.source.isLivePlugin && !co.channelList && suppliedDetail == nil,
                 showTech: showTech,
                 hideEpisodeToast: hideEpisodeToast,
                 muted: muted,
@@ -1530,10 +1543,14 @@ struct PlayerScreen: View {
             try Task.checkCancellation()
             loadError = nil
             guard !d.episodes.isEmpty else { throw ProviderError.upstream(d.isLive ? "这个直播源没有频道" : "暂无可播放分集") }
-            if d.isLive {
-                co.detail = d
-                let last = LiveHooks.lastChannel(series)?.index(in: d.episodes)
-                co.select(min(max(0, startIndex ?? last ?? 0), d.episodes.count - 1))
+            if d.isLive || series.source.isLivePlugin {
+                var liveDetail = d
+                liveDetail.isLive = true
+                co.detail = liveDetail
+                co.adoptPreferredLine()
+                let eps = co.episodes
+                let last = LiveHooks.lastChannel(series)?.index(in: eps)
+                co.select(min(max(0, startIndex ?? last ?? 0), max(0, eps.count - 1)))
                 flashChrome()
                 return
             }

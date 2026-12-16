@@ -608,12 +608,12 @@ struct MusicNowPlayingView: View {
                     Group {
                         switch rightPanel {
                         case .lyrics:
-                            NowPlayingLyricsStage(
+                            NowPlayingLyricsHost(
+                                lyricState: player.lyricState,
                                 trackId: track.id,
                                 trackTitle: track.title,
                                 trackArtist: track.artist,
                                 lyrics: player.lyrics,
-                                activeIndex: player.activeLyricIndex,
                                 isVisible: true,
                                 isLargeSplit: true,
                                 showTranslation: showTranslation,
@@ -623,7 +623,6 @@ struct MusicNowPlayingView: View {
                                 onCloseToCover: nil,
                                 onSeek: { player.seek(to: $0) }
                             )
-                            .equatable()
                         case .queue:
                             codaInlineQueuePanel
                         case .tools:
@@ -677,12 +676,12 @@ struct MusicNowPlayingView: View {
                 }
                 .padding(.leading, 28)
 
-                NowPlayingLyricsStage(
+                NowPlayingLyricsHost(
+                    lyricState: player.lyricState,
                     trackId: track.id,
                     trackTitle: track.title,
                     trackArtist: track.artist,
                     lyrics: player.lyrics,
-                    activeIndex: player.activeLyricIndex,
                     isVisible: true,
                     isLargeSplit: true,
                     showTranslation: showTranslation,
@@ -692,7 +691,6 @@ struct MusicNowPlayingView: View {
                     onCloseToCover: nil,
                     onSeek: { player.seek(to: $0) }
                 )
-                .equatable()
                 .padding(.trailing, 24)
             }
             .padding(.bottom, 10)
@@ -793,12 +791,12 @@ struct MusicNowPlayingView: View {
                         Spacer(minLength: isShort ? 6 : 16)
                     }
                 case .lyrics:
-                    NowPlayingLyricsStage(
+                    NowPlayingLyricsHost(
+                        lyricState: player.lyricState,
                         trackId: track.id,
                         trackTitle: track.title,
                         trackArtist: track.artist,
                         lyrics: player.lyrics,
-                        activeIndex: player.activeLyricIndex,
                         isVisible: true,
                         isLargeSplit: false,
                         showTranslation: showTranslation,
@@ -812,7 +810,6 @@ struct MusicNowPlayingView: View {
                         },
                         onSeek: { player.seek(to: $0) }
                     )
-                    .equatable()
                 case .queue:
                     codaInlineQueuePanel
                         .padding(.horizontal, 12)
@@ -1734,6 +1731,43 @@ private struct NowPlayingScrubberView: View {
 }
 
 // MARK: - Coda / Apple Music Style Lyrics Stage (Progressive Blur + Opacity Falloff + Glow)
+
+/// Observes `MusicLyricState` locally so lyric line advances only diff `NowPlayingLyricsStage`
+/// instead of invalidating `MusicNowPlayingView` or `RootTabView`.
+private struct NowPlayingLyricsHost: View {
+    @ObservedObject var lyricState: MusicLyricState
+    let trackId: String
+    let trackTitle: String
+    let trackArtist: String
+    let lyrics: [MusicLyricLine]
+    let isVisible: Bool
+    var isLargeSplit: Bool = false
+    let showTranslation: Bool
+    let showRomaji: Bool
+    let onToggleTranslation: () -> Void
+    let onToggleRomaji: () -> Void
+    let onCloseToCover: (() -> Void)?
+    let onSeek: (Double) -> Void
+
+    var body: some View {
+        NowPlayingLyricsStage(
+            trackId: trackId,
+            trackTitle: trackTitle,
+            trackArtist: trackArtist,
+            lyrics: lyrics,
+            activeIndex: lyricState.activeIndex,
+            isVisible: isVisible,
+            isLargeSplit: isLargeSplit,
+            showTranslation: showTranslation,
+            showRomaji: showRomaji,
+            onToggleTranslation: onToggleTranslation,
+            onToggleRomaji: onToggleRomaji,
+            onCloseToCover: onCloseToCover,
+            onSeek: onSeek
+        )
+        .equatable()
+    }
+}
 
 private struct NowPlayingLyricsStage: View, Equatable {
     let trackId: String

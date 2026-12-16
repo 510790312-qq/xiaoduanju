@@ -155,7 +155,12 @@ internal fun LiveProgramLine(session: PlayerSession, modifier: Modifier = Modifi
 internal fun LiveControls(session: PlayerSession, ui: PlayerUi, dims: PlayerDimens, enabled: Boolean, canToggleOrientation: Boolean, onOrientation: () -> Unit) {
     val n = session.streams.size
     val i = session.streams.indexOfFirst { it.streamId == session.stream?.streamId }
-    val lineValue = if (n > 1 && i >= 0) "${i + 1}/$n" else null
+    val hasLines = n > 1 || session.multiLine
+    val lineValue = when {
+        session.multiLine -> session.line?.name?.takeIf { it.isNotBlank() } ?: "线路 ${session.currentLineIndex + 1}"
+        n > 1 && i >= 0 -> "${i + 1}/$n"
+        else -> null
+    }
     val meta = remember(session.episode?.media) { session.episode?.let { ChannelMeta.of(it) } }
     val guide = meta?.guide == true
     val openChannels = { if (dims.landscape) { ui.panel = null; ui.channelDrawer = !ui.channelDrawer } else ui.toggle(PlayerPanel.Channels) }
@@ -163,14 +168,14 @@ internal fun LiveControls(session: PlayerSession, ui: PlayerUi, dims: PlayerDime
         Box(Modifier.weight(1f).padding(end = 8.dp)) { LiveProgramLine(session) }
         LandChip(Icons.AutoMirrored.Filled.FormatListBulleted, "频道", null, ui.channelDrawer, enabled) { openChannels() }
         if (guide) LandChip(Icons.Filled.EventNote, "节目单", null, ui.panel == PlayerPanel.Guide, enabled) { ui.toggle(PlayerPanel.Guide) }
-        LandChip(Icons.Filled.SwapHoriz, "线路", lineValue, ui.panel == PlayerPanel.Quality, enabled && n > 0) { if (n > 1) ui.toggle(PlayerPanel.Quality) else session.retry() }
+        LandChip(Icons.Filled.SwapHoriz, "线路", lineValue, ui.panel == PlayerPanel.Quality, enabled && (n > 0 || session.multiLine)) { if (hasLines) ui.toggle(PlayerPanel.Quality) else session.retry() }
         LandChip(Icons.Filled.AspectRatio, "画面", if (ui.fill) "铺满" else "适应", ui.fill, enabled) { ui.applyFill(!ui.fill) }
         LandChip(Icons.Filled.ClosedCaption, "音轨字幕", null, ui.panel == PlayerPanel.Tracks, enabled) { ui.toggle(PlayerPanel.Tracks) }
         if (canToggleOrientation) HudIcon(Icons.Filled.FullscreenExit, "退出全屏", onOrientation)
     } else Row(Modifier.fillMaxWidth()) {
         ActionBtn(Icons.AutoMirrored.Filled.FormatListBulleted, "频道", null, ui.panel == PlayerPanel.Channels, false, enabled) { openChannels() }
         if (guide) ActionBtn(Icons.Filled.EventNote, "节目单", null, ui.panel == PlayerPanel.Guide, false, enabled) { ui.toggle(PlayerPanel.Guide) }
-        ActionBtn(Icons.Filled.SwapHoriz, "线路", lineValue, ui.panel == PlayerPanel.Quality, false, enabled && n > 0) { if (n > 1) ui.toggle(PlayerPanel.Quality) else session.retry() }
+        ActionBtn(Icons.Filled.SwapHoriz, "线路", lineValue, ui.panel == PlayerPanel.Quality, false, enabled && (n > 0 || session.multiLine)) { if (hasLines) ui.toggle(PlayerPanel.Quality) else session.retry() }
         ActionBtn(Icons.Filled.AspectRatio, "画面", if (ui.fill) "铺满" else "适应", false, ui.fill, enabled) { ui.applyFill(!ui.fill) }
         ActionBtn(Icons.Filled.ClosedCaption, "音轨字幕", null, ui.panel == PlayerPanel.Tracks, false, enabled) { ui.toggle(PlayerPanel.Tracks) }
         if (canToggleOrientation) ActionBtn(Icons.Filled.Fullscreen, "全屏", null, false, false, enabled, onOrientation)

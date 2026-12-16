@@ -53,6 +53,8 @@ fn home_prefs(s: &AppSettings) -> Value {
         "homeOrder": s.home_source_order,
         "homeHidden": s.hidden_home_sources,
         "homeAliases": s.home_aliases.iter().collect::<BTreeMap<_, _>>(),
+        "bottomTabOrder": s.bottom_tab_order,
+        "bottomTabLabels": s.bottom_tab_labels,
         "pinnedSearchSources": s.pinned_search_sources,
         "homeFolders": s.home_folders.iter().map(home_folder).collect::<Vec<_>>(),
     })

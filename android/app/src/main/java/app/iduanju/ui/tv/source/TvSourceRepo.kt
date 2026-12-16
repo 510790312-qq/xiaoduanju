@@ -23,6 +23,7 @@ abstract class TvSource(val id: String, val name: String) {
     /** 全部分类（首页子榜 Chip、找剧的片源 / 子榜行）。 */
     abstract val categories: List<CMSCategory>
     open suspend fun loadBoards(): List<TvBoard> = boards
+    open val supportsSearch: Boolean = true
     open val supportsActorRank: Boolean = false
     open suspend fun actorRank(offset: Int, session: String, startRank: Int): HGActorRankPage =
         throw UnsupportedOperationException("此片源不支持剧星榜")
@@ -56,6 +57,9 @@ class PluginTvSource(private val installed: app.iduanju.plugin.PluginStore.Insta
         if (provider.categories.isEmpty()) provider.list("", 1)
         boardsOf(provider.categories)
     }
+
+    override val supportsSearch: Boolean
+        get() = app.iduanju.plugin.PluginStore.isVodType(installed.type) || IdjApp.instance.plugins.hasCapability(id, "search")
 
     override val supportsActorRank: Boolean
         get() = IdjApp.instance.plugins.hasCapability(id, "peopleRank")
@@ -102,7 +106,6 @@ object TvSourceRepo {
 
     fun enabled(): List<TvSource> {
         val real = IdjApp.instance.plugins.videoPlugins(IdjApp.instance.cms.adultUnlocked)
-            .filter { it.enabled && (it.type == "video" || it.type == "shortdrama") }
             .map { PluginTvSource(it) }
         return real.ifEmpty { fixtureLoader?.invoke().orEmpty() }
     }

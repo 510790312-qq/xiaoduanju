@@ -29,6 +29,8 @@ import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
@@ -525,8 +527,15 @@ fun MusicTrackListScreen(
     var loadingRemote by remember(playlistId, remotePlaylistId) { mutableStateOf(false) }
     var filterText by remember { mutableStateOf("") }
     var toast by remember { mutableStateOf<String?>(null) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var renameDraft by remember { mutableStateOf("") }
+    var showDeleteDialog by remember { mutableStateOf(false) }
 
-    val displayTracks = loadedTracks.ifEmpty { tracks }
+    val localPlaylist = playlistId?.let { id -> store.playlists.firstOrNull { it.id == id } }
+    val isLocalPlaylist = localPlaylist != null
+    val effectiveTitle = localPlaylist?.name ?: title
+    val effectiveSubtitle = localPlaylist?.let { "${it.tracks.size} 首 · 本机歌单" } ?: subtitle
+    val displayTracks = if (isLocalPlaylist) localPlaylist!!.tracks else loadedTracks.ifEmpty { tracks }
     val filteredTracks = remember(displayTracks, filterText) {
         val q = filterText.trim()
         if (q.isEmpty()) displayTracks else displayTracks.filter {
@@ -536,6 +545,14 @@ fun MusicTrackListScreen(
         }
     }
     val bottomPad = if (player.shouldShowGlobalMiniBar) 112.dp else 40.dp
+
+    fun showLocalToast(msg: String) {
+        toast = msg
+        scope.launch {
+            delay(2200)
+            if (toast == msg) toast = null
+        }
+    }
 
     suspend fun loadRemote(force: Boolean) {
         if ((remoteSource == null && remotePluginId.isNullOrBlank()) || remotePlaylistId.isNullOrBlank()) return
@@ -557,7 +574,7 @@ fun MusicTrackListScreen(
 
     Box(Modifier.fillMaxSize().background(CodaTheme.canvas)) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            MusicSecondaryTopBar(title = title, onBack = onBack)
+            MusicSecondaryTopBar(title = effectiveTitle, onBack = onBack)
             GlassPullToRefresh(
                 isRefreshing = loadingRemote && displayTracks.isNotEmpty(),
                 onRefresh = { scope.launch { loadRemote(force = true) } },
@@ -584,8 +601,8 @@ fun MusicTrackListScreen(
                                 YMCoverImage(cover, Modifier.size(side).shadow(10.dp, RoundedCornerShape(16.dp)), corner = 16.dp)
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Text(title, fontSize = if (metrics.useRail) 24.sp else 20.sp, fontWeight = FontWeight.Bold, color = CodaTheme.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(subtitle, fontSize = 12.5.sp, color = CodaTheme.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(effectiveTitle, fontSize = if (metrics.useRail) 24.sp else 20.sp, fontWeight = FontWeight.Bold, color = CodaTheme.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(effectiveSubtitle, fontSize = 12.5.sp, color = CodaTheme.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -638,13 +655,37 @@ fun MusicTrackListScreen(
                                         .clip(CircleShape)
                                         .background(CodaTheme.fill)
                                         .clickable(enabled = displayTracks.isNotEmpty()) {
-                                            val (added, skipped) = store.cloneChartAsPlaylist(title, displayTracks)
-                                            toast = "已克隆到音乐库：导入 $added 首" + if (skipped > 0) "，跳过 $skipped 首重复" else ""
-                                            scope.launch { delay(2200); toast = null }
+                                            val (added, skipped) = store.cloneChartAsPlaylist(effectiveTitle, displayTracks)
+                                            showLocalToast("已克隆到音乐库：导入 $added 首" + if (skipped > 0) "，跳过 $skipped 首重复" else "")
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(Icons.Rounded.ContentCopy, "克隆歌单", tint = CodaTheme.fg, modifier = Modifier.size(19.dp))
+                                }
+                            }
+                            if (isLocalPlaylist) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(CodaTheme.fill)
+                                        .clickable {
+                                            renameDraft = localPlaylist!!.name
+                                            showRenameDialog = true
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.Edit, "重命名歌单", tint = CodaTheme.fg, modifier = Modifier.size(19.dp))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(CodaTheme.fill)
+                                        .clickable { showDeleteDialog = true },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.DeleteOutline, "删除歌单", tint = CodaTheme.heart, modifier = Modifier.size(19.dp))
                                 }
                             }
                         }
@@ -664,7 +705,11 @@ fun MusicTrackListScreen(
                     } else if (filteredTracks.isEmpty()) {
                         item("empty_list") {
                             Text(
-                                if (filterText.isBlank()) "该歌单暂未拉取到可播放曲目，可下拉刷新重试" else "未找到匹配「$filterText」的歌曲",
+                                when {
+                                    filterText.isNotBlank() -> "未找到匹配「$filterText」的歌曲"
+                                    isLocalPlaylist -> "该本机歌单暂无歌曲"
+                                    else -> "该歌单暂未拉取到可播放曲目，可下拉刷新重试"
+                                },
                                 fontSize = 13.5.sp,
                                 color = CodaTheme.secondary,
                                 textAlign = TextAlign.Center,
@@ -678,6 +723,10 @@ fun MusicTrackListScreen(
                                 twoCol = metrics.widthDp >= 740,
                                 showRank = true,
                                 onPlay = { t -> player.play(t, filteredTracks, openFull = false) },
+                                onRemoveTrack = if (isLocalPlaylist) { t ->
+                                    store.removeTrack(t.id, localPlaylist!!.id)
+                                    showLocalToast("已从歌单移除「${t.title}」")
+                                } else null,
                             )
                         }
                     }
@@ -685,6 +734,60 @@ fun MusicTrackListScreen(
             }
         }
         CodaDetailToast(toast, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 56.dp))
+    }
+
+    if (showRenameDialog && localPlaylist != null) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            containerColor = CodaTheme.surface,
+            title = { Text("重命名歌单", color = CodaTheme.fg, fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    placeholder = { Text("输入新的歌单名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val clean = renameDraft.trim()
+                    if (clean.isNotEmpty()) {
+                        store.renamePlaylist(localPlaylist.id, clean)
+                        showLocalToast("已重命名为「$clean」")
+                    }
+                    showRenameDialog = false
+                }) { Text("保存", color = CodaTheme.accent, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) { Text("取消", color = CodaTheme.secondary) }
+            },
+        )
+    }
+
+    if (showDeleteDialog && localPlaylist != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            containerColor = CodaTheme.surface,
+            title = { Text("删除本机歌单", color = CodaTheme.fg, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "确定要删除「${localPlaylist.name}」（共 ${localPlaylist.tracks.size} 首歌曲）吗？删除后无法恢复。",
+                    color = CodaTheme.secondary,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    store.deletePlaylist(localPlaylist.id)
+                    showDeleteDialog = false
+                    onBack()
+                }) { Text("删除", color = CodaTheme.heart, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDialog = false }) { Text("取消", color = CodaTheme.secondary) }
+            },
+        )
     }
 }
 

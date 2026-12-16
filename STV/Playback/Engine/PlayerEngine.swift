@@ -195,6 +195,8 @@ struct MediaTrack: Identifiable, Hashable, Sendable {
     /// Called after `load` returned when the item fails later (never for a superseded load).
     var onFailed: ((Error?) -> Void)? { get set }
     var onEnded: (() -> Void)? { get set }
+    /// Called when the engine seamlessly auto-advances to the pre-queued next episode (passes the episode index).
+    var onSeamlessAdvance: ((Int) -> Void)? { get set }
     /// Explicit transport requests from native or software PiP controls.
     var onPlaybackRequested: ((Bool) -> Void)? { get set }
     var surface: UIView { get }
@@ -203,6 +205,12 @@ struct MediaTrack: Identifiable, Hashable, Sendable {
     func supports(_ src: PlaybackCoordinator.Source) -> Bool
     /// Mount the source paused at `start`. Throws when it cannot be opened (the coordinator falls back).
     func load(_ src: PlaybackCoordinator.Source, stream: HGStream?, start: Double?, title: String) async throws
+    /// Pre-queues the next episode for gapless transition without interrupting current playback.
+    @discardableResult func enqueueNext(_ src: PlaybackCoordinator.Source, stream: HGStream?, index: Int, title: String) -> Bool
+    /// Removes any pre-queued next episode without interrupting current playback.
+    func clearQueuedNext()
+    /// Advances immediately to the pre-queued next episode (used when user manually swipes to an already-queued `i+1`).
+    @discardableResult func advanceToQueuedNext(expectedIndex: Int) -> Bool
     func play(rate: Double)
     func pause()
     func setRate(_ rate: Double)
@@ -252,6 +260,13 @@ struct MediaTrack: Identifiable, Hashable, Sendable {
 }
 
 extension PlayerEngine {
+    var onSeamlessAdvance: ((Int) -> Void)? {
+        get { nil }
+        set {}
+    }
+    @discardableResult func enqueueNext(_ src: PlaybackCoordinator.Source, stream: HGStream?, index: Int, title: String) -> Bool { false }
+    func clearQueuedNext() {}
+    @discardableResult func advanceToQueuedNext(expectedIndex: Int) -> Bool { false }
     var hasRenderedFrame: Bool { !isWaiting && !isPaused && presentationSize.width > 0 }
     var droppedVideoTrack: Bool { false }
     var isVideoSurfaceHealthy: Bool { true }

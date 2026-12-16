@@ -2280,7 +2280,7 @@ private fun collectSwitchableSources(ia: IdjApp, currentSid: String): List<Pair<
     val adult = ia.settings.adultUnlocked
     val st = ia.settings
     val pluginSources = ia.plugins.visible(adult)
-        .filter { it.type == "video" || it.type == "shortdrama" }
+        .filter { app.iduanju.plugin.PluginStore.isVodType(it.type) }
         .map { p ->
             val k = "plugin:${p.id}"
             k to st.displayLabel(k, p.name)

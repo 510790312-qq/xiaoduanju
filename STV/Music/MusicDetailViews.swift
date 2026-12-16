@@ -457,18 +457,32 @@ struct MusicTrackListView: View {
     var remotePlaylistId: String? = nil
     var remotePluginId: String? = nil
     var playlistId: String? = nil
+    var isLocalPlaylist: Bool = false
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.layoutMetrics) private var layout
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject private var player = MusicPlayerEngine.shared
     @ObservedObject private var store = MusicStore.shared
     @State private var loadedTracks: [MusicTrack] = []
     @State private var loadingRemote = false
     @State private var filterText = ""
     @State private var toast: String?
+    @State private var showDeleteAlert = false
+    @State private var showRenameAlert = false
+    @State private var renameDraft = ""
 
     private var pad: CGFloat { layout.useRail ? 28 : 20 }
-    private var displayTracks: [MusicTrack] { loadedTracks.isEmpty ? tracks : loadedTracks }
+    private var liveLocalPlaylist: MusicPlaylist? {
+        guard isLocalPlaylist, let pid = playlistId else { return nil }
+        return store.playlists.first(where: { $0.id == pid })
+    }
+    private var effectiveTitle: String { liveLocalPlaylist?.name ?? title }
+    private var effectiveSubtitle: String { liveLocalPlaylist?.subtitle ?? subtitle }
+    private var displayTracks: [MusicTrack] {
+        if let live = liveLocalPlaylist { return live.tracks }
+        return loadedTracks.isEmpty ? tracks : loadedTracks
+    }
     private var filteredTracks: [MusicTrack] {
         let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return displayTracks }
@@ -512,11 +526,11 @@ struct MusicTrackListView: View {
                             .shadow(color: .black.opacity(scheme == .dark ? 0.30 : 0.12), radius: 12, y: 6)
                     }
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(title)
+                        Text(effectiveTitle)
                             .font(.system(size: layout.useRail ? 24 : 20, weight: .bold))
                             .foregroundStyle(CodaTheme.fg(scheme))
                             .lineLimit(2)
-                        Text("\(sourceLabel) · \(subtitle)")
+                        Text("\(sourceLabel) · \(effectiveSubtitle)")
                             .font(.system(size: 12.5))
                             .foregroundStyle(CodaTheme.secondary(scheme))
                             .lineLimit(1)
@@ -558,7 +572,7 @@ struct MusicTrackListView: View {
 
                     if canClone {
                         Button {
-                            let res = store.cloneChartAsPlaylist(name: title, tracks: displayTracks)
+                            let res = store.cloneChartAsPlaylist(name: effectiveTitle, tracks: displayTracks)
                             toast = "已克隆到音乐库：导入 \(res.added) 首\(res.skipped > 0 ? "，跳过 \(res.skipped) 首重复" : "")"
                         } label: {
                             Image(systemName: "doc.on.doc")
@@ -570,6 +584,29 @@ struct MusicTrackListView: View {
                         .buttonStyle(PressScale(scale: 0.94))
                         .disabled(displayTracks.isEmpty)
                         .accessibilityLabel("克隆歌单")
+                    }
+
+                    if isLocalPlaylist, playlistId != nil {
+                        Menu {
+                            Button {
+                                renameDraft = effectiveTitle
+                                showRenameAlert = true
+                            } label: {
+                                Label("重命名歌单", systemImage: "pencil")
+                            }
+                            Button(role: .destructive) {
+                                showDeleteAlert = true
+                            } label: {
+                                Label("删除歌单", systemImage: "trash")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(CodaTheme.fg(scheme))
+                                .frame(width: 48, height: 48)
+                                .background(Circle().fill(CodaTheme.fill(scheme)))
+                        }
+                        .accessibilityLabel("本地歌单操作")
                     }
                     if layout.useRail { Spacer(minLength: 0) }
                 }
@@ -585,7 +622,11 @@ struct MusicTrackListView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 48)
                 } else if filteredTracks.isEmpty {
-                    Text(filterText.isEmpty ? "该歌单暂未拉取到可播放曲目，可下拉刷新重试" : "未找到匹配「\(filterText)」的歌曲")
+                    Text(
+                        filterText.isEmpty
+                            ? (isLocalPlaylist ? "这个本地歌单还没有歌曲" : "该歌单暂未拉取到可播放曲目，可下拉刷新重试")
+                            : "未找到匹配「\(filterText)」的歌曲"
+                    )
                         .font(.system(size: 13.5))
                         .foregroundStyle(CodaTheme.secondary(scheme))
                         .frame(maxWidth: .infinity)
@@ -599,14 +640,14 @@ struct MusicTrackListView: View {
                         spacing: 0
                     ) {
                         ForEach(Array(filteredTracks.enumerated()), id: \.element.id) { idx, t in
-                            MusicTrackRow(rank: idx + 1, track: t, list: filteredTracks, dense: true)
+                            localAwareTrackRow(rank: idx + 1, track: t, dense: true)
                         }
                     }
                     .padding(.horizontal, pad)
                 } else {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(filteredTracks.enumerated()), id: \.element.id) { idx, t in
-                            MusicTrackRow(rank: idx + 1, track: t, list: filteredTracks)
+                            localAwareTrackRow(rank: idx + 1, track: t, dense: false)
                         }
                     }
                     .padding(.horizontal, pad)
@@ -616,13 +657,60 @@ struct MusicTrackListView: View {
         }
         .scrollIndicators(.hidden)
         .background(CodaTheme.canvas(scheme).ignoresSafeArea())
-        .dsNavigation(title)
+        .dsNavigation(effectiveTitle)
         .dsToast($toast, icon: "checkmark.circle.fill", bottom: player.shouldShowGlobalMiniBar ? 78 : 18)
+        .alert("重命名歌单", isPresented: $showRenameAlert) {
+            TextField("歌单名称", text: $renameDraft)
+            Button("取消", role: .cancel) { renameDraft = "" }
+            Button("保存") {
+                let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let pid = playlistId, !trimmed.isEmpty {
+                    store.renamePlaylist(id: pid, name: trimmed)
+                    toast = "已重命名为「\(trimmed)」"
+                }
+                renameDraft = ""
+            }
+        }
+        .alert("删除本地歌单", isPresented: $showDeleteAlert) {
+            Button("取消", role: .cancel) {}
+            Button("删除", role: .destructive) {
+                if let pid = playlistId {
+                    store.deletePlaylist(id: pid)
+                    dismiss()
+                }
+            }
+        } message: {
+            Text("确定要删除本地歌单「\(effectiveTitle)」吗？歌单内的 \(displayTracks.count) 首曲目记录将被移除，不会删除已缓存音频。")
+        }
         .task {
             await loadRemoteIfNeeded(force: false)
         }
         .refreshable {
             await loadRemoteIfNeeded(force: true)
+        }
+    }
+
+    @ViewBuilder
+    private func localAwareTrackRow(rank: Int, track: MusicTrack, dense: Bool) -> some View {
+        if isLocalPlaylist, let pid = playlistId {
+            let removeAction = {
+                store.removeTrack(trackId: track.id, fromPlaylistId: pid)
+                toast = "已从歌单移除「\(track.title)」"
+            }
+            MusicTrackRow(
+                rank: rank,
+                track: track,
+                list: filteredTracks,
+                dense: dense,
+                onRemoveFromPlaylist: removeAction
+            )
+            .contextMenu {
+                Button(role: .destructive, action: removeAction) {
+                    Label("从此歌单移除", systemImage: "minus.circle")
+                }
+            }
+        } else {
+            MusicTrackRow(rank: rank, track: track, list: filteredTracks, dense: dense)
         }
     }
 

@@ -1068,6 +1068,91 @@ import MediaPlayer
         XCTAssertFalse(StatusBarGate.shared.hidden)
         XCTAssertFalse(StatusBarGate.shared.homeIndicatorAutoHidden)
     }
+
+    func testLivePluginCoordinatorLocksRateSkipsQueueAndResume() async throws {
+        let oldRate = UserDefaults.standard.object(forKey: "stv.player.rate")
+        defer { UserDefaults.standard.set(oldRate, forKey: "stv.player.rate") }
+        UserDefaults.standard.set(2.0, forKey: "stv.player.rate")
+
+        let pid = "com.test.live.transport"
+        let manifestObj: [String: Any] = [
+            "schema": 1, "id": pid, "name": "直播测试源", "version": "1.0.0",
+            "author": ["name": "t"], "type": "live", "adult": false, "minAppVersion": "1.5",
+            "entry": "main.js",
+            "permissions": ["http": ["live.example.com"]],
+            "capabilities": ["home", "play"],
+        ]
+        let src = "export default { async home(){ return { items: [] }; }, async play(){ return { streams: [] }; } };"
+        let bundle = try JSONSerialization.data(withJSONObject: ["manifest": manifestObj, "files": ["main.js": src]])
+        try PluginStore.shared.commit(try PluginInstaller.prepare(bundle: bundle, origin: "test"))
+        defer { PluginStore.shared.uninstall(pid) }
+
+        let series = HGSeries(source: .plugin(pid), seriesId: "live-ch-\(UUID().uuidString)", title: "央视直播", cover: "")
+        // Pre-seed a stale watch-progress record to verify live playback refuses to restore or overwrite resumeTime.
+        LibraryStore.shared.record(series, index: 0, ep: 1, seconds: 42, duration: 120)
+        defer { LibraryStore.shared.removeProgress(series) }
+
+        let e = TestPlayerEngine()
+        e.duration = 0
+        let co = PlaybackCoordinator(series: series, engine: e, resolve: { _ in .file(URL(fileURLWithPath: "/live.ts")) })
+        defer { co.teardown() }
+        // Even before detail.isLive is set (or if left false), source.isLivePlugin enforces live mode.
+        co.detail = HGSeriesDetail(
+            source: series.source, seriesId: series.seriesId, title: series.title,
+            author: nil, actors: [], onlineTime: 0, totalEps: 3,
+            episodes: [
+                HGEpisode(ep: 1, vid: "c1", duration: 0, title: "CCTV-1"),
+                HGEpisode(ep: 2, vid: "c2", duration: 0, title: "CCTV-2"),
+                HGEpisode(ep: 3, vid: "c3", duration: 0, title: "CCTV-3"),
+            ],
+            isLive: false
+        )
+        co.autoNext = true
+        co.start()
+
+        XCTAssertTrue(co.channelList)
+        XCTAssertTrue(co.isLive)
+        XCTAssertEqual(co.effectiveRate, 1.0, accuracy: 0.001)
+        XCTAssertEqual(co.playbackRate, 2.0, accuracy: 0.001, "saved VOD speed must remain intact")
+
+        co.select(0)
+        try await ready(co, 0)
+        XCTAssertEqual(e.lastPlayedRate ?? -1, 1.0, accuracy: 0.001, "live plugin must start at 1.0x")
+        XCTAssertNil(e.lastStart, "live plugin must never restore mid-episode resumeTime")
+
+        // Give scheduleShortDramaPrefetch time to run (if it were mistakenly active) and explicitly attempt queue.
+        try await Task.sleep(for: .milliseconds(450))
+        co.tryEnqueuePreparedNext(after: 0)
+        XCTAssertNil(co.queuedNextIndex, "live plugin must never enqueue i+1 into auto-next queue")
+        XCTAssertTrue(e.enqueuedIndices.isEmpty, "engine enqueueNext must never be called for live streams")
+
+        // Now Playing advertises live stream without a VOD scrubber.
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyIsLiveStream] as? Bool, true)
+
+        // Live save() is a no-op (pre-seeded progress seconds must remain untouched at 42, not updated to 99).
+        e.currentTime = 99
+        co.save(force: true)
+        XCTAssertEqual(LibraryStore.shared.progress(for: series)?.seconds ?? -1, 42, accuracy: 0.1)
+
+        // Speed changes & seeks are ignored while live.
+        co.applyRate(1.75)
+        XCTAssertEqual(e.rateCalls.last ?? -1, 1.0, accuracy: 0.001)
+        co.seek(by: 10)
+        XCTAssertTrue(e.seekTargets.isEmpty)
+
+        // Stream drop (onEnded) reconnects channel 0 instead of advancing to channel 1.
+        let loadsBeforeDrop = e.loads
+        e.onEnded?()
+        for _ in 0..<200 where e.loads == loadsBeforeDrop { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(e.loads, loadsBeforeDrop + 1)
+        XCTAssertEqual(co.current, 0)
+
+        // Manual channel switching still works cleanly.
+        co.select(1)
+        try await ready(co, 1)
+        XCTAssertEqual(co.current, 1)
+        XCTAssertEqual(co.episodes[1].title, "CCTV-2")
+    }
 }
 
 @MainActor private final class TestPlayerEngine: PlayerEngine {
@@ -1126,7 +1211,12 @@ import MediaPlayer
     var seekTargets: [Double] = []
     var lastPlayedRate: Double?
     var rateCalls: [Double] = []
+    var enqueuedIndices: [Int] = []
     func supports(_ src: PlaybackCoordinator.Source) -> Bool { true }
+    @discardableResult func enqueueNext(_ src: PlaybackCoordinator.Source, stream: HGStream?, index: Int, title: String) -> Bool {
+        enqueuedIndices.append(index)
+        return true
+    }
     func load(_ src: PlaybackCoordinator.Source, stream: HGStream?, start: Double?, title: String) async throws {
         try await Task.sleep(for:loadDelay); isPaused = true
         loads += 1

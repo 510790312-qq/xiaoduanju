@@ -566,6 +566,10 @@ private fun AppBackup.buildPortable(ctx: Context, app: IdjApp): JSONObject {
         st.homeAliases.forEach { (k, v) -> aObj.put(k, v) }
         put("homeAliases", aObj)
         put("pinnedSearchSources", JSONArray(st.pinnedSearchSources))
+        put("bottomTabOrder", JSONArray(st.bottomTabOrder))
+        val btlObj = JSONObject()
+        st.bottomTabLabels.forEach { (k, v) -> btlObj.put(k, v) }
+        put("bottomTabLabels", btlObj)
         put("showChannelsTab", st.showChannelsTab)
         put("showMangaTab", st.showMangaTab)
         put("showNovelTab", st.showNovelTab)

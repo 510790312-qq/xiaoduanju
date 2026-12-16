@@ -19,6 +19,12 @@ object PipHost {
 }
 
 class MainActivity : ComponentActivity() {
+    private var startedOnce = false
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val autoRefreshSubsRunnable = Runnable {
+        IdjApp.instance.plugins.autoRefreshSubscriptionsIfNeeded()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (app.iduanju.ui.tv.TvModePrefs.shouldRedirectToTv(this, intent)) {
@@ -47,6 +53,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        mainHandler.removeCallbacks(autoRefreshSubsRunnable)
+        if (!startedOnce) {
+            startedOnce = true
+            mainHandler.postDelayed(autoRefreshSubsRunnable, 2_500L)
+        } else {
+            IdjApp.instance.plugins.autoRefreshSubscriptionsIfNeeded()
+        }
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         PipHost.onUserLeaveHint?.invoke()
@@ -54,6 +71,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        mainHandler.removeCallbacks(autoRefreshSubsRunnable)
         app.iduanju.ui.components.GlassRenderSafety.cancelPendingStartupProbe()
     }
 

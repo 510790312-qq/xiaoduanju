@@ -63,21 +63,23 @@ class TvPlayerKeys(private val session: PlayerSession, private val registry: TvF
 
     private fun handleMediaKey(key: TvKey): Boolean = when (key) {
         TvKey.MediaPlayPause -> { session.togglePlay(); true }
-        TvKey.MediaFastForward -> { seekBy(SEEK_STEP_MS); true }
-        TvKey.MediaRewind -> { seekBy(-SEEK_STEP_MS); true }
+        TvKey.MediaFastForward -> { if (!session.live) seekBy(SEEK_STEP_MS); true }
+        TvKey.MediaRewind -> { if (!session.live) seekBy(-SEEK_STEP_MS); true }
         else -> false
     }
 
     private fun handleHiddenKey(key: TvKey): Boolean = when (key) {
         is TvKey.Move -> {
-            val step = when (key.direction) {
-                TvKey.Direction.Right -> SEEK_STEP_MS
-                TvKey.Direction.Left -> -SEEK_STEP_MS
-                else -> 0L
-            }
-            if (step != 0L) {
-                nextChromeFocus = SEEK_KEY
-                seekBy(step)
+            if (!session.live) {
+                val step = when (key.direction) {
+                    TvKey.Direction.Right -> SEEK_STEP_MS
+                    TvKey.Direction.Left -> -SEEK_STEP_MS
+                    else -> 0L
+                }
+                if (step != 0L) {
+                    nextChromeFocus = SEEK_KEY
+                    seekBy(step)
+                }
             }
             true
         }
@@ -86,6 +88,7 @@ class TvPlayerKeys(private val session: PlayerSession, private val registry: TvF
     }
 
     private fun seekKey(move: TvKey.Move): Boolean {
+        if (session.live) return false
         val step = when (move.direction) {
             TvKey.Direction.Right -> SEEK_STEP_MS
             TvKey.Direction.Left -> -SEEK_STEP_MS
@@ -96,6 +99,7 @@ class TvPlayerKeys(private val session: PlayerSession, private val registry: TvF
     }
 
     private fun seekBy(deltaMs: Long) {
+        if (session.live) return
         if (session.clock.dur > 0L) session.seekBy(deltaMs)
         showChrome()
     }

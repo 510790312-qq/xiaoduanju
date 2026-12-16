@@ -56,7 +56,7 @@ private const val SIDE_WIDTH_DP = 256
 @Composable
 fun TvSearchScreen(vm: TvSearchState = viewModel()) {
     val app = IdjApp.instance
-    val sources = remember(app.plugins.plugins.toList(), app.cms.adultUnlocked) { TvSourceRepo.enabled() }
+    val sources = remember(app.plugins.plugins.toList(), app.cms.adultUnlocked) { TvSourceRepo.enabled().filter { it.supportsSearch } }
     val navigate = LocalTvNavigate.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val open: (String) -> Unit = { vm.rememberQuery(); navigate(Routes.detail(it)) }

@@ -37,6 +37,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -363,11 +364,16 @@ private class LiquidGlassSurfaceRenderer(density: Float, dark: Boolean, shadow: 
     private var cachedDark = !dark
     private var cachedShadow = !shadow
     private var cachedTint = 0
+    private var cachedGeneration = -1L
+    private var cachedBoundsLeft = Int.MIN_VALUE
+    private var cachedBoundsTop = Int.MIN_VALUE
+    private var cachedPageBg = 0
     private var hasEffect = false
 
     fun draw(
         canvas: AndroidCanvas,
         sourceNode: RenderNode,
+        sourceGeneration: Long,
         relLeft: Float,
         relTop: Float,
         widthPx: Float,
@@ -417,18 +423,30 @@ private class LiquidGlassSurfaceRenderer(density: Float, dark: Boolean, shadow: 
                 hasEffect = true
             }
 
-            // Record child blur cells before opening outNode.beginRecording() so recordings are never nested.
-            layers.prepare(reRecordHalf = true) { halfCanvas ->
-                // Fill the full aligned padded region with opaque page bg so boundary padding never leaks dark alpha.
-                halfCanvas.drawColor(pageBgArgb)
-                halfCanvas.translate(-srcRect.left.toFloat(), -srcRect.top.toFloat())
-                halfCanvas.drawRenderNode(sourceNode)
-            }
-            val rec = outNode.beginRecording(layers.nodeWidth, layers.nodeHeight)
-            try {
-                layers.drawTo(rec)
-            } finally {
-                outNode.endRecording()
+            val contentDirty = effectDirty ||
+                !outNode.hasDisplayList() ||
+                sourceGeneration != cachedGeneration ||
+                boundsLeft != cachedBoundsLeft ||
+                boundsTop != cachedBoundsTop ||
+                pageBgArgb != cachedPageBg
+            if (contentDirty) {
+                // Record child blur cells before opening outNode.beginRecording() so recordings are never nested.
+                layers.prepare(reRecordHalf = true) { halfCanvas ->
+                    // Fill the full aligned padded region with opaque page bg so boundary padding never leaks dark alpha.
+                    halfCanvas.drawColor(pageBgArgb)
+                    halfCanvas.translate(-srcRect.left.toFloat(), -srcRect.top.toFloat())
+                    halfCanvas.drawRenderNode(sourceNode)
+                }
+                val rec = outNode.beginRecording(layers.nodeWidth, layers.nodeHeight)
+                try {
+                    layers.drawTo(rec)
+                } finally {
+                    outNode.endRecording()
+                }
+                cachedGeneration = sourceGeneration
+                cachedBoundsLeft = boundsLeft
+                cachedBoundsTop = boundsTop
+                cachedPageBg = pageBgArgb
             }
 
             val dx = srcRect.left - relLeft
@@ -444,11 +462,13 @@ private class LiquidGlassSurfaceRenderer(density: Float, dark: Boolean, shadow: 
             true
         } catch (t: Throwable) {
             hasEffect = false
+            cachedGeneration = -1L
             GlassRenderSafety.tripAgsl("LiquidGlassSurfaceRenderer.draw", t)
             false
         }
     }
     fun dispose() {
+        cachedGeneration = -1L
         layers.dispose()
         outNode.discardDisplayList()
     }
@@ -461,10 +481,15 @@ private class FrostedBlurRenderer(density: Float) {
     private val blurRadiusPx = (18f * density).coerceAtLeast(1f)
     private var cachedW = -1
     private var cachedH = -1
+    private var cachedGeneration = -1L
+    private var cachedRelLeft = Float.NaN
+    private var cachedRelTop = Float.NaN
+    private var cachedPageBg = 0
 
     fun draw(
         canvas: AndroidCanvas,
         sourceNode: RenderNode,
+        sourceGeneration: Long,
         relLeft: Float,
         relTop: Float,
         widthPx: Float,
@@ -481,7 +506,8 @@ private class FrostedBlurRenderer(density: Float) {
             val pad = ceil(blurRadiusPx * 1.5f).toInt()
             val srcW = w + pad * 2
             val srcH = h + pad * 2
-            if (srcW != cachedW || srcH != cachedH) {
+            val sizeDirty = srcW != cachedW || srcH != cachedH
+            if (sizeDirty) {
                 blurNode.setPosition(0, 0, srcW, srcH)
                 blurNode.setRenderEffect(
                     RenderEffect.createBlurEffect(blurRadiusPx, blurRadiusPx, Shader.TileMode.CLAMP)
@@ -489,13 +515,25 @@ private class FrostedBlurRenderer(density: Float) {
                 cachedW = srcW
                 cachedH = srcH
             }
-            val rec = blurNode.beginRecording(srcW, srcH)
-            try {
-                rec.drawColor(pageBgArgb)
-                rec.translate(-(relLeft - pad), -(relTop - pad))
-                rec.drawRenderNode(sourceNode)
-            } finally {
-                blurNode.endRecording()
+            val contentDirty = sizeDirty ||
+                !blurNode.hasDisplayList() ||
+                sourceGeneration != cachedGeneration ||
+                relLeft != cachedRelLeft ||
+                relTop != cachedRelTop ||
+                pageBgArgb != cachedPageBg
+            if (contentDirty) {
+                val rec = blurNode.beginRecording(srcW, srcH)
+                try {
+                    rec.drawColor(pageBgArgb)
+                    rec.translate(-(relLeft - pad), -(relTop - pad))
+                    rec.drawRenderNode(sourceNode)
+                } finally {
+                    blurNode.endRecording()
+                }
+                cachedGeneration = sourceGeneration
+                cachedRelLeft = relLeft
+                cachedRelTop = relTop
+                cachedPageBg = pageBgArgb
             }
             canvas.save()
             try {
@@ -506,13 +544,14 @@ private class FrostedBlurRenderer(density: Float) {
             }
             true
         } catch (t: Throwable) {
-            cachedW = -1; cachedH = -1
+            cachedW = -1; cachedH = -1; cachedGeneration = -1L
             GlassRenderSafety.tripHardwareBlur("FrostedBlurRenderer.draw", t)
             false
         }
     }
 
     fun dispose() {
+        cachedGeneration = -1L
         blurNode.discardDisplayList()
     }
 }
@@ -685,6 +724,7 @@ fun Modifier.liquidGlass(
         )
 
         this
+            .graphicsLayer { clip = false }
             .onGloballyPositioned { coords ->
                 if (coords.isAttached) {
                     val p = coords.positionInWindow()
@@ -720,6 +760,7 @@ fun Modifier.liquidGlass(
                     renderer.draw(
                         canvas = nativeCanvas,
                         sourceNode = holder.node,
+                        sourceGeneration = backdrop.sourceGeneration,
                         relLeft = relLeft,
                         relTop = relTop,
                         widthPx = size.width,
@@ -829,7 +870,7 @@ fun Modifier.liquidGlass(
             .clip(shape)
             .then(
                 if (useHardwareFrost && backdrop != null && frostRenderer != null) {
-                    Modifier.drawWithContent {
+                    Modifier.graphicsLayer { clip = false }.drawWithContent {
                         @Suppress("UNUSED_VARIABLE")
                         val tick = backdrop.drawTick + frostPosTick
                         val holder = backdrop.sourceHolder as? BackdropSourceHolder
@@ -853,6 +894,7 @@ fun Modifier.liquidGlass(
                             drewBlur = frostRenderer.draw(
                                 canvas = nativeCanvas,
                                 sourceNode = holder.node,
+                                sourceGeneration = backdrop.sourceGeneration,
                                 relLeft = relLeft,
                                 relTop = relTop,
                                 widthPx = size.width,
@@ -935,6 +977,7 @@ fun Modifier.glassSelectionLens(
         val fallbackTint = if (tint.alpha > 0f) tint else Color.White.copy(alpha = if (isDark) 0.14f else 0.42f)
 
         this
+            .graphicsLayer { clip = false }
             .onGloballyPositioned { coords ->
                 if (coords.isAttached) {
                     val p = coords.positionInWindow()

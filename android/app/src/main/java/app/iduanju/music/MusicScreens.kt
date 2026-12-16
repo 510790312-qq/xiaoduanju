@@ -136,9 +136,17 @@ fun MusicHomePage(
     var activeMoodId by remember { mutableStateOf<String?>(null) }
     var loadingCharts by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
+    var searchActiveQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var searchPlaylists by remember { mutableStateOf<List<MusicPlaylist>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
+    var searchPage by remember { mutableIntStateOf(1) }
+    var searchHasMore by remember { mutableStateOf(false) }
+    var loadingMoreSearch by remember { mutableStateOf(false) }
+    var hasCompletedSearch by remember { mutableStateOf(false) }
+    var searchQueriedSources by remember { mutableIntStateOf(0) }
+    var searchSourceFilter by remember { mutableStateOf<String?>(null) }
+    var searchGen by remember { mutableIntStateOf(0) }
     var showYueqian by remember { mutableStateOf(false) }
     var yueqianHook by remember { mutableStateOf("谁都只得那双手 靠拥抱亦难任你拥有") }
     var archiveFocus by remember { mutableFloatStateOf(0f) }
@@ -202,32 +210,93 @@ fun MusicHomePage(
         }
     }
 
+    fun clearSearch(clearInput: Boolean = true) {
+        searchGen++
+        if (clearInput) searchText = ""
+        searchActiveQuery = ""
+        searchResults = emptyList()
+        searchPlaylists = emptyList()
+        searching = false
+        searchPage = 1
+        searchHasMore = false
+        loadingMoreSearch = false
+        hasCompletedSearch = false
+        searchQueriedSources = 0
+        searchSourceFilter = null
+    }
+
     fun runSearch() {
         val q = searchText.trim()
         if (q.isEmpty()) {
-            searchResults = emptyList()
-            searchPlaylists = emptyList()
+            clearSearch(clearInput = false)
             return
         }
         if (subTab == MusicSubTab.ARCHIVE || subTab == MusicSubTab.LIBRARY) {
             subTab = MusicSubTab.DISCOVER
         }
+        val gen = ++searchGen
+        searchActiveQuery = q
+        searchPage = 1
+        searchHasMore = false
+        loadingMoreSearch = false
+        hasCompletedSearch = false
+        searchQueriedSources = 0
+        searchSourceFilter = null
+        searchResults = emptyList()
+        searchPlaylists = emptyList()
         scope.launch {
             searching = true
             val tracksTask = async {
-                MusicProviderHub.searchAll(
-                    q,
-                    store.enabledOnlineSources,
-                    store.nasTracks,
-                    store.cookieMap(),
+                MusicProviderHub.searchPage(
+                    query = q,
+                    page = 1,
+                    limitPerSource = 50,
+                    enabledSources = store.enabledOnlineSources,
+                    nasTracks = store.nasTracks,
+                    cookies = store.cookieMap(),
                 )
             }
             val playlistsTask = async {
-                MusicProviderHub.searchPlaylists(q, 16)
+                MusicProviderHub.searchPlaylists(q, 24)
             }
-            searchResults = tracksTask.await()
-            searchPlaylists = playlistsTask.await()
+            val pageRes = tracksTask.await()
+            val plRes = playlistsTask.await()
+            if (gen != searchGen) return@launch
+            searchResults = pageRes.tracks
+            searchHasMore = pageRes.hasMore
+            searchQueriedSources = pageRes.queriedSources
+            searchPlaylists = plRes
+            hasCompletedSearch = true
             searching = false
+        }
+    }
+
+    fun loadMoreSearch() {
+        val q = searchActiveQuery.trim()
+        if (q.isEmpty() || searching || loadingMoreSearch || !searchHasMore) return
+        val gen = searchGen
+        val nextPage = searchPage + 1
+        loadingMoreSearch = true
+        scope.launch {
+            val pageRes = MusicProviderHub.searchPage(
+                query = q,
+                page = nextPage,
+                limitPerSource = 50,
+                enabledSources = store.enabledOnlineSources,
+                nasTracks = store.nasTracks,
+                cookies = store.cookieMap(),
+            )
+            if (gen != searchGen) return@launch
+            val existingIds = searchResults.mapTo(HashSet()) { it.id }
+            val added = pageRes.tracks.filter { existingIds.add(it.id) }
+            if (added.isNotEmpty()) {
+                searchResults = searchResults + added
+                searchPage = nextPage
+                searchHasMore = pageRes.hasMore
+            } else {
+                searchHasMore = false
+            }
+            loadingMoreSearch = false
         }
     }
 
@@ -379,17 +448,21 @@ fun MusicHomePage(
                 onSearchTextChange = {
                     searchText = it
                     if (it.isBlank()) {
-                        searchResults = emptyList()
-                        searchPlaylists = emptyList()
+                        clearSearch(clearInput = false)
                     }
                 },
                 onSearchSubmit = { runSearch() },
-                onClearSearch = {
-                    searchText = ""
-                    searchResults = emptyList()
-                    searchPlaylists = emptyList()
-                },
+                onClearSearch = { clearSearch(clearInput = true) },
                 searching = searching,
+                searchActiveQuery = searchActiveQuery,
+                hasCompletedSearch = hasCompletedSearch,
+                searchQueriedSources = searchQueriedSources,
+                searchSourceFilter = searchSourceFilter,
+                onSelectSearchSourceFilter = { searchSourceFilter = it },
+                searchPage = searchPage,
+                searchHasMore = searchHasMore,
+                loadingMoreSearch = loadingMoreSearch,
+                onLoadMoreSearch = { loadMoreSearch() },
                 searchResults = searchResults,
                 searchPlaylists = searchPlaylists,
                 searchPlaceholder = searchPlaceholder,
@@ -438,17 +511,21 @@ fun MusicHomePage(
                 onSearchTextChange = {
                     searchText = it
                     if (it.isBlank()) {
-                        searchResults = emptyList()
-                        searchPlaylists = emptyList()
+                        clearSearch(clearInput = false)
                     }
                 },
                 onSearchSubmit = { runSearch() },
-                onClearSearch = {
-                    searchText = ""
-                    searchResults = emptyList()
-                    searchPlaylists = emptyList()
-                },
+                onClearSearch = { clearSearch(clearInput = true) },
                 searching = searching,
+                searchActiveQuery = searchActiveQuery,
+                hasCompletedSearch = hasCompletedSearch,
+                searchQueriedSources = searchQueriedSources,
+                searchSourceFilter = searchSourceFilter,
+                onSelectSearchSourceFilter = { searchSourceFilter = it },
+                searchPage = searchPage,
+                searchHasMore = searchHasMore,
+                loadingMoreSearch = loadingMoreSearch,
+                onLoadMoreSearch = { loadMoreSearch() },
                 searchResults = searchResults,
                 searchPlaylists = searchPlaylists,
                 searchPlaceholder = searchPlaceholder,
@@ -623,20 +700,15 @@ fun MusicHomePage(
                         onValueChange = {
                             searchText = it
                             if (it.isBlank()) {
-                                searchResults = emptyList()
-                                searchPlaylists = emptyList()
+                                clearSearch(clearInput = false)
                             }
                         },
                         onSubmit = { runSearch() },
-                        onClear = {
-                            searchText = ""
-                            searchResults = emptyList()
-                            searchPlaylists = emptyList()
-                        },
+                        onClear = { clearSearch(clearInput = true) },
                         placeholder = "搜歌曲、歌手、专辑",
                         searching = searching,
                         compact = true,
-                        modifier = Modifier.widthIn(min = 120.dp, max = if (mainContentWidthDp >= 1060) 260.dp else 188.dp),
+                        modifier = Modifier.widthIn(min = 160.dp, max = if (mainContentWidthDp >= 1060) 300.dp else 224.dp),
                     )
 
                     // Quick Favorites shortcut
@@ -978,6 +1050,25 @@ internal fun CodaSearchField(
                     .size(18.dp)
                     .clickable(onClick = onClear),
             )
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(CodaTheme.accent)
+                    .clickable {
+                        focus.clearFocus()
+                        onSubmit()
+                    }
+                    .padding(horizontal = if (compact) 9.dp else 12.dp, vertical = if (compact) 4.dp else 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "搜索",
+                    fontSize = if (compact) 11.5.sp else 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }

@@ -226,7 +226,9 @@ actor HGDanmakuClient {
 
     private let session: URLSession
     private var cache: [String: (Date, HGDanmakuResult)] = [:]
+    private var partialCache: [String: (Date, HGDanmakuResult)] = [:]
     private var pending: [String: Task<HGDanmakuResult, Never>] = [:]
+    private var partialWaiters: [String: [@Sendable (HGDanmakuResult) -> Void]] = [:]
 
     init() {
         let cfg = URLSessionConfiguration.ephemeral
@@ -245,23 +247,95 @@ actor HGDanmakuClient {
         return (a, b)
     }
 
-    func fetch(seriesId: String, vid: String, fresh: Bool = false) async -> HGDanmakuResult {
+    /// Returns cached full or page-1 partial danmaku if available in memory.
+    func cached(seriesId: String, vid: String) -> HGDanmakuResult? {
+        let key = seriesId + ":" + vid
+        if let (at, r) = cache[key], Date().timeIntervalSince(at) < (r.error.isEmpty ? 300 : 15) {
+            return r
+        }
+        if let (at, p) = partialCache[key], Date().timeIntervalSince(at) < 60 {
+            return p
+        }
+        return nil
+    }
+
+    /// Background prefetch for upcoming episodes (`i + 1`); joins any in-flight load.
+    func prefetch(seriesId: String, vid: String) {
+        guard HongguoClient.looksSID(seriesId) || seriesId.allSatisfy(\.isNumber), !vid.isEmpty, vid.allSatisfy(\.isNumber) else {
+            return
+        }
+        let key = seriesId + ":" + vid
+        if let (at, r) = cache[key], Date().timeIntervalSince(at) < (r.error.isEmpty ? 300 : 15) { return }
+        if pending[key] != nil { return }
+        let s = session
+        let t = Task {
+            await Self.load(session: s, seriesId: seriesId, vid: vid) { [weak self] partial in
+                Task { await self?.recordPartial(key: key, result: partial) }
+            }
+        }
+        pending[key] = t
+        Task {
+            let r = await t.value
+            self.finishPending(key: key, task: t, result: r)
+        }
+    }
+
+    private func recordPartial(key: String, result: HGDanmakuResult) {
+        partialCache[key] = (Date(), result)
+        let waiters = partialWaiters.removeValue(forKey: key) ?? []
+        for cb in waiters { cb(result) }
+    }
+
+    private func finishPending(key: String, task: Task<HGDanmakuResult, Never>, result: HGDanmakuResult) {
+        if pending[key] == task { pending[key] = nil }
+        partialCache[key] = nil
+        partialWaiters[key] = nil
+        cache[key] = (Date(), result)
+        if cache.count > 64, let oldest = cache.min(by: { $0.value.0 < $1.value.0 })?.key { cache[oldest] = nil }
+    }
+
+    func fetch(
+        seriesId: String,
+        vid: String,
+        fresh: Bool = false,
+        onPartial: (@Sendable (HGDanmakuResult) -> Void)? = nil
+    ) async -> HGDanmakuResult {
         guard HongguoClient.looksSID(seriesId) || seriesId.allSatisfy(\.isNumber), !vid.isEmpty, vid.allSatisfy(\.isNumber) else {
             return HGDanmakuResult(items: [], error: "仅红果来源的剧集支持弹幕")
         }
         let key = seriesId + ":" + vid
         if !fresh, let (at, r) = cache[key], Date().timeIntervalSince(at) < (r.error.isEmpty ? 300 : 15) { return r }
-        if let t = pending[key] { return await t.value }
-        let t = Task { await Self.load(session: session, seriesId: seriesId, vid: vid) }
+        if let t = pending[key] {
+            if let onPartial {
+                if let (at, p) = partialCache[key], Date().timeIntervalSince(at) < 60 {
+                    onPartial(p)
+                } else {
+                    partialWaiters[key, default: []].append(onPartial)
+                }
+            }
+            return await t.value
+        }
+        if let onPartial {
+            partialWaiters[key, default: []].append(onPartial)
+        }
+        let s = session
+        let t = Task {
+            await Self.load(session: s, seriesId: seriesId, vid: vid) { [weak self] partial in
+                Task { await self?.recordPartial(key: key, result: partial) }
+            }
+        }
         pending[key] = t
         let r = await t.value
-        pending[key] = nil
-        cache[key] = (Date(), r)
-        if cache.count > 64, let oldest = cache.min(by: { $0.value.0 < $1.value.0 })?.key { cache[oldest] = nil }
+        finishPending(key: key, task: t, result: r)
         return r
     }
 
-    private static func load(session: URLSession, seriesId: String, vid: String) async -> HGDanmakuResult {
+    private static func load(
+        session: URLSession,
+        seriesId: String,
+        vid: String,
+        onPage1: (@Sendable (HGDanmakuResult) -> Void)? = nil
+    ) async -> HGDanmakuResult {
         var collected: [HGDanmaku] = []
         var seen = Set<String>()
         var start: Int64 = 0
@@ -299,6 +373,11 @@ actor HGDanmakuClient {
                 truncated = true
                 if collected.isEmpty { failure = "弹幕接口未返回有效分页，请稍后重试" }
                 break
+            }
+            // Progressive page-1 delivery: emit page 1 immediately before continuing 120ms-spaced pagination.
+            if page == 0, !collected.isEmpty, let onPage1 {
+                let firstBatch = collected.sorted { $0.time < $1.time }
+                onPage1(HGDanmakuResult(items: firstBatch, truncated: false, error: ""))
             }
             start = next
             duration = min(max(duration, start + windowMs), maxWindowMs)

@@ -45,6 +45,11 @@ extension AppControllerPlaybackExt on AppController {
       await openComic(item);
       return;
     }
+    final livePlugin = plugins.where((p) => p.id == item.pluginId && p.type == 'live').firstOrNull;
+    if (livePlugin != null && !livePlugin.hasCap('detail')) {
+      await openMedia(item);
+      return;
+    }
     inspectingActor = null;
     loadingDetail = true;
     detailError = null;
@@ -155,7 +160,7 @@ extension AppControllerPlaybackExt on AppController {
   }
 
   List<(String, String, String)> switchableSourcesFor(String currentPluginId) {
-    return allVideoSources.where((s) => s.$3 != 'comic' && s.$1 != currentPluginId).take(12).toList();
+    return AppController.filterSwitchableSources(allVideoSources, currentPluginId);
   }
 
   String sourceDisplayNameFor(String pluginId) {
@@ -314,7 +319,7 @@ extension AppControllerPlaybackExt on AppController {
       activeDetail = MediaDetail.fromJson(_detailJsonWithItemFallback(detailJson, item));
       _backfillCoverBySid(item.pluginId, item.id, activeDetail!.cover);
       activeLineIndex = 0;
-      final prev = history.where((h) => h.sid == activeDetail!.sid).firstOrNull;
+      final prev = isPlayingLive ? null : history.where((h) => h.sid == activeDetail!.sid).firstOrNull;
       activeEpisodeIndex = prev?.epIndex ?? 0;
       if (activeDetail!.lines.isNotEmpty && activeDetail!.lines.first.episodes.isNotEmpty) {
         final eps = activeDetail!.lines.first.episodes;
@@ -338,6 +343,224 @@ extension AppControllerPlaybackExt on AppController {
     }
   }
 
+  void _clearQueuedNextEpisodeState() {
+    _queuedNextEpisodeIndex = null;
+    _queuedNextLineIndex = null;
+    _queuedNextSid = null;
+    _queuedNextStreamUrl = null;
+    _queuedNextStreamHeaders = const {};
+    _manualPlaylistAdvancePending = false;
+  }
+
+  bool _isQueuedMediaNextInPlaylist() {
+    final pl = videoPlayer.state.playlist;
+    return pl.index >= 0 && pl.index + 1 < pl.medias.length;
+  }
+
+  Future<void> _trimTrailingPlaylistItems() async {
+    try {
+      final pl = videoPlayer.state.playlist;
+      if (pl.index < 0) return;
+      for (int i = pl.medias.length - 1; i > pl.index; i--) {
+        await videoPlayer.remove(i);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _clearQueuedNextEpisode({bool trimPlaylist = false}) async {
+    _clearQueuedNextEpisodeState();
+    if (trimPlaylist) {
+      await _trimTrailingPlaylistItems();
+    }
+  }
+
+  Future<void> _enqueueNextEpisodeIfReady(
+    int gen,
+    String sid,
+    int lineIdx,
+    int nextIdx,
+    PlayResult playRes,
+  ) async {
+    if (_disposed ||
+        gen != _playGen ||
+        activeDetail?.sid != sid ||
+        activeLineIndex != lineIdx ||
+        !settings.autoNextEpisode ||
+        sleepTimerMode == -1 ||
+        floatingVideoActive ||
+        isPlayingLive) {
+      return;
+    }
+    if (_queuedNextSid == sid &&
+        _queuedNextLineIndex == lineIdx &&
+        _queuedNextEpisodeIndex == nextIdx &&
+        _isQueuedMediaNextInPlaylist()) {
+      return;
+    }
+    final firstStream = playRes.streams.firstOrNull;
+    if (firstStream == null || firstStream.playableUrl.isEmpty) return;
+
+    await _trimTrailingPlaylistItems();
+    if (_disposed ||
+        gen != _playGen ||
+        activeDetail?.sid != sid ||
+        activeLineIndex != lineIdx ||
+        !settings.autoNextEpisode ||
+        floatingVideoActive) {
+      return;
+    }
+    try {
+      await videoPlayer.add(_buildVideoMedia(firstStream.playableUrl, firstStream.headers));
+    } catch (_) {
+      return;
+    }
+    if (_disposed ||
+        gen != _playGen ||
+        activeDetail?.sid != sid ||
+        activeLineIndex != lineIdx ||
+        !settings.autoNextEpisode ||
+        floatingVideoActive) {
+      await _trimTrailingPlaylistItems();
+      return;
+    }
+    _queuedNextSid = sid;
+    _queuedNextLineIndex = lineIdx;
+    _queuedNextEpisodeIndex = nextIdx;
+    _queuedNextStreamUrl = firstStream.playableUrl;
+    _queuedNextStreamHeaders = firstStream.headers;
+  }
+
+  void _commitQueuedEpisodeAdvance({required bool seamless}) {
+    if (_disposed || activeDetail == null || _queuedNextEpisodeIndex == null) return;
+    final detail = activeDetail!;
+    final nextLineIdx = _queuedNextLineIndex ?? activeLineIndex;
+    final nextEpIdx = _queuedNextEpisodeIndex!;
+    final nextSid = _queuedNextSid ?? detail.sid;
+    final nextUrl = _queuedNextStreamUrl;
+    final nextHeaders = _queuedNextStreamHeaders;
+    if (nextSid != detail.sid) {
+      _clearQueuedNextEpisodeState();
+      return;
+    }
+    final stateDurSec = videoPlayer.state.duration.inMilliseconds / 1000.0;
+    final statePosSec = videoPlayer.state.position.inMilliseconds / 1000.0;
+    final prevDurSec = _lastKnownVideoDurationSec > 0
+        ? _lastKnownVideoDurationSec
+        : (stateDurSec > 0 ? stateDurSec : statePosSec);
+
+    if (!AppController.isDirectPluginId(detail.pluginId) && !isPlayingLive) {
+      final prevMs = (prevDurSec * 1000).round();
+      unawaited(
+        _saveCurrentProgress(
+          Duration(milliseconds: prevMs),
+          overrideDurationMs: prevMs > 0 ? prevMs : null,
+          forceCloudReport: true,
+        ),
+      );
+    }
+
+    _clearQueuedNextEpisodeState();
+    _playGen++;
+    final gen = _playGen;
+    _blackScreenWatchdog?.cancel();
+    _openingVideo = false;
+    _awaitingOpenResult = false;
+    _pendingOpenError = null;
+    _retriedFreshPlay = false;
+    _episodeWatchedMs = 0;
+    _episodeWatchTickAt = DateTime.now();
+    _lastProgressSaveAt = null;
+    _lastKnownVideoDurationSec = 0.0;
+
+    activeLineIndex = nextLineIdx;
+    activeEpisodeIndex = nextEpIdx;
+
+    final cacheKey = '$nextSid:$nextLineIdx:$nextEpIdx';
+    final cached = _episodePlayCache[cacheKey];
+    activePlayResult = cached?.result;
+    activeStreamIndex = 0;
+    _activeStreamUrl = nextUrl ?? activePlayResult?.streams.firstOrNull?.playableUrl;
+    _activeStreamHeaders =
+        nextHeaders.isNotEmpty ? nextHeaders : (activePlayResult?.streams.firstOrNull?.headers ?? const {});
+
+    danmakuTransitionSeq++;
+    danmakuLastTransitionSeamless = seamless;
+    danmakuPreviousEpisodeDurationSec = seamless ? prevDurSec : 0.0;
+
+    // Seamless transition: NEVER stop videoPlayer, NEVER clear videoFirstFrameReady, NEVER raise black curtain!
+    videoFirstFrameReady = true;
+    loadingPlayer = false;
+    playerError = null;
+    unawaited(videoPlayer.setRate(effectiveVideoRate).catchError((_) {}));
+    notifyListeners();
+
+    if (!AppController.isDirectPluginId(detail.pluginId) && !isPlayingLive) {
+      unawaited(_saveCurrentProgress(Duration.zero));
+    }
+    if (activePlayResult != null && activePlayResult!.danmaku.isEmpty) {
+      _fetchDanmakuAsyncIfNeeded(gen, detail, nextLineIdx, nextEpIdx);
+    }
+    _schedulePrebufferNextEpisodes(gen);
+  }
+
+  Future<void> seekVideo(Duration target) async {
+    await videoPlayer.seek(target);
+    if (_queuedNextEpisodeIndex != null || _isQueuedMediaNextInPlaylist()) {
+      await _clearQueuedNextEpisode(trimPlaylist: true);
+      if (settings.autoNextEpisode && hasActiveVideo && !floatingVideoActive && !isPlayingLive) {
+        _schedulePrebufferNextEpisodes(_playGen);
+      }
+    }
+  }
+
+  void _fetchDanmakuAsyncIfNeeded(int gen, MediaDetail detail, int lineIdx, int epIdx) {
+    if (core == null || AppController.isDirectPluginId(detail.pluginId)) return;
+    final hasDanmakuCap = plugins.any((p) => p.id == detail.pluginId && p.hasCap('danmaku'));
+    if (!hasDanmakuCap) return;
+    final line = detail.lines.elementAtOrNull(lineIdx);
+    final ep = line?.episodes.elementAtOrNull(epIdx);
+    if (line == null || ep == null) return;
+    final cacheKey = '${detail.sid}:$lineIdx:$epIdx';
+
+    unawaited(() async {
+      try {
+        final dmRes = await core!.invoke('plugin.danmaku', {
+          'pluginId': detail.pluginId,
+          'id': detail.id,
+          'seriesId': detail.id,
+          'episodeId': ep.id,
+          'episodeKey': ep.id,
+          'line': line.name,
+        });
+        if (_disposed || dmRes is! Map) return;
+        final rawItems = (dmRes['items'] as List?) ?? const [];
+        final parsed = rawItems
+            .whereType<Map>()
+            .map((e) => DanmakuItem.fromJson(Map<String, dynamic>.from(e)))
+            .where((d) => d.text.trim().isNotEmpty)
+            .toList();
+        if (parsed.isEmpty) return;
+
+        final cached = _episodePlayCache[cacheKey];
+        if (cached != null) {
+          _episodePlayCache[cacheKey] = _CachedEpisodePlay(
+            cached.result.copyWith(danmaku: parsed),
+            cached.fetchedAt,
+          );
+        }
+        if (gen == _playGen &&
+            activeDetail?.sid == detail.sid &&
+            activeLineIndex == lineIdx &&
+            activeEpisodeIndex == epIdx &&
+            activePlayResult != null &&
+            activePlayResult!.danmaku.isEmpty) {
+          activePlayResult = activePlayResult!.copyWith(danmaku: parsed);
+          notifyListeners();
+        }
+      } catch (_) {}
+    }());
+  }
+
   Future<void> playEpisode(
     int lineIdx,
     int epIdx, {
@@ -351,9 +574,37 @@ extension AppControllerPlaybackExt on AppController {
     final line = detail.lines[lineIdx];
     if (epIdx < 0 || epIdx >= line.episodes.length) return;
 
+    // Fast path: user stepped to i+1 (wheel/down/next button) and i+1 is already queued in mpv playlist!
+    final canUseQueuedNext = !bypassCache &&
+        !forceSoftware &&
+        !isAutoRefresh &&
+        !floatingVideoActive &&
+        !isPlayingLive &&
+        _queuedNextSid == detail.sid &&
+        _queuedNextLineIndex == lineIdx &&
+        _queuedNextEpisodeIndex == epIdx &&
+        _isQueuedMediaNextInPlaylist() &&
+        _resumePositionMs(detail.sid, epIdx) == 0;
+    if (canUseQueuedNext) {
+      _manualPlaylistAdvancePending = true;
+      try {
+        await videoPlayer.next();
+      } catch (_) {
+        _manualPlaylistAdvancePending = false;
+      }
+      if (!_disposed && _queuedNextEpisodeIndex != null && _manualPlaylistAdvancePending) {
+        _manualPlaylistAdvancePending = false;
+        _lastPlaylistIndex = videoPlayer.state.playlist.index;
+        _commitQueuedEpisodeAdvance(seamless: false);
+      }
+      if (_queuedNextEpisodeIndex == null) {
+        return;
+      }
+    }
+
     if (!_openingVideo &&
         !AppController.isDirectPluginId(detail.pluginId) &&
-        activeLiveChannelTitle == null &&
+        !isPlayingLive &&
         (activeLineIndex != lineIdx || activeEpisodeIndex != epIdx)) {
       await _saveCurrentProgress(videoPlayer.state.position, forceCloudReport: true);
     }
@@ -361,6 +612,14 @@ extension AppControllerPlaybackExt on AppController {
     _playGen++;
     final gen = _playGen;
     _blackScreenWatchdog?.cancel();
+    _clearQueuedNextEpisodeState();
+    _lastKnownVideoDurationSec = 0.0;
+    selectedExternalSubtitleUrl = null;
+    subtitlesDisabled = false;
+    pendingNextDrama = null;
+    danmakuTransitionSeq++;
+    danmakuLastTransitionSeamless = false;
+    danmakuPreviousEpisodeDurationSec = 0.0;
     _openingVideo = true;
     _awaitingOpenResult = false;
     _pendingOpenError = null;
@@ -393,9 +652,10 @@ extension AppControllerPlaybackExt on AppController {
     }
 
     final ep = line.episodes[epIdx];
-    final resumeMs = _resumePositionMs(detail.sid, epIdx);
+    final resumeMs = isPlayingLive ? 0 : _resumePositionMs(detail.sid, epIdx);
     try {
       final PlayResult playRes;
+      var skippedDanmaku = false;
       if (detail.pluginId == 'telegram') {
         playRes = PlayResult(
           streams: [StreamItem(name: ep.name, url: ep.id, proxiedUrl: ep.id, format: 'mp4', headers: const {})],
@@ -404,11 +664,13 @@ extension AppControllerPlaybackExt on AppController {
       } else if (cacheValid) {
         playRes = cached.result;
       } else {
+        skippedDanmaku = true;
         final resJson = await core!.invoke('plugin.play', {
           'pluginId': detail.pluginId,
           'id': detail.id,
           'episodeId': ep.id,
           'line': line.name,
+          'skipDanmaku': true,
         }) as Map<String, dynamic>;
         if (_disposed || gen != _playGen) return;
         playRes = PlayResult.fromJson(resJson);
@@ -443,9 +705,10 @@ extension AppControllerPlaybackExt on AppController {
             'episodeCount': line.episodes.length,
             'episodeNames': line.episodes.map((e) => e.name).toList(),
             'isFavorited': isFavorited(detail.sid),
-            'positionMs': resumeMs,
-            'rate': playbackSpeed,
+            'positionMs': isPlayingLive ? 0 : resumeMs,
+            'rate': effectiveVideoRate,
             'isVertical': verticalDramaMode,
+            'isLive': isPlayingLive,
           });
           _schedulePrebufferNextEpisodes(gen);
         } else {
@@ -453,8 +716,9 @@ extension AppControllerPlaybackExt on AppController {
           _pendingOpenError = null;
           await videoPlayer.open(_buildVideoMedia(stream.playableUrl, stream.headers));
           if (_disposed || gen != _playGen) return;
-          await videoPlayer.setRate(playbackSpeed);
-          if (resumeMs > 0) {
+          _lastPlaylistIndex = videoPlayer.state.playlist.index;
+          await videoPlayer.setRate(effectiveVideoRate);
+          if (!isPlayingLive && resumeMs > 0) {
             await Future<void>.delayed(const Duration(milliseconds: 220));
             if (_disposed || gen != _playGen) return;
             try {
@@ -465,10 +729,31 @@ extension AppControllerPlaybackExt on AppController {
           _flushPendingOpenError(gen);
           _checkMarkFirstFrameReady();
           _armBlackScreenWatchdog(gen);
+          if (playRes.subtitles.isNotEmpty && !subtitlesDisabled) {
+            final preferredSub = playRes.subtitles.where((s) => s.lang.toLowerCase().startsWith('zh')).firstOrNull ??
+                playRes.subtitles.first;
+            selectedExternalSubtitleUrl = preferredSub.url;
+            unawaited(
+              videoPlayer
+                  .setSubtitleTrack(
+                    SubtitleTrack.uri(
+                      preferredSub.url,
+                      title: preferredSub.displayLabel,
+                      language: preferredSub.lang,
+                    ),
+                  )
+                  .catchError((_) {}),
+            );
+          }
+          if ((skippedDanmaku || playRes.danmaku.isEmpty) && detail.pluginId != 'telegram') {
+            _fetchDanmakuAsyncIfNeeded(gen, detail, lineIdx, epIdx);
+          }
           // Start warming upcoming episodes in parallel once current stream is opened
           _schedulePrebufferNextEpisodes(gen);
         }
-        await _saveCurrentProgress(Duration(milliseconds: resumeMs));
+        if (!isPlayingLive) {
+          await _saveCurrentProgress(Duration(milliseconds: resumeMs));
+        }
       }
     } catch (e) {
       if (_disposed || gen != _playGen) return;
@@ -510,7 +795,11 @@ extension AppControllerPlaybackExt on AppController {
 
   void _schedulePrebufferNextEpisodes(int gen) {
     final count = settings.prebufferEpisodes.clamp(0, 3);
-    if (count <= 0 || core == null || activeDetail == null || AppController.isDirectPluginId(activeDetail!.pluginId)) {
+    if (isPlayingLive ||
+        count <= 0 ||
+        core == null ||
+        activeDetail == null ||
+        AppController.isDirectPluginId(activeDetail!.pluginId)) {
       return;
     }
     final detail = activeDetail!;
@@ -563,6 +852,9 @@ extension AppControllerPlaybackExt on AppController {
             await core!.invoke('proxy.prefetch', {'url': firstUrl});
           } catch (_) {}
         }
+        if (delta == 1 && playRes != null && settings.autoNextEpisode) {
+          await _enqueueNextEpisodeIfReady(gen, detail.sid, lineIdx, nextIdx, playRes);
+        }
       }
     }());
   }
@@ -572,6 +864,7 @@ extension AppControllerPlaybackExt on AppController {
     if (index < 0 || index >= streams.length) return;
     final gen = ++_playGen;
     _blackScreenWatchdog?.cancel();
+    _clearQueuedNextEpisodeState();
     _openingVideo = true;
     _awaitingOpenResult = false;
     _pendingOpenError = null;
@@ -588,11 +881,13 @@ extension AppControllerPlaybackExt on AppController {
       _awaitingOpenResult = true;
       await videoPlayer.open(_buildVideoMedia(s.playableUrl, s.headers));
       if (_disposed || gen != _playGen) return;
-      await videoPlayer.setRate(playbackSpeed);
+      _lastPlaylistIndex = videoPlayer.state.playlist.index;
+      await videoPlayer.setRate(effectiveVideoRate);
       _openingVideo = false;
       _flushPendingOpenError(gen);
       _checkMarkFirstFrameReady();
       _armBlackScreenWatchdog(gen);
+      _schedulePrebufferNextEpisodes(gen);
     } catch (e) {
       _openingVideo = false;
       playerBuffering = false;
@@ -778,6 +1073,312 @@ extension AppControllerPlaybackExt on AppController {
   void togglePlayerDrawer() {
     playerDrawerOpen = !playerDrawerOpen;
     notifyListeners();
+  }
+
+  // ==================== Player P0 Controls: Seasons, Sleep Timer, Aspect, Tracks, HUD & Auto-Continue ====================
+
+  BoxFit get videoBoxFit => videoFillMode ? BoxFit.cover : BoxFit.contain;
+
+  void toggleVideoFillMode([bool? fill]) {
+    final next = fill ?? !videoFillMode;
+    if (videoFillMode == next) return;
+    videoFillMode = next;
+    notifyListeners();
+  }
+
+  void toggleTechHud([bool? show]) {
+    final next = show ?? !showTechHud;
+    if (showTechHud == next) return;
+    showTechHud = next;
+    notifyListeners();
+  }
+
+  Future<Map<String, String>> readMpvTechInfo() async {
+    final out = <String, String>{};
+    final platform = videoPlayer.platform;
+    if (platform is! NativePlayer) return out;
+    const keys = [
+      'video-codec',
+      'width',
+      'height',
+      'estimated-vf-fps',
+      'hwdec-current',
+      'video-bitrate',
+      'demuxer-cache-duration',
+      'audio-codec-name',
+    ];
+    for (final k in keys) {
+      try {
+        final v = await platform.getProperty(k);
+        if (v.trim().isNotEmpty) {
+          out[k] = v.trim();
+        }
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  Future<void> selectAudioTrack(AudioTrack track) async {
+    try {
+      await videoPlayer.setAudioTrack(track);
+      notifyListeners();
+      showToast('音轨已切换：${track.title ?? track.language ?? track.id}');
+    } catch (e) {
+      showToast('切换音轨失败：$e');
+    }
+  }
+
+  Future<void> selectEmbeddedSubtitleTrack(SubtitleTrack track) async {
+    try {
+      selectedExternalSubtitleUrl = null;
+      subtitlesDisabled = track == SubtitleTrack.no();
+      await videoPlayer.setSubtitleTrack(track);
+      notifyListeners();
+      if (subtitlesDisabled) {
+        showToast('字幕已关闭');
+      } else {
+        showToast('字幕已切换：${track.title ?? track.language ?? track.id}');
+      }
+    } catch (e) {
+      showToast('切换字幕失败：$e');
+    }
+  }
+
+  Future<void> selectExternalSubtitle(SubtitleItem item) async {
+    try {
+      selectedExternalSubtitleUrl = item.url;
+      subtitlesDisabled = false;
+      await videoPlayer.setSubtitleTrack(
+        SubtitleTrack.uri(item.url, title: item.displayLabel, language: item.lang),
+      );
+      notifyListeners();
+      showToast('已加载外挂字幕：${item.displayLabel}');
+    } catch (e) {
+      showToast('加载外挂字幕失败：$e');
+    }
+  }
+
+  Future<void> disableSubtitles() async {
+    await selectEmbeddedSubtitleTrack(SubtitleTrack.no());
+  }
+
+  String _formatSleepCountdown(Duration rem) {
+    final totalSec = rem.inSeconds.clamp(0, 86400);
+    final m = (totalSec ~/ 60).toString().padLeft(2, '0');
+    final s = (totalSec % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  void setSleepTimer(int minutes, {bool silent = false}) {
+    _sleepTimerTick?.cancel();
+    _sleepTimerTick = null;
+    if (minutes == 0) {
+      final wasEndOfEp = sleepTimerMode == -1;
+      sleepTimerMode = 0;
+      sleepTimerEndsAt = null;
+      sleepTimerLabelNotifier.value = null;
+      if (wasEndOfEp && settings.autoNextEpisode && hasActiveVideo && !floatingVideoActive && !isPlayingLive) {
+        _schedulePrebufferNextEpisodes(_playGen);
+      }
+      notifyListeners();
+      if (!silent) showToast('已关闭定时关闭');
+      return;
+    }
+    if (minutes == -1) {
+      sleepTimerMode = -1;
+      sleepTimerEndsAt = null;
+      sleepTimerLabelNotifier.value = '本集播完';
+      unawaited(_clearQueuedNextEpisode(trimPlaylist: true));
+      notifyListeners();
+      if (!silent) showToast('已设定时：本集播完自动暂停');
+      return;
+    }
+    sleepTimerMode = minutes;
+    sleepTimerEndsAt = DateTime.now().add(Duration(minutes: minutes));
+    sleepTimerLabelNotifier.value = _formatSleepCountdown(Duration(minutes: minutes));
+    _sleepTimerTick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_disposed || sleepTimerEndsAt == null) {
+        _sleepTimerTick?.cancel();
+        return;
+      }
+      final rem = sleepTimerEndsAt!.difference(DateTime.now());
+      if (rem <= Duration.zero) {
+        _sleepTimerTick?.cancel();
+        _sleepTimerTick = null;
+        sleepTimerMode = 0;
+        sleepTimerEndsAt = null;
+        sleepTimerLabelNotifier.value = null;
+        unawaited(videoPlayer.pause().catchError((_) {}));
+        unawaited(musicPlayer.pause().catchError((_) {}));
+        showToast('定时关闭已触发，已暂停播放');
+        notifyListeners();
+      } else {
+        sleepTimerLabelNotifier.value = _formatSleepCountdown(rem);
+      }
+    });
+    notifyListeners();
+    if (!silent) showToast('已设定时：$minutes 分钟后暂停播放');
+  }
+
+  Future<void> switchPlayerSeason(MediaItem season) async {
+    if (activeDetail != null && activeDetail!.id == season.id && activeDetail!.pluginId == season.pluginId) {
+      return;
+    }
+    dismissNextDramaOverlay(rememberSkipped: false);
+    await openMedia(season);
+  }
+
+  void dismissNextDramaOverlay({bool rememberSkipped = true}) {
+    final cur = pendingNextDrama;
+    if (cur == null) return;
+    if (rememberSkipped) {
+      _skippedNextDramaSids.add(cur.item.sid);
+    }
+    pendingNextDrama = null;
+    notifyListeners();
+  }
+
+  Future<void> playPendingNextDrama() async {
+    final rec = pendingNextDrama;
+    if (rec == null) return;
+    pendingNextDrama = null;
+    notifyListeners();
+    await openMedia(rec.item);
+  }
+
+  Future<void> _triggerFinaleAutoContinue(MediaDetail finishedDetail) async {
+    if (_disposed || _resolvingNextDrama || pendingNextDrama != null || isPlayingLive) return;
+    if (!settings.autoContinueNextDrama || sleepTimerMode == -1) return;
+    _resolvingNextDrama = true;
+    try {
+      final rec = await resolveNextDramaRecommendation(finishedDetail);
+      if (_disposed || activeDetail?.sid != finishedDetail.sid || sleepTimerMode == -1) return;
+      if (rec != null) {
+        pendingNextDrama = rec;
+        notifyListeners();
+      }
+    } finally {
+      _resolvingNextDrama = false;
+    }
+  }
+
+  /// 3-tier finale recommendation resolver:
+  /// Tier 1: Next season in `detail.seasons` (or same-plugin search matching `baseTitle` + higher season number).
+  /// Tier 2: `detail.recommendations` or same-plugin pool from home/discover/filter (excluding current id & watched).
+  /// Tier 3: First unseen item from same-plugin hot/home feed.
+  Future<NextDramaRecommendation?> resolveNextDramaRecommendation(MediaDetail current) async {
+    final watchedSids = history
+        .where((h) => h.dur > 0 && h.sec / h.dur >= 0.90)
+        .map((h) => h.sid)
+        .toSet();
+    bool allowed(MediaItem m) =>
+        m.id.isNotEmpty &&
+        m.id != current.id &&
+        !watchedSids.contains(m.sid) &&
+        !_skippedNextDramaSids.contains(m.sid);
+
+    // Tier 1a: Next season from `detail.seasons`
+    final seasons = SeasonParser.sorted(current.seasons);
+    if (seasons.length > 1) {
+      final idx = seasons.indexWhere((s) => s.id == current.id);
+      if (idx >= 0) {
+        for (final s in seasons.skip(idx + 1)) {
+          if (s.id != current.id && !_skippedNextDramaSids.contains(s.sid)) {
+            return NextDramaRecommendation(item: s, tier: 1);
+          }
+        }
+      } else {
+        final curInfo = SeasonParser.parse(current.title);
+        final nextSeason = seasons
+            .where((s) => s.id != current.id && !_skippedNextDramaSids.contains(s.sid) && SeasonParser.parse(s.title).number > curInfo.number)
+            .firstOrNull;
+        if (nextSeason != null) {
+          return NextDramaRecommendation(item: nextSeason, tier: 1);
+        }
+      }
+    }
+
+    // Tier 1b: Same-plugin search for `baseTitle` matching `currentSeason + 1` when plugin omitted `seasons`
+    if (seasons.length <= 1 && core != null && !AppController.isDirectPluginId(current.pluginId)) {
+      final hasSearch = plugins.any((p) => p.id == current.pluginId && p.hasCap('search'));
+      final curInfo = SeasonParser.parse(current.title);
+      final base = SeasonParser.baseTitle(current.title);
+      final normBase = SeasonParser.normalizeBase(current.title);
+      if (hasSearch && base.isNotEmpty) {
+        try {
+          final res = await core!.invoke('plugin.search', {
+            'keyword': base,
+            'pluginId': current.pluginId,
+            'page': 1,
+          }) as Map<String, dynamic>;
+          final items = ((res['items'] as List?) ?? const [])
+              .whereType<Map>()
+              .map((e) => MediaItem.fromJson(Map<String, dynamic>.from(e)))
+              .where((m) => m.id != current.id && !_skippedNextDramaSids.contains(m.sid))
+              .toList();
+          final nextCandidates = items.where((m) {
+            final mi = SeasonParser.parse(m.title);
+            return SeasonParser.normalizeBase(m.title) == normBase && mi.number > curInfo.number;
+          }).toList()
+            ..sort((a, b) => SeasonParser.parse(a.title).number.compareTo(SeasonParser.parse(b.title).number));
+          if (nextCandidates.isNotEmpty) {
+            return NextDramaRecommendation(item: nextCandidates.first, tier: 1);
+          }
+        } catch (_) {}
+      }
+    }
+
+    // Tier 2a: `detail.recommendations`
+    final detailRec = current.recommendations.where(allowed).firstOrNull;
+    if (detailRec != null) {
+      return NextDramaRecommendation(item: detailRec, tier: 2);
+    }
+
+    // Tier 2b: Same-plugin pool from current home/discover/filter items (prefer tag overlap)
+    final seenIds = <String>{current.id};
+    final samePluginPool = <MediaItem>[];
+    for (final m in [...homeItems, ...discoverRankItems, ...filterItems]) {
+      if (m.pluginId == current.pluginId && seenIds.add(m.id)) {
+        samePluginPool.add(m);
+      }
+    }
+    final allowedPool = samePluginPool.where(allowed).toList();
+    if (allowedPool.isNotEmpty) {
+      final curTags = current.tags.toSet();
+      if (curTags.isNotEmpty) {
+        final tagged = allowedPool.where((m) => m.tags.any(curTags.contains)).toList()
+          ..sort(
+            (a, b) => b.tags.where(curTags.contains).length.compareTo(a.tags.where(curTags.contains).length),
+          );
+        if (tagged.isNotEmpty) {
+          return NextDramaRecommendation(item: tagged.first, tier: 2);
+        }
+      }
+      return NextDramaRecommendation(item: allowedPool.first, tier: 2);
+    }
+
+    // Tier 3: First unseen item from same-plugin hot/home list (fetch home if local pool empty)
+    if (samePluginPool.isNotEmpty) {
+      final fallback = samePluginPool.where((m) => !_skippedNextDramaSids.contains(m.sid)).firstOrNull;
+      if (fallback != null) {
+        return NextDramaRecommendation(item: fallback, tier: 3);
+      }
+    }
+    if (core != null && !AppController.isDirectPluginId(current.pluginId)) {
+      try {
+        final res = await core!.invoke('plugin.home', {'pluginId': current.pluginId}) as Map<String, dynamic>;
+        final items = ((res['items'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => MediaItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+        final pick = items.where(allowed).firstOrNull ??
+            items.where((m) => m.id != current.id && !_skippedNextDramaSids.contains(m.sid)).firstOrNull;
+        if (pick != null) {
+          return NextDramaRecommendation(item: pick, tier: 3);
+        }
+      } catch (_) {}
+    }
+    return null;
   }
 
   void setComicDualPage(bool dual) {
@@ -968,7 +1569,7 @@ extension AppControllerPlaybackExt on AppController {
   /// Saved position of this episode, or 0 when it should start over. Nearly finished episodes
   /// and live channels never resume.
   int _resumePositionMs(String sid, int epIdx) {
-    if (activeLiveChannelTitle != null) return 0;
+    if (isPlayingLive) return 0;
     final saved = history.where((h) => h.sid == sid && h.epIndex == epIdx).firstOrNull;
     if (saved == null) return 0;
     final ms = (saved.sec * 1000).round();
@@ -986,7 +1587,7 @@ extension AppControllerPlaybackExt on AppController {
 
   Future<void> _saveCurrentProgress(Duration pos, {int? overrideDurationMs, bool forceCloudReport = false}) async {
     final detail = activeDetail;
-    if (core == null || detail == null || AppController.isDirectPluginId(detail.pluginId)) {
+    if (isPlayingLive || core == null || detail == null || AppController.isDirectPluginId(detail.pluginId)) {
       return;
     }
     final lineIdx = activeLineIndex;

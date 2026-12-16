@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io::Read;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, Semaphore};
@@ -533,6 +533,7 @@ pub struct ProxyServer {
     direct_client: reqwest::Client,
     tg_handler: Arc<RwLock<Option<Arc<dyn TgMediaHandler>>>>,
     jar_handler: Arc<RwLock<Option<Arc<dyn JarProxyHandler>>>>,
+    hls_ad_filter: Arc<AtomicBool>,
 }
 
 fn build_proxy_upstream_client() -> Result<reqwest::Client, String> {
@@ -592,6 +593,7 @@ impl ProxyServer {
             direct_client,
             tg_handler: Arc::new(RwLock::new(None)),
             jar_handler: Arc::new(RwLock::new(None)),
+            hls_ad_filter: Arc::new(AtomicBool::new(true)),
         };
 
         let app = Router::new()
@@ -811,6 +813,28 @@ impl ProxyServer {
     pub fn original_url_for_proxied(&self, proxied: &str) -> Option<String> {
         let token = extract_image_token(proxied)?;
         self.image_tickets.read().peek(&token).map(|t| t.url.clone())
+    }
+
+    pub fn set_hls_ad_filter(&self, enabled: bool) {
+        let prev = self.hls_ad_filter.swap(enabled, Ordering::Relaxed);
+        if prev != enabled {
+            self.hls_cache.write().clear();
+        }
+    }
+
+    pub fn hls_ad_filter_enabled(&self) -> bool {
+        self.hls_ad_filter.load(Ordering::Relaxed)
+    }
+
+    pub fn clear_image_cache(&self) -> (usize, usize) {
+        let mut cache = self.image_cache.write();
+        let items = cache.entries.len();
+        let bytes = cache.total_bytes;
+        cache.entries.clear();
+        cache.total_bytes = 0;
+        drop(cache);
+        self.image_dedup.write().clear();
+        (items, bytes)
     }
 
     pub fn clear_prefetch_caches(&self) {
@@ -1273,8 +1297,15 @@ impl ProxyServer {
                     cached
                 } else if let Some(ref inline) = ticket.inline_manifest {
                     if let Ok(base_url) = Url::parse(&ticket.url) {
-                        let rw =
-                            rewrite_m3u8(inline, &base_url, srv.port, &token, effective_hls_key.as_deref());
+                        let rw = rewrite_m3u8(
+                            inline,
+                            &base_url,
+                            srv.port,
+                            &token,
+                            effective_hls_key.as_deref(),
+                            srv.hls_ad_filter_enabled(),
+                            srv.log_sink.as_ref(),
+                        );
                         srv.hls_cache.write().insert(token.clone(), rw.clone());
                         rw
                     } else {
@@ -1309,7 +1340,15 @@ impl ProxyServer {
                     if !looks_like_hls_playlist(&text) {
                         return;
                     }
-                    let rw = rewrite_m3u8(&text, &final_url, srv.port, &token, effective_hls_key.as_deref());
+                    let rw = rewrite_m3u8(
+                        &text,
+                        &final_url,
+                        srv.port,
+                        &token,
+                        effective_hls_key.as_deref(),
+                        srv.hls_ad_filter_enabled(),
+                        srv.log_sink.as_ref(),
+                    );
                     if hls_playlist_cacheable(&text) {
                         srv.hls_cache.write().insert(token.clone(), rw.clone());
                     }
@@ -1653,7 +1692,15 @@ async fn handle_stream(
     // Case 0: Inline pre-resolved HLS manifest (avoids redundant upstream fetch)
     if let Some(ref inline) = ticket.inline_manifest {
         if let Ok(base_url) = Url::parse(&ticket.url) {
-            let rewritten = rewrite_m3u8(inline, &base_url, srv.port, &token, effective_hls_key.as_deref());
+            let rewritten = rewrite_m3u8(
+                inline,
+                &base_url,
+                srv.port,
+                &token,
+                effective_hls_key.as_deref(),
+                srv.hls_ad_filter_enabled(),
+                srv.log_sink.as_ref(),
+            );
             srv.clear_stream_error(&token);
             return Response::builder()
                 .status(StatusCode::OK)
@@ -1756,7 +1803,15 @@ async fn handle_stream(
                 .body(Body::from(detail))
                 .unwrap();
         }
-        let rewritten = rewrite_m3u8(&text, &final_url, srv.port, &token, effective_hls_key.as_deref());
+        let rewritten = rewrite_m3u8(
+            &text,
+            &final_url,
+            srv.port,
+            &token,
+            effective_hls_key.as_deref(),
+            srv.hls_ad_filter_enabled(),
+            srv.log_sink.as_ref(),
+        );
         if hls_playlist_cacheable(&text) {
             srv.hls_cache.write().insert(token.clone(), rewritten.clone());
         }
@@ -2066,8 +2121,15 @@ async fn handle_stream(
                 };
                 let text = String::from_utf8_lossy(&decoded);
                 if text.contains("#EXTM3U") {
-                    let rewritten =
-                        rewrite_m3u8(&text, &final_url, srv.port, &token, effective_hls_key.as_deref());
+                    let rewritten = rewrite_m3u8(
+                        &text,
+                        &final_url,
+                        srv.port,
+                        &token,
+                        effective_hls_key.as_deref(),
+                        srv.hls_ad_filter_enabled(),
+                        srv.log_sink.as_ref(),
+                    );
                     srv.clear_stream_error(&token);
                     return Response::builder()
                         .status(StatusCode::OK)
@@ -2318,7 +2380,15 @@ async fn handle_segment(
                     .body(Body::from(detail))
                     .unwrap();
             }
-            let rewritten = rewrite_m3u8(&text, &final_url, srv.port, &token, effective_hls_key.as_deref());
+            let rewritten = rewrite_m3u8(
+                &text,
+                &final_url,
+                srv.port,
+                &token,
+                effective_hls_key.as_deref(),
+                srv.hls_ad_filter_enabled(),
+                srv.log_sink.as_ref(),
+            );
             srv.clear_stream_error(&token);
             return Response::builder()
                 .status(status)
@@ -2707,10 +2777,43 @@ fn is_playlist_segment_url(url: &str) -> bool {
     url.to_ascii_lowercase().contains(".m3u8")
 }
 
-fn rewrite_m3u8(text: &str, base: &Url, port: u16, token: &str, hls_key_override: Option<&str>) -> String {
-    let mut out = String::with_capacity(text.len() + 256);
+fn rewrite_m3u8(
+    text: &str,
+    base: &Url,
+    port: u16,
+    token: &str,
+    hls_key_override: Option<&str>,
+    ad_filter_enabled: bool,
+    log_sink: Option<&LogSink>,
+) -> String {
+    let filtered_owned: Option<String> = if ad_filter_enabled {
+        let res = crate::hls_ad_filter::filter(text, base);
+        if res.removed > 0 {
+            if let Some(sink) = log_sink {
+                sink(
+                    "proxy",
+                    "INFO",
+                    &format!(
+                        "HLS 去广告 ({})：移除 {} 个分片 / {:.1}s [{}]",
+                        base.host_str().unwrap_or(""),
+                        res.removed,
+                        res.removed_seconds,
+                        res.reasons.join(", ")
+                    ),
+                );
+            }
+            Some(res.text)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let effective_text = filtered_owned.as_deref().unwrap_or(text);
+
+    let mut out = String::with_capacity(effective_text.len() + 256);
     let mut expect_playlist = false;
-    for raw_line in text.lines() {
+    for raw_line in effective_text.lines() {
         let line = raw_line.trim();
         if line.is_empty() {
             continue;
@@ -2963,7 +3066,7 @@ mod tests {
 variant/720p_stream?token=abc
 ";
         let base = Url::parse("https://vod.sooplive.co.kr/hls/master.m3u8").unwrap();
-        let out = rewrite_m3u8(master, &base, 59080, "tok123", None);
+        let out = rewrite_m3u8(master, &base, 59080, "tok123", None, true, None);
         assert!(out.contains("http://127.0.0.1:59080/seg/tok123?u="));
         assert!(
             out.contains("&pl=1"),
@@ -2979,7 +3082,7 @@ variant/720p_stream?token=abc
 seg001.m4s
 ";
         let media_base = Url::parse("https://vod.sooplive.co.kr/hls/variant/720p.m3u8").unwrap();
-        let out_media = rewrite_m3u8(media, &media_base, 59080, "tok123", None);
+        let out_media = rewrite_m3u8(media, &media_base, 59080, "tok123", None, true, None);
         assert!(
             out_media.contains("#EXT-X-MAP:URI=\"http://127.0.0.1:59080/seg/tok123?u="),
             "EXT-X-MAP must be proxied:\n{out_media}"
@@ -3487,6 +3590,8 @@ seg001.m4s
             &base,
             1234,
             "tok",
+            None,
+            true,
             None,
         );
         assert!(out.contains("/seg/tok?u=") && out.contains("&pl=1"), "{out}");

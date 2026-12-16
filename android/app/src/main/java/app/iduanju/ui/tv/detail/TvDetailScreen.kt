@@ -205,7 +205,10 @@ private const val POSTER_WIDTH_DP = 176
 
 @Composable
 private fun DetailMeta(d: HGSeriesDetail) {
-    val parts = listOfNotNull("全${d.totalEps}集", d.author.takeIf { it.isNotBlank() }, d.hotText.takeIf { it.isNotBlank() })
+    val countLabel = if (d.isLive) {
+        if (d.episodes.size > 1) "共 ${d.episodes.size} 个频道" else "正在直播"
+    } else "全${d.totalEps}集"
+    val parts = listOfNotNull(countLabel, d.author.takeIf { it.isNotBlank() }, d.hotText.takeIf { it.isNotBlank() })
     Text(parts.joinToString(" · "), color = IdjThemeColors.secondary, fontSize = TvDimens.textMeta)
     val favorites = if (d.favoriteCount > 0) "${app.iduanju.ui.home.HomeFmt.count(d.favoriteCount)}收藏" else null
     val stats = listOfNotNull(d.episodeLabel.takeIf { it.isNotBlank() }, favorites)
@@ -216,13 +219,27 @@ private fun DetailMeta(d: HGSeriesDetail) {
 @Composable
 private fun DetailActions(d: HGSeriesDetail, progress: app.iduanju.data.WatchProgress?, onPlay: (Int) -> Unit) {
     val resume = tvResumeTarget(d.seriesId, d.totalEps, progress)
+    val liveStartEp = if (d.isLive) {
+        val eps = d.episodes
+        (progress?.let { eps.getOrNull(app.iduanju.core.hongguo.LiveChannelKey(it.episodeNumber, it.episodeGroup, it.episodeTitle).find(eps))?.ep }
+            ?: eps.firstOrNull()?.ep ?: 1)
+    } else resume.episode
+    val playLabel = if (d.isLive) "观看直播" else resume.label
+    val playFraction = if (d.isLive) 0f else (progress?.fraction ?: 0f)
     val lib = IdjApp.instance.library
     val toast = LocalTvToast.current
     val overlays = LocalTvOverlayHost.current
     var favoriteTick by remember { mutableStateOf(0) }
     val isFavorite = remember(favoriteTick) { lib.isFavorite(d.seriesId) }
     Row(Modifier.padding(vertical = TvDimens.spaceXs), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvDimens.spaceMd)) {
-        PlayButton(resume.label, progress?.fraction ?: 0f) { onPlay(resume.episode) }
+        PlayButton(playLabel, playFraction) {
+            if (d.isLive) {
+                d.episodes.firstOrNull { it.ep == liveStartEp }?.let { ep ->
+                    Catalog.rememberChannel(d.seriesId, app.iduanju.core.hongguo.LiveChannelKey(liveStartEp, ep.page.orEmpty(), ep.title))
+                }
+            }
+            onPlay(liveStartEp)
+        }
         TvIconButton(key = FAVORITE_KEY, icon = if (isFavorite) TvIcon.Heart else TvIcon.HeartOutline, isActive = isFavorite, size = ActionSize, zone = ACTIONS_ZONE, onClick = {
             lib.toggleFavorite(d.seriesId, d.title, d.cover)
             favoriteTick++
@@ -264,14 +281,20 @@ private fun IntroBody(desc: String) {
 private fun DetailEpisodes(d: HGSeriesDetail, memory: app.iduanju.ui.tv.focus.TvPageMemory, onPlay: (String?, Int) -> Unit) {
     val progress = IdjApp.instance.library.progress(d.seriesId)
     val lines = remember(d) { tvEpisodeLines(d) }
+    if (d.isLive && lines.size <= 1 && d.episodes.size <= 1) return
     val picker = TvMemory.stateOf(memory, "picker") { androidx.compose.runtime.mutableStateOf(defaultPickerState(d, progress?.episodeNumber ?: 0, IdjApp.instance.library.preferredLine(d.seriesId))) }
     val total = lines.sumOf { it.episodes.size }.let { if (d.totalEps > 0) d.totalEps else it }
     Column(Modifier.padding(top = TvDimens.spaceXxl), verticalArrangement = Arrangement.spacedBy(TvDimens.spaceMd)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TvSectionTitle("全部选集（$total）", Modifier.weight(1f))
-            Text(progress?.let { "看到第 ${it.episodeNumber} 集 · " }.orEmpty() + "全${d.totalEps}集", color = IdjThemeColors.secondary, fontSize = TvDimens.textMeta)
+            TvSectionTitle(if (d.isLive) "全部频道（$total）" else "全部选集（$total）", Modifier.weight(1f))
+            if (!d.isLive) {
+                Text(progress?.let { "看到第 ${it.episodeNumber} 集 · " }.orEmpty() + "全${d.totalEps}集", color = IdjThemeColors.secondary, fontSize = TvDimens.textMeta)
+            }
         }
         TvEpisodePicker(lines, picker.value, "detail", progress?.episodeNumber ?: 0, onChange = { picker.value = it }, onPick = { line, ep ->
+            if (d.isLive) {
+                Catalog.rememberChannel(d.seriesId, app.iduanju.core.hongguo.LiveChannelKey(ep.ep, ep.page.orEmpty(), ep.title))
+            }
             onPlay(line.id.takeIf { id -> d.lines.any { it.id == id && it.episodes.isNotEmpty() } }, ep.ep)
         })
         Spacer(Modifier.height(TvDimens.spaceXxl))

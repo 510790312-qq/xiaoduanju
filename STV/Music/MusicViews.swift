@@ -65,6 +65,14 @@ struct MusicHomeView: View {
     @State var searchResults: [MusicTrack] = []
     @State var searchPlaylists: [MusicPlaylist] = []
     @State var searching = false
+    @State var searchPage = 1
+    @State var searchHasMore = false
+    @State var loadingMoreSearch = false
+    @State var hasCompletedSearch = false
+    @State var searchActiveQuery = ""
+    @State var searchQueriedSources = 0
+    @State var searchSourceFilter: String? = nil
+    @State var searchGeneration = 0
     @State var presentedYueqian: YueqianPayload?
     @State var yueqianHook: String = "谁都只得那双手 靠拥抱亦难任你拥有"
     @State var toastText: String?
@@ -77,6 +85,9 @@ struct MusicHomeView: View {
     @State var showImportMF = false
     @State var showNewPlaylistAlert = false
     @State var newPlaylistName = ""
+    @State var pendingDeletePlaylist: MusicPlaylist?
+    @State var renamingPlaylist: MusicPlaylist?
+    @State var renamePlaylistDraft = ""
     @State var editingCookieSource: MusicSourcePref?
     @State var cookieDraft = ""
     @State var openedPlaylist: MusicPlaylist?
@@ -241,6 +252,57 @@ struct MusicHomeView: View {
                 store.createPlaylist(name: newPlaylistName)
                 newPlaylistName = ""
                 showToast("已创建本地歌单")
+            }
+        }
+        .alert(
+            "删除本地歌单",
+            isPresented: Binding(
+                get: { pendingDeletePlaylist != nil },
+                set: { if !$0 { pendingDeletePlaylist = nil } }
+            ),
+            presenting: pendingDeletePlaylist
+        ) { pl in
+            Button("取消", role: .cancel) { pendingDeletePlaylist = nil }
+            Button("删除", role: .destructive) {
+                let name = pl.name
+                store.deletePlaylist(id: pl.id)
+                pendingDeletePlaylist = nil
+                showToast("已删除歌单「\(name)」")
+            }
+        } message: { pl in
+            Text("确定要删除本地歌单「\(pl.name)」吗？歌单内的 \(pl.tracks.count) 首曲目记录将被移除，不会删除已缓存音频。")
+        }
+        .alert(
+            "重命名歌单",
+            isPresented: Binding(
+                get: { renamingPlaylist != nil },
+                set: {
+                    if !$0 {
+                        renamingPlaylist = nil
+                        renamePlaylistDraft = ""
+                    }
+                }
+            ),
+            presenting: renamingPlaylist
+        ) { pl in
+            TextField("歌单名称", text: $renamePlaylistDraft)
+            Button("取消", role: .cancel) {
+                renamingPlaylist = nil
+                renamePlaylistDraft = ""
+            }
+            Button("保存") {
+                let trimmed = renamePlaylistDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    store.renamePlaylist(id: pl.id, name: trimmed)
+                    showToast("已重命名为「\(trimmed)」")
+                }
+                renamingPlaylist = nil
+                renamePlaylistDraft = ""
+            }
+        }
+        .compatOnChange(of: searchText) { next in
+            if next.isEmpty && !searching && (hasCompletedSearch || !searchResults.isEmpty || !searchPlaylists.isEmpty) {
+                clearSearch()
             }
         }
     }
@@ -607,57 +669,8 @@ struct MusicHomeView: View {
                         .padding(.top, 4)
                 }
 
-                if !searchResults.isEmpty || !searchPlaylists.isEmpty {
-                    VStack(alignment: .leading, spacing: 18) {
-                        if !searchPlaylists.isEmpty {
-                            VStack(alignment: .leading, spacing: 12) {
-                                CodaSectionHeader("相关歌单", subtitle: "在线找到 \(searchPlaylists.count) 个歌单", trailing: {
-                                    if searchResults.isEmpty {
-                                        Button("清空") {
-                                            searchResults = []
-                                            searchPlaylists = []
-                                            searchText = ""
-                                        }
-                                        .font(.system(size: 13.5, weight: .medium))
-                                        .foregroundStyle(CodaTheme.accent)
-                                    }
-                                })
-                                .padding(.horizontal, pad)
-
-                                let cardSide: CGFloat = isWideLayout ? 154 : 136
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    LazyHStack(alignment: .top, spacing: 14) {
-                                        ForEach(searchPlaylists) { pl in
-                                            codaPlaylistCoverCard(pl, side: cardSide)
-                                        }
-                                    }
-                                    .padding(.horizontal, pad)
-                                }
-                            }
-                        }
-
-                        if !searchResults.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                CodaSectionHeader("聚合搜索结果", subtitle: "共 \(searchResults.count) 首", trailing: {
-                                    Button("清空") {
-                                        searchResults = []
-                                        searchPlaylists = []
-                                        searchText = ""
-                                    }
-                                    .font(.system(size: 13.5, weight: .medium))
-                                    .foregroundStyle(CodaTheme.accent)
-                                })
-                                LazyVStack(spacing: 0) {
-                                    ForEach(searchResults.prefix(30)) { t in
-                                        MusicTrackRow(track: t, isCurrent: player.currentTrack?.id == t.id) {
-                                            player.play(track: t, in: searchResults, openFull: false)
-                                        }
-                                    }
-                                }
-                            }
-                            .padding(.horizontal, pad)
-                        }
-                    }
+                if isShowingSearchSurface {
+                    codaSearchResultsSurface(edgeToEdge: true)
                 } else if catalogSources.isEmpty {
                     codaEmptySourcesView
                         .padding(.horizontal, pad)
@@ -1045,23 +1058,35 @@ struct MusicHomeView: View {
             .foregroundStyle(CodaTheme.fg(scheme))
             .submitLabel(.search)
             .onSubmit {
-                if subTab == .archive || subTab == .library { subTab = .discover }
-                Task { await runSearch() }
+                triggerSearchSubmit()
             }
 
             if searching {
                 ProgressView().scaleEffect(0.75).tint(CodaTheme.accent)
             } else if !searchText.isEmpty {
                 Button {
-                    searchText = ""
-                    searchResults = []
-                    searchPlaylists = []
+                    clearSearch()
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 14.5))
                         .foregroundStyle(CodaTheme.tertiary(scheme))
                 }
                 .buttonStyle(.plain)
+
+                if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button {
+                        triggerSearchSubmit()
+                    } label: {
+                        Text("搜索")
+                            .font(.system(size: compact ? 12 : 12.5, weight: .semibold))
+                            .foregroundStyle(CodaTheme.onPrimaryCTA(scheme))
+                            .padding(.horizontal, compact ? 10 : 12)
+                            .frame(height: compact ? 26 : 28)
+                            .background(Capsule().fill(CodaTheme.primaryCTA(scheme)))
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .buttonStyle(PressScale(scale: 0.95))
+                }
             }
         }
         .padding(.horizontal, compact ? 12 : 14)

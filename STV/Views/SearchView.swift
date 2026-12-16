@@ -265,7 +265,7 @@ struct SearchView: View {
         ScrollView {
             if gate.searchSources.isEmpty {
                 VStack(spacing: 16) {
-                    DSEmptyState("暂未安装片源插件", systemImage: "puzzlepiece.extension", message: "请前往「我的 → 插件」安装视频或短剧插件后再进行搜索。")
+                    DSEmptyState("暂未安装片源插件", systemImage: "puzzlepiece.extension", message: "请前往「我的 → 插件」安装视频、短剧或直播插件后再进行搜索。")
                     NavigationLink(value: Route.plugins) { PillButtonLabel(title: "前往插件管理") }.buttonStyle(PressScale())
                 }
                 .frame(maxWidth: .infinity)
@@ -796,7 +796,10 @@ struct SearchView: View {
         }
     }
     private func loadHot() async {
-        let candidates = PluginStore.shared.visiblePlugins.filter { $0.enabled && [.video, .shortdrama].contains($0.manifest.type) }
+        let vodCandidates = PluginStore.shared.visiblePlugins.filter { $0.enabled && [.video, .shortdrama].contains($0.manifest.type) }
+        let candidates = !vodCandidates.isEmpty ? vodCandidates : PluginStore.shared.visiblePlugins.filter {
+            $0.enabled && $0.manifest.type == .live && (PluginRuntime.supportsCapability($0.id, "home") || PluginRuntime.supportsCapability($0.id, "category"))
+        }
         let chosen = candidates.first(where: { !$0.manifest.adult && ($0.cachedCategories.contains(where: { $0.id.contains("hot_search") || $0.isRank }) || PluginRuntime.supportsCapability($0.id, "peopleRank")) })
             ?? candidates.first(where: { !$0.manifest.adult })
             ?? candidates.first
@@ -1052,7 +1055,11 @@ private struct SearchSourcePickerSheet: View {
 
     private func categoryName(for s: DramaSource) -> String {
         if let pid = s.pluginID, let p = pluginStore.plugin(pid) {
-            return p.manifest.type == .shortdrama ? "短剧" : "长视频"
+            switch p.manifest.type {
+            case .shortdrama: return "短剧"
+            case .live: return "直播"
+            default: return "长视频"
+            }
         }
         return "内置"
     }
@@ -1074,7 +1081,7 @@ private struct SearchSourcePickerSheet: View {
 
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            ForEach(["全部", "短剧", "长视频"], id: \.self) { cat in
+                            ForEach(["全部", "短剧", "长视频", "直播"], id: \.self) { cat in
                                 let on = categoryFilter == cat
                                 Button {
                                     DS.tick()

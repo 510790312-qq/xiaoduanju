@@ -406,7 +406,7 @@ private fun VodControls(session: PlayerSession, ui: PlayerUi, dims: PlayerDimens
 @Composable
 private fun SkipIntro(session: PlayerSession, enabled: Boolean) {
     // derivedStateOf: recomposes only when the chip appears / disappears, not every tick.
-    val show by remember(session) { derivedStateOf { session.clock.pos < 15_000 && session.clock.dur > 45_000 } }
+    val show by remember(session) { derivedStateOf { !session.live && session.clock.pos < 15_000 && session.clock.dur > 45_000 } }
     if (show) LandChip(Icons.Filled.SkipNext, "跳过片头", null, false, enabled) { session.seekTo(15_000) }
 }
 

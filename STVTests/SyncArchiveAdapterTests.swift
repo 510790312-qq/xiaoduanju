@@ -65,6 +65,79 @@ final class SyncArchiveAdapterTests: XCTestCase {
         XCTAssertEqual(restored.portable?.homePrefs?.homeHidden, [])
     }
 
+    func testBottomTabOrderAndLabelsSyncThreeWayAndEmptyResetPropagates() throws {
+        // Portable-backed keys must stay out of ios:defaults group.
+        XCTAssertFalse(SyncDefaultsKeys.isThreeWay(SourceGate.bottomTabOrderKey))
+        XCTAssertFalse(SyncDefaultsKeys.isThreeWay(SourceGate.bottomTabLabelsKey))
+
+        let custom = Portable.HomePrefs(
+            bottomTabOrder: ["discover", "comic", "home", "telegram", "profile"],
+            bottomTabLabels: ["home": "片库", "comic": "漫展"]
+        )
+        let reset = Portable.HomePrefs(
+            bottomTabOrder: [],
+            bottomTabLabels: [:]
+        )
+
+        // Remote explicit reset propagates over unchanged local custom state.
+        let (afterReset, _) = try plan(
+            local: archive(home: custom, adultUnlocked: false),
+            base: archive(home: custom, adultUnlocked: false),
+            remote: archive(home: reset, adultUnlocked: false)
+        )
+        XCTAssertEqual(afterReset.portable?.homePrefs?.bottomTabOrder, [], "对端恢复默认底栏排序必须同步为空数组")
+        XCTAssertEqual(afterReset.portable?.homePrefs?.bottomTabLabels, [:], "对端清空底栏自定义命名必须同步为空字典")
+
+        // Local customization survives stale remote base and keeps foreign desktop keys intact.
+        let (afterLocalEdit, _) = try plan(
+            local: archive(home: custom, adultUnlocked: false),
+            base: archive(home: reset, adultUnlocked: false),
+            remote: archive(home: reset, adultUnlocked: false)
+        )
+        XCTAssertEqual(afterLocalEdit.portable?.homePrefs?.bottomTabOrder, ["discover", "comic", "home", "telegram", "profile"])
+        XCTAssertEqual(afterLocalEdit.portable?.homePrefs?.bottomTabLabels, ["home": "片库", "comic": "漫展"])
+    }
+
+    @MainActor
+    func testAppBackupExportsEmptyBottomTabsAndRoundtripsForeignKeys() async throws {
+        let gate = SourceGate.shared
+        let origOrder = gate.bottomTabOrder
+        let origLabels = gate.bottomTabLabels
+        defer {
+            gate.resetBottomTabs()
+            if !origOrder.isEmpty { gate.setBottomTabOrder(origOrder) }
+            for (k, v) in origLabels { gate.setBottomTabLabel(v, for: k) }
+        }
+
+        // 1. Empty state must still export explicit [] and {} in portable.homePrefs.
+        gate.resetBottomTabs()
+        let emptyData = try await AppBackup.createBackupData()
+        let emptyArchive = try AppBackup.decodeArchive(emptyData)
+        XCTAssertEqual(emptyArchive.portable?.homePrefs?.bottomTabOrder, [])
+        XCTAssertEqual(emptyArchive.portable?.homePrefs?.bottomTabLabels, [:])
+
+        // 2. Roundtrip custom order + labels including desktop foreign keys ("comic", "telegram").
+        UserDefaults.standard.set(["discover", "comic", "home", "telegram", "profile"], forKey: SourceGate.bottomTabOrderKey)
+        gate.reloadFromDefaults()
+        gate.setBottomTabLabel("追剧", for: "home")
+        gate.setBottomTabLabel("频道", for: "telegram")
+        let customData = try await AppBackup.createBackupData()
+        let customArchive = try AppBackup.decodeArchive(customData)
+        XCTAssertEqual(customArchive.portable?.homePrefs?.bottomTabOrder, ["discover", "comic", "home", "telegram", "profile"])
+        XCTAssertEqual(customArchive.portable?.homePrefs?.bottomTabLabels, ["home": "追剧", "telegram": "频道"])
+
+        // 3. Restore custom backup after resetting local.
+        gate.resetBottomTabs()
+        _ = try await AppBackup.restore(from: customData)
+        XCTAssertEqual(gate.bottomTabOrder, ["discover", "comic", "home", "telegram", "profile"])
+        XCTAssertEqual(gate.bottomTabLabels, ["home": "追剧", "telegram": "频道"])
+
+        // 4. Restore empty backup propagates explicit reset.
+        _ = try await AppBackup.restore(from: emptyData)
+        XCTAssertEqual(gate.bottomTabOrder, [])
+        XCTAssertEqual(gate.bottomTabLabels, [:])
+    }
+
     func testRemoteTombstoneDeletesCMSSiteAndLocalDeletionWritesTombstone() throws {
         let sites = [cms("a"), cms("b")]
         let subs = [Portable.PluginSubItem(url: "https://s1"), Portable.PluginSubItem(url: "https://s2")]

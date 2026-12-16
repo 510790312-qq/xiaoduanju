@@ -225,6 +225,7 @@ extension AppControllerComicMusicExt on AppController {
     if (core == null) return;
     if (loadingMusicHub) return;
     if (musicHubLoaded && !force) return;
+    await refreshLocalMusicPlaylists();
     if (unifiedMusicSources.where((s) => s.enabled).isEmpty) return;
 
     loadingMusicHub = true;
@@ -291,26 +292,114 @@ extension AppControllerComicMusicExt on AppController {
     }
   }
 
+  void clearMusicSearch() {
+    _musicSearchGen++;
+    musicSearchQuery = '';
+    musicSearchPluginId = '';
+    musicSearchPage = 1;
+    musicSearchHasMore = false;
+    loadingMoreMusicSearch = false;
+    hasCompletedMusicSearch = false;
+    musicSearchQueriedSources = 0;
+    searchingMusic = false;
+    musicResults = [];
+    musicSearchPlaylists = [];
+    notifyListeners();
+  }
+
   Future<void> searchMusic(String query, {String pluginId = ''}) async {
     final q = query.trim();
-    if (core == null || q.isEmpty) return;
+    if (q.isEmpty) {
+      clearMusicSearch();
+      return;
+    }
+    if (core == null) return;
+    final gen = ++_musicSearchGen;
     musicSearchQuery = q;
+    musicSearchPluginId = pluginId;
+    musicSearchPage = 1;
+    musicSearchHasMore = false;
+    loadingMoreMusicSearch = false;
+    hasCompletedMusicSearch = false;
+    musicSearchQueriedSources = 0;
+    musicResults = [];
     searchingMusic = true;
     notifyListeners();
-    unawaited(searchMusicPlaylists(q, pluginId: pluginId, limit: 12));
+    unawaited(searchMusicPlaylists(q, pluginId: pluginId, limit: 24));
     try {
       final res = await core!.invoke('music.search', {
         'query': q,
+        'page': 1,
+        'limit': 50,
         if (pluginId.isNotEmpty) 'pluginId': pluginId,
       }) as Map<String, dynamic>;
-      musicResults = ((res['tracks'] as List?) ?? const [])
-          .map((e) => MusicTrack.fromJson(Map<String, dynamic>.from(e as Map)))
+      if (gen != _musicSearchGen) return;
+      final seen = <String>{};
+      final rawList = (res['tracks'] as List?) ?? (res['items'] as List?) ?? const [];
+      musicResults = rawList
+          .whereType<Map>()
+          .map((e) => MusicTrack.fromJson(Map<String, dynamic>.from(e)))
+          .where((t) => seen.add(t.uid))
           .toList();
+      musicSearchHasMore = (res['hasMore'] as bool?) ?? false;
+      musicSearchQueriedSources = (res['queriedSources'] as num?)?.toInt() ?? 0;
+      hasCompletedMusicSearch = true;
     } catch (e) {
+      if (gen != _musicSearchGen) return;
+      hasCompletedMusicSearch = true;
       showToast('搜歌失败：$e');
     } finally {
-      searchingMusic = false;
-      notifyListeners();
+      if (gen == _musicSearchGen) {
+        searchingMusic = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> loadMoreMusicSearch() async {
+    final q = musicSearchQuery.trim();
+    if (core == null ||
+        q.isEmpty ||
+        searchingMusic ||
+        loadingMoreMusicSearch ||
+        !musicSearchHasMore) {
+      return;
+    }
+    final gen = _musicSearchGen;
+    final nextPage = musicSearchPage + 1;
+    loadingMoreMusicSearch = true;
+    notifyListeners();
+    try {
+      final res = await core!.invoke('music.search', {
+        'query': q,
+        'page': nextPage,
+        'limit': 50,
+        if (musicSearchPluginId.isNotEmpty) 'pluginId': musicSearchPluginId,
+      }) as Map<String, dynamic>;
+      if (gen != _musicSearchGen) return;
+      final seen = musicResults.map((t) => t.uid).toSet();
+      final rawList = (res['tracks'] as List?) ?? (res['items'] as List?) ?? const [];
+      final incoming = rawList
+          .whereType<Map>()
+          .map((e) => MusicTrack.fromJson(Map<String, dynamic>.from(e)))
+          .where((t) => seen.add(t.uid))
+          .toList();
+      if (incoming.isNotEmpty) {
+        musicResults = [...musicResults, ...incoming];
+        musicSearchPage = nextPage;
+        musicSearchHasMore = (res['hasMore'] as bool?) ?? false;
+      } else {
+        musicSearchHasMore = false;
+      }
+    } catch (e) {
+      if (gen == _musicSearchGen) {
+        showToast('加载更多歌曲失败：$e');
+      }
+    } finally {
+      if (gen == _musicSearchGen) {
+        loadingMoreMusicSearch = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -665,6 +754,7 @@ extension AppControllerComicMusicExt on AppController {
       ...musicCharts.map((c) => c.tracks),
       ...musicPlaylists.map((p) => p.tracks),
       ...musicCloudPlaylists.map((p) => p.tracks),
+      ...musicLocalPlaylists.map((p) => p.tracks),
     ]) {
       for (final t in list) {
         if ((t.uid == target.uid ||
@@ -713,6 +803,10 @@ extension AppControllerComicMusicExt on AppController {
     if (musicQueue.isEmpty) {
       musicQueueIndex = -1;
       currentTrack = null;
+      musicPosition = Duration.zero;
+      musicDuration = Duration.zero;
+      musicPositionNotifier.value = Duration.zero;
+      musicDurationNotifier.value = Duration.zero;
       musicPlayer.stop();
     } else if (removingCurrent) {
       final nextIdx = index.clamp(0, musicQueue.length - 1);
@@ -740,6 +834,10 @@ extension AppControllerComicMusicExt on AppController {
     musicQueue.clear();
     musicQueueIndex = -1;
     currentTrack = null;
+    musicPosition = Duration.zero;
+    musicDuration = Duration.zero;
+    musicPositionNotifier.value = Duration.zero;
+    musicDurationNotifier.value = Duration.zero;
     musicNowPlayingOpen = false;
     musicPlayer.stop();
     notifyListeners();
@@ -877,6 +975,145 @@ extension AppControllerComicMusicExt on AppController {
     ) as Map<String, dynamic>;
     await refreshSnapshot();
     showToast(res['favorited'] == true ? '已收藏到音乐典藏' : '已移出音乐典藏');
+  }
+
+  List<MusicPlaylist> _parseLocalPlaylistsPayload(dynamic raw) {
+    if (raw is! List) return musicLocalPlaylists;
+    return raw
+        .whereType<Map>()
+        .map((e) => MusicPlaylist.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<void> refreshLocalMusicPlaylists() async {
+    if (core == null) return;
+    try {
+      final res = await core!.invoke('music.local_playlists') as Map<String, dynamic>;
+      musicLocalPlaylists = _parseLocalPlaylistsPayload(res['playlists']);
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<MusicPlaylist?> createLocalMusicPlaylist(
+    String name, {
+    MusicTrack? initialTrack,
+  }) async {
+    final trimmed = name.trim();
+    if (core == null || trimmed.isEmpty) return null;
+    try {
+      final res = await core!.invoke('music.create_playlist', {
+        'name': trimmed,
+        if (initialTrack != null) 'track': initialTrack.toJson(),
+      }) as Map<String, dynamic>;
+      musicLocalPlaylists = _parseLocalPlaylistsPayload(res['playlists']);
+      notifyListeners();
+      final created = res['playlist'] is Map
+          ? MusicPlaylist.fromJson(Map<String, dynamic>.from(res['playlist'] as Map))
+          : musicLocalPlaylists.firstOrNull;
+      showToast(initialTrack != null ? '已创建「$trimmed」并加入歌曲' : '已创建本机歌单「$trimmed」');
+      return created;
+    } catch (e) {
+      showToast('创建歌单失败：$e');
+      return null;
+    }
+  }
+
+  Future<bool> renameLocalMusicPlaylist(String id, String name) async {
+    final trimmed = name.trim();
+    if (core == null || id.isEmpty || trimmed.isEmpty) return false;
+    try {
+      final res = await core!.invoke('music.rename_playlist', {
+        'id': id,
+        'name': trimmed,
+      }) as Map<String, dynamic>;
+      musicLocalPlaylists = _parseLocalPlaylistsPayload(res['playlists']);
+      notifyListeners();
+      showToast('歌单已重命名为「$trimmed」');
+      return true;
+    } catch (e) {
+      showToast('重命名歌单失败：$e');
+      return false;
+    }
+  }
+
+  Future<bool> deleteLocalMusicPlaylist(String id) async {
+    if (core == null || id.isEmpty) return false;
+    try {
+      final res = await core!.invoke('music.delete_playlist', {'id': id}) as Map<String, dynamic>;
+      musicLocalPlaylists = _parseLocalPlaylistsPayload(res['playlists']);
+      notifyListeners();
+      showToast('已删除本机歌单');
+      return true;
+    } catch (e) {
+      showToast('删除歌单失败：$e');
+      return false;
+    }
+  }
+
+  Future<({int added, int skipped, MusicPlaylist? playlist})?> cloneMusicPlaylistToLocal(
+    String name,
+    List<MusicTrack> tracks,
+  ) async {
+    if (core == null) return null;
+    final trimmed = name.trim().isEmpty ? '克隆歌单' : name.trim();
+    try {
+      final res = await core!.invoke('music.clone_playlist', {
+        'name': trimmed,
+        'tracks': tracks.map((t) => t.toJson()).toList(),
+      }) as Map<String, dynamic>;
+      musicLocalPlaylists = _parseLocalPlaylistsPayload(res['playlists']);
+      notifyListeners();
+      final added = (res['added'] as num?)?.toInt() ?? 0;
+      final skipped = (res['skipped'] as num?)?.toInt() ?? 0;
+      final merged = res['merged'] == true;
+      final pl = res['playlist'] is Map
+          ? MusicPlaylist.fromJson(Map<String, dynamic>.from(res['playlist'] as Map))
+          : null;
+      if (merged) {
+        showToast(added > 0 ? '已合并到本机歌单「$trimmed」（新增 $added 首）' : '本机歌单「$trimmed」已包含全部歌曲');
+      } else {
+        showToast('已克隆到本机歌单「$trimmed」（共 $added 首）');
+      }
+      return (added: added, skipped: skipped, playlist: pl);
+    } catch (e) {
+      showToast('克隆歌单失败：$e');
+      return null;
+    }
+  }
+
+  Future<bool> addTrackToLocalPlaylist(String playlistId, MusicTrack track) async {
+    if (core == null || playlistId.isEmpty) return false;
+    try {
+      final res = await core!.invoke('music.add_track_to_playlist', {
+        'playlistId': playlistId,
+        'track': track.toJson(),
+      }) as Map<String, dynamic>;
+      musicLocalPlaylists = _parseLocalPlaylistsPayload(res['playlists']);
+      notifyListeners();
+      final added = res['added'] == true;
+      showToast(added ? '已收藏到本机歌单' : '歌曲已在该本机歌单中');
+      return added;
+    } catch (e) {
+      showToast('加入歌单失败：$e');
+      return false;
+    }
+  }
+
+  Future<bool> removeTrackFromLocalPlaylist(String playlistId, String trackId) async {
+    if (core == null || playlistId.isEmpty || trackId.isEmpty) return false;
+    try {
+      final res = await core!.invoke('music.remove_track_from_playlist', {
+        'playlistId': playlistId,
+        'trackId': trackId,
+      }) as Map<String, dynamic>;
+      musicLocalPlaylists = _parseLocalPlaylistsPayload(res['playlists']);
+      notifyListeners();
+      showToast('已从此歌单移除');
+      return true;
+    } catch (e) {
+      showToast('移除歌曲失败：$e');
+      return false;
+    }
   }
 
   Future<void> addNavidromeNas({

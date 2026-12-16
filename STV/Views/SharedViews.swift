@@ -130,7 +130,12 @@ extension View {
         navigationDestination(for: Route.self) { r in
             ZStack {
                 switch r {
-                case .series(let s): DramaDetailView(series: s)
+                case .series(let s):
+                    if s.source.prefersDirectLivePlay {
+                        VerticalPlayerView(series: s, startIndex: 0)
+                    } else {
+                        DramaDetailView(series: s)
+                    }
                 case .board(let b): BoardListView(board: b)
                 case .play(let s, let i): VerticalPlayerView(series: s, startIndex: i)
                 case .actor(let a): ActorView(actor: a)
@@ -167,7 +172,8 @@ extension View {
                         remoteSource: p.source,
                         remotePlaylistId: p.remoteId,
                         remotePluginId: p.pluginId,
-                        playlistId: p.id
+                        playlistId: p.id,
+                        isLocalPlaylist: !p.isCloud
                     )
                 case .musicDailyRec(let list):
                     MusicDailyRecView(initialTracks: list)

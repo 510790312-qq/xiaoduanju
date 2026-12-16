@@ -165,6 +165,12 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
 
     val cols = LocalLayoutMetrics.current.posterCols
     val full: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
+    val heroVisible by remember(items, showHero, safeSel) { derivedStateOf { showHero && safeSel == 0 && items.size >= 5 } }
+    val heroItems by remember(items, heroVisible) { derivedStateOf { if (heroVisible) items.take(5) else emptyList() } }
+    val gridItems by remember(items, heroVisible) { derivedStateOf { if (heroVisible) items.drop(5) else items.toList() } }
+    val watching by remember(isPrimary, safeSel) {
+        derivedStateOf { if (isPrimary && safeSel == 0) IdjApp.instance.library.continueWatching.take(10) else emptyList() }
+    }
     Box(Modifier.fillMaxSize()) {
         GlassPullToRefresh(
             isRefreshing = refreshing,
@@ -180,16 +186,11 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
                         FeedGridCache.selectedTab[key] = i
                     }
                 }
-                val heroVisible = showHero && safeSel == 0 && items.size >= 5
-                val gridItems = if (heroVisible) items.drop(5) else items
                 if (heroVisible) item("hero", full, "hero") {
-                    PosterHero(cats.getOrNull(safeSel)?.second ?: "", items.take(5), onOpen, horizontalPadding = 0.dp)
+                    PosterHero(cats.getOrNull(safeSel)?.second ?: "", heroItems, onOpen, horizontalPadding = 0.dp)
                 }
-                if (isPrimary && safeSel == 0) {
-                    val watching = IdjApp.instance.library.continueWatching.take(10)
-                    if (watching.isNotEmpty()) item("watching", full, "watching") {
-                        Box(Modifier.padding(vertical = 6.dp)) { ContinueRow(watching, onOpen) }
-                    }
+                if (watching.isNotEmpty()) item("watching", full, "watching") {
+                    Box(Modifier.padding(vertical = 6.dp)) { ContinueRow(watching, onOpen) }
                 }
                 items(gridItems, key = { it.seriesId }, contentType = { "poster" }) {
                     val fog = rememberAdultCoverFog()

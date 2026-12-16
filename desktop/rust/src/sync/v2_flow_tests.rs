@@ -1,8 +1,8 @@
 //! 同步 v2 集成测试：对进程内假 WebDAV 服务做真实增量读写。
 
 use super::base::{load_base, sync_target};
-use super::flow::run_webdav_sync;
-use super::test_support::{cms, phone_archive, temp_store, TempStore, SERIAL};
+use super::flow::{run_webdav_pull, run_webdav_push, run_webdav_sync};
+use super::test_support::{cms, phone_archive, sub, temp_store, TempStore, SERIAL};
 use super::v2_blob::inflate_verified;
 use super::v2_fake_dav::{self, Shared};
 use super::v2_manifest::Manifest;
@@ -25,6 +25,7 @@ pub fn config(url: &str) -> WebDavConfig {
         username: "u".into(),
         password: "p".into(),
         remote_path: "iDuanJu/sync.idjbackup".into(),
+        auto_sync: false,
         last_sync_ms: None,
     }
 }
@@ -330,4 +331,66 @@ async fn v2_sync_with_phone_progress_favorites_cms_music_is_idempotent_and_no_do
     assert_eq!(s.state.history.len(), 3);
     assert_eq!(s.state.favorites.len(), 2);
     assert_eq!(s.state.music_favorites.len(), 1);
+}
+
+#[tokio::test]
+async fn push_only_emits_tombstones_and_pull_only_is_cloud_first_with_baseline() {
+    let _g = SERIAL.lock().await;
+    let t1 = temp_store("v2_push_dev1");
+    let t2 = temp_store("v2_pull_dev2");
+    let (dav, url) = server().await;
+    let cfg = config(&url);
+    let s1 = store_of(&t1);
+    let s2 = store_of(&t2);
+
+    // Device 1 adds two subscriptions and pushes
+    {
+        let mut g = s1.write();
+        g.state.subscriptions.push(sub("alpha", "Alpha"));
+        g.state.subscriptions.push(sub("beta", "Beta"));
+        g.save().unwrap();
+    }
+    run_webdav_push(&s1, &cfg).await.expect("dev1 首次仅上传");
+    assert!(load_base(&t1.store.data_dir, &sync_target(&cfg)).is_some());
+
+    // Device 2 has a different local subscription, then pulls (cloud-first)
+    {
+        let mut g = s2.write();
+        g.state.subscriptions.push(sub("gamma", "Gamma"));
+        g.save().unwrap();
+    }
+    let _ = run_webdav_pull(&s2, &cfg).await.expect("dev2 仅拉取");
+    {
+        let g = s2.read();
+        let names: Vec<&str> = g.state.subscriptions.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"Alpha") && names.contains(&"Beta"));
+    }
+    assert!(
+        load_base(&t2.store.data_dir, &sync_target(&cfg)).is_some(),
+        "pullOnly 完成后必须写入云端基线"
+    );
+
+    // Device 1 removes Beta locally and pushes -> tombstone must propagate to cloud!
+    {
+        let mut g = s1.write();
+        g.state.subscriptions.retain(|s| s.name != "Beta");
+        g.save().unwrap();
+    }
+    run_webdav_push(&s1, &cfg).await.expect("dev1 删除后仅上传");
+    let portable = segment_json(&dav, "portable");
+    let tombstones = portable["configTombstones"]["pluginSubscriptions"]
+        .as_object()
+        .expect("pushOnly 必须写入 pluginSubscriptions 删除记录");
+    assert!(
+        tombstones.contains_key("https://beta.example.com/subscription.json"),
+        "应包含 Beta 的删除记录: {tombstones:?}"
+    );
+
+    // Device 2 pulls again -> Beta is removed!
+    let _ = run_webdav_pull(&s2, &cfg).await.expect("dev2 再次仅拉取");
+    let g2 = s2.read();
+    assert!(
+        !g2.state.subscriptions.iter().any(|s| s.name == "Beta"),
+        "删除记录应在拉取时移除 Beta"
+    );
 }

@@ -70,7 +70,7 @@ class _RankBoardTab extends StatelessWidget {
     final plugins = ctrl.rankCapablePlugins;
     if (plugins.isEmpty) {
       return _EmptyPluginHint(
-        title: '暂未安装视频 / 短剧插件',
+        title: '暂未安装视频 / 短剧 / 直播插件',
         subtitle: '前往「我的 → 插件与订阅」导入插件或订阅链接后即可查看榜单。',
         onAction: () => ctrl.setTab(NavTab.plugins),
       );
@@ -278,8 +278,15 @@ class _RankListRow extends StatelessWidget {
               ClipRRect(
                 borderRadius: BorderRadius.circular(8),
                 child: item.cover.isNotEmpty
-                    ? Image.network(item.cover, width: 46, height: 64, fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => Container(width: 46, height: 64, color: c.surface))
+                    ? Image.network(
+                        item.cover,
+                        width: 46,
+                        height: 64,
+                        cacheWidth: (46 * MediaQuery.devicePixelRatioOf(context)).round(),
+                        fit: BoxFit.cover,
+                        gaplessPlayback: true,
+                        errorBuilder: (_, _, _) => Container(width: 46, height: 64, color: c.surface),
+                      )
                     : Container(width: 46, height: 64, color: c.surface),
               ),
               const SizedBox(width: 12),
@@ -757,8 +764,14 @@ class _PodiumCard extends StatelessWidget {
                 ),
                 child: ClipOval(
                   child: actor.avatar.isNotEmpty
-                      ? Image.network(actor.avatar, fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) => Container(color: c.surface, alignment: Alignment.center, child: Text(actor.name.isNotEmpty ? actor.name[0] : '?')))
+                      ? Image.network(
+                          actor.avatar,
+                          cacheWidth: (avatarSize * MediaQuery.devicePixelRatioOf(context)).round(),
+                          cacheHeight: (avatarSize * MediaQuery.devicePixelRatioOf(context)).round(),
+                          fit: BoxFit.cover,
+                          gaplessPlayback: true,
+                          errorBuilder: (_, _, _) => Container(color: c.surface, alignment: Alignment.center, child: Text(actor.name.isNotEmpty ? actor.name[0] : '?')),
+                        )
                       : Container(color: c.surface, alignment: Alignment.center, child: Text(actor.name.isNotEmpty ? actor.name[0] : '?')),
                 ),
               ),
@@ -811,8 +824,16 @@ class _ActorRankRowTile extends StatelessWidget {
               const SizedBox(width: 8),
               ClipOval(
                 child: actor.avatar.isNotEmpty
-                    ? Image.network(actor.avatar, width: 48, height: 48, fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => Container(width: 48, height: 48, color: c.surface))
+                    ? Image.network(
+                        actor.avatar,
+                        width: 48,
+                        height: 48,
+                        cacheWidth: (48 * MediaQuery.devicePixelRatioOf(context)).round(),
+                        cacheHeight: (48 * MediaQuery.devicePixelRatioOf(context)).round(),
+                        fit: BoxFit.cover,
+                        gaplessPlayback: true,
+                        errorBuilder: (_, _, _) => Container(width: 48, height: 48, color: c.surface),
+                      )
                     : Container(width: 48, height: 48, color: c.surface),
               ),
               const SizedBox(width: 12),

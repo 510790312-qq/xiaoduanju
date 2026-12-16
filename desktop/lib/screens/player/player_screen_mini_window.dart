@@ -7,7 +7,9 @@ extension _PlayerScreenMiniWindowExt on _PlayerScreenState {
     final detail = ctrl.activeDetail;
     final eps = detail?.lines.elementAtOrNull(ctrl.activeLineIndex)?.episodes ?? const [];
     final epNum = ctrl.activeEpisodeIndex + 1;
-    final epBadge = eps.length > 1 ? '第 $epNum/${eps.length} 集' : '选集';
+    final epBadge = ctrl.isPlayingLive
+        ? (eps.length > 1 ? '频道 $epNum/${eps.length}' : '频道')
+        : (eps.length > 1 ? '第 $epNum/${eps.length} 集' : '选集');
     final isFav = detail != null && ctrl.isFavorited(detail.sid);
     final hasPrev = ctrl.activeEpisodeIndex > 0;
     final hasNext = ctrl.activeEpisodeIndex + 1 < eps.length;
@@ -50,7 +52,7 @@ extension _PlayerScreenMiniWindowExt on _PlayerScreenState {
                   key: const ValueKey('idj_video_surface'),
                   controller: ctrl.videoController,
                   controls: NoVideoControls,
-                  fit: BoxFit.cover,
+                  fit: ctrl.videoBoxFit,
                 ),
               ),
 
@@ -69,24 +71,27 @@ extension _PlayerScreenMiniWindowExt on _PlayerScreenState {
                 ),
               ),
 
-              // 2) Full-Width Collision-Free Danmaku in Mini Window (ZERO left/right edge stalling!)
-              if (ctrl.settings.danmakuEnabled &&
-                  ctrl.videoFirstFrameReady &&
-                  (ctrl.activePlayResult?.danmaku.isNotEmpty ?? false))
+              // 2) Full-Width Continuous Virtual Danmaku in Mini Window (never unmounted on episode transition!)
+              if (ctrl.settings.danmakuEnabled)
                 Positioned(
                   top: Platform.isMacOS ? 36 : 42,
                   left: 0,
                   right: 0,
                   height: 112,
                   child: DanmakuOverlay(
-                    items: ctrl.activePlayResult!.danmaku,
+                    key: const ValueKey('danmaku_overlay_mini'),
+                    items: ctrl.activePlayResult?.danmaku ?? const [],
                     player: ctrl.videoPlayer,
                     opacity: ctrl.settings.danmakuOpacity,
                     fontSize: ctrl.settings.danmakuFontSize,
                     topAreaRatio: ctrl.settings.danmakuTopRatio,
                     speed: ctrl.settings.danmakuSpeed,
                     compact: true,
+                    avoidSubtitles: ctrl.settings.danmakuAvoidSubtitles,
                     fontPreset: ctrl.settings.fontPreset,
+                    transitionSeq: ctrl.danmakuTransitionSeq,
+                    isSeamlessAdvance: ctrl.danmakuLastTransitionSeamless,
+                    previousEpisodeDurationSec: ctrl.danmakuPreviousEpisodeDurationSec,
                   ),
                 ),
 
@@ -164,6 +169,17 @@ extension _PlayerScreenMiniWindowExt on _PlayerScreenState {
                                           tooltip: isFav ? '取消收藏' : '收藏',
                                           onTap: () => ctrl.toggleFavorite(detail),
                                         ),
+                                      _MiniClusterIcon(
+                                        icon: ctrl.videoFillMode
+                                            ? Icons.fit_screen_rounded
+                                            : Icons.aspect_ratio_rounded,
+                                        color: ctrl.videoFillMode ? c.accent : Colors.white,
+                                        tooltip: ctrl.videoFillMode ? '适应画面' : '铺满画面',
+                                        onTap: () {
+                                          ctrl.toggleVideoFillMode();
+                                          _showOsd(ctrl.videoFillMode ? '画面：铺满' : '画面：适应');
+                                        },
+                                      ),
                                       Builder(
                                         builder: (_) {
                                           final vol = ctrl.effectiveVideoVolume;
@@ -275,21 +291,50 @@ extension _PlayerScreenMiniWindowExt on _PlayerScreenState {
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      Text(
-                                        detail?.title ?? (ctrl.activeLiveChannelTitle ?? '正在播放'),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.w800,
-                                          shadows: [Shadow(color: Colors.black, blurRadius: 6)],
-                                        ),
+                                      Row(
+                                        children: [
+                                          if (ctrl.isPlayingLive) ...[
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: const Color(0xFFEF4444).withValues(alpha: 0.24),
+                                                borderRadius: BorderRadius.circular(999),
+                                                border: Border.all(
+                                                  color: const Color(0xFFEF4444).withValues(alpha: 0.65),
+                                                ),
+                                              ),
+                                              child: const Text(
+                                                '直播',
+                                                style: TextStyle(
+                                                  color: Colors.white,
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w800,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                          ],
+                                          Expanded(
+                                            child: Text(
+                                              detail?.title ?? (ctrl.activeLiveChannelTitle ?? '正在播放'),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 16,
+                                                fontWeight: FontWeight.w800,
+                                                shadows: [Shadow(color: Colors.black, blurRadius: 6)],
+                                              ),
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                       const SizedBox(height: 2),
                                       Text(
                                         eps.isNotEmpty
-                                            ? '${eps.elementAtOrNull(ctrl.activeEpisodeIndex)?.name ?? "第$epNum集"} · 共${eps.length}集'
+                                            ? (ctrl.isPlayingLive
+                                                ? '${eps.elementAtOrNull(ctrl.activeEpisodeIndex)?.name ?? "直播频道"} · 共${eps.length}个频道'
+                                                : '${eps.elementAtOrNull(ctrl.activeEpisodeIndex)?.name ?? "第$epNum集"} · 共${eps.length}集')
                                             : '小窗置顶放映',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
@@ -400,6 +445,33 @@ extension _PlayerScreenMiniWindowExt on _PlayerScreenState {
                   ),
                 ),
 
+              // 6b) Floating `跳过片头` & Finale Auto-Continue in Mini Window
+              if (_miniSheet == _MiniSheet.none &&
+                  !ctrl.isPlayingLive &&
+                  ctrl.videoFirstFrameReady &&
+                  !ctrl.loadingPlayer &&
+                  ctrl.playerError == null)
+                Positioned(
+                  right: 12,
+                  bottom: 138,
+                  child: _buildSkipIntroOverlay(c, ctrl, compact: true),
+                ),
+              if (ctrl.pendingNextDrama != null)
+                Positioned(
+                  left: 12,
+                  right: 12,
+                  bottom: 126,
+                  child: Center(
+                    child: _NextDramaCountdownCard(
+                      key: ValueKey('mini_next_drama_${ctrl.pendingNextDrama!.item.sid}'),
+                      recommendation: ctrl.pendingNextDrama!,
+                      compact: true,
+                      onPlayNow: ctrl.playPendingNextDrama,
+                      onCancel: ctrl.dismissNextDramaOverlay,
+                    ),
+                  ),
+                ),
+
               // 7) Mobile Slide-Up Sheets inside Mini Window (`EpisodePickerSheet` / `SpeedSheet`)
               if (_miniSheet != _MiniSheet.none && !(_miniSheet == _MiniSheet.rates && ctrl.isPlayingLive))
                 Positioned(left: 0, right: 0, bottom: 0, child: _buildMiniBottomSheet(c, ctrl)),
@@ -418,12 +490,15 @@ extension _PlayerScreenMiniWindowExt on _PlayerScreenState {
     final startIdx = safeGroup * _epGroupSize;
     final endIdx = (startIdx + _epGroupSize).clamp(0, eps.length);
 
+    final sortedSeasons =
+        (detail != null && detail.seasons.length > 1) ? SeasonParser.sorted(detail.seasons) : const <MediaItem>[];
+
     return ClipRRect(
       borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
         child: Container(
-          constraints: BoxConstraints(maxHeight: _miniSheet == _MiniSheet.episodes ? 420 : 210),
+          constraints: BoxConstraints(maxHeight: _miniSheet == _MiniSheet.episodes ? 440 : 210),
           padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
           decoration: BoxDecoration(
             color: const Color(0xE8101014),
@@ -438,7 +513,7 @@ extension _PlayerScreenMiniWindowExt on _PlayerScreenState {
                     Row(
                       children: [
                         Text(
-                          '选集 · 共 ${eps.length} 集',
+                          ctrl.isPlayingLive ? '频道 · 共 ${eps.length} 个' : '选集 · 共 ${eps.length} 集',
                           style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w800),
                         ),
                         const Spacer(),
@@ -449,6 +524,45 @@ extension _PlayerScreenMiniWindowExt on _PlayerScreenState {
                         ),
                       ],
                     ),
+                    if (sortedSeasons.length > 1) ...[
+                      const SizedBox(height: 6),
+                      SizedBox(
+                        height: 30,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: sortedSeasons.length,
+                          separatorBuilder: (_, _) => const SizedBox(width: 6),
+                          itemBuilder: (_, idx) {
+                            final s = sortedSeasons[idx];
+                            final on = s.id == detail?.id;
+                            return GestureDetector(
+                              onTap: on
+                                  ? null
+                                  : () {
+                                      _rebuild(() => _miniSheet = _MiniSheet.none);
+                                      ctrl.switchPlayerSeason(s);
+                                    },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                                decoration: BoxDecoration(
+                                  color: on ? c.accent.withValues(alpha: 0.24) : Colors.white.withValues(alpha: 0.08),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: on ? Border.all(color: c.accent, width: 1) : null,
+                                ),
+                                child: Text(
+                                  SeasonParser.badgeFor(s, sortedSeasons),
+                                  style: TextStyle(
+                                    color: on ? c.accent : Colors.white,
+                                    fontSize: 12,
+                                    fontWeight: on ? FontWeight.w800 : FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
                     if (groupCount > 1) ...[
                       const SizedBox(height: 8),
                       SizedBox(
@@ -492,15 +606,16 @@ extension _PlayerScreenMiniWindowExt on _PlayerScreenState {
                       child: GridView.builder(
                         shrinkWrap: true,
                         itemCount: endIdx - startIdx,
-                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 5,
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: ctrl.isPlayingLive ? 2 : 5,
                           crossAxisSpacing: 8,
                           mainAxisSpacing: 8,
-                          childAspectRatio: 1.45,
+                          childAspectRatio: ctrl.isPlayingLive ? 2.8 : 1.45,
                         ),
                         itemBuilder: (_, offset) {
                           final idx = startIdx + offset;
                           final on = idx == ctrl.activeEpisodeIndex;
+                          final epLabel = ctrl.isPlayingLive ? eps[idx].name : '${idx + 1}';
                           return MouseRegion(
                             cursor: SystemMouseCursors.click,
                             child: GestureDetector(
@@ -510,19 +625,22 @@ extension _PlayerScreenMiniWindowExt on _PlayerScreenState {
                               },
                               child: Container(
                                 alignment: Alignment.center,
+                                padding: ctrl.isPlayingLive ? const EdgeInsets.symmetric(horizontal: 8) : null,
                                 decoration: BoxDecoration(
                                   color: on ? c.accent.withValues(alpha: 0.22) : Colors.white.withValues(alpha: 0.08),
                                   borderRadius: BorderRadius.circular(10),
                                   border: on ? Border.all(color: c.accent, width: 1) : null,
                                 ),
                                 child: Text(
-                                  '${idx + 1}',
+                                  epLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     color: on ? c.accent : Colors.white,
-                                    fontSize: 13,
+                                    fontSize: ctrl.isPlayingLive ? 12 : 13,
                                     fontWeight: on ? FontWeight.w800 : FontWeight.w500,
-                                    fontFamily: IdjFonts.mono,
-                                    fontFamilyFallback: IdjFonts.monoFallback,
+                                    fontFamily: ctrl.isPlayingLive ? null : IdjFonts.mono,
+                                    fontFamilyFallback: ctrl.isPlayingLive ? null : IdjFonts.monoFallback,
                                   ),
                                 ),
                               ),
@@ -684,7 +802,7 @@ extension _PlayerScreenMiniWindowExt on _PlayerScreenState {
                 onChangeEnd: (v) {
                   final target = Duration(milliseconds: (v * maxMs).round());
                   _beginSeekHold(ctrl, target);
-                  ctrl.videoPlayer.seek(target);
+                  unawaited(ctrl.seekVideo(target));
                   _rebuild(() => _scrubbing = false);
                   _rearmAutoHide();
                 },

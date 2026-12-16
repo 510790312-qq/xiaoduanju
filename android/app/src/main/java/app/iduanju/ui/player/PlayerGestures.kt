@@ -229,7 +229,8 @@ internal fun GestureLayer(session: PlayerSession, ui: PlayerUi, hud: GestureHud,
                                 try {
                                     haptics.select()
                                     animate(off, if (off < 0f) -h else h, animationSpec = tween(Motion.SHORT, easing = Motion.Emphasized)) { v, _ -> ui.dragY = v }
-                                    session.handoff = if (session.channelList) null else session.episodes.getOrNull(target)?.vid?.let { EpisodeCache.peekFirstFrame(it) }
+                                    val instantQueuedNext = target == session.epIndex + 1 && session.isNextEpisodeQueued()
+                                    session.handoff = if (session.channelList || instantQueuedNext) null else session.episodes.getOrNull(target)?.vid?.let { EpisodeCache.peekFirstFrame(it) }
                                     session.select(target)
                                 } finally { ui.dragY = 0f; committing = false }
                             } else animate(off, 0f, animationSpec = DS.select()) { v, _ -> ui.dragY = v }

@@ -266,11 +266,14 @@ internal object PlayerSources {
         }
     }
 
-    fun create(context: Context, p: Playable): MediaSource {
+    fun create(context: Context, p: Playable, mediaId: String? = null): MediaSource {
         val uri = if (p.uri.startsWith("/")) Uri.fromFile(File(p.uri)) else Uri.parse(p.uri)
         val kind = p.kind ?: if (p.hls) MediaKind.Hls else null
         val item = MediaItem.Builder().setUri(uri)
-            .apply { kind?.mime?.let { setMimeType(it) } }
+            .apply {
+                if (!mediaId.isNullOrEmpty()) setMediaId(mediaId)
+                kind?.mime?.let { setMimeType(it) }
+            }
             .setSubtitleConfigurations(p.subtitles.mapNotNull(::subtitle).mapIndexed { i, s -> if (i == 0) s.buildUpon().setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build() else s })
             .build()
         val extractors = DefaultExtractorsFactory()

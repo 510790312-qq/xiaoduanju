@@ -35,7 +35,7 @@ extension PlaybackCoordinator {
             startTimer()
             // An explicit play wins over a stale interruption: iOS does not promise an `.ended` (another app's
             // audio, PiP interrupted by another app), and waiting for it left ▶ dead until the player was reopened.
-            if duration > 0, engine.currentTime >= duration - 0.15, engine.kind == .avplayer { seek(fraction: 0) }
+            if !isLive, duration > 0, engine.currentTime >= duration - 0.15, engine.kind == .avplayer { seek(fraction: 0) }
             play()
         } else if let current, errors[current] != nil {
             startTimer()
@@ -82,7 +82,7 @@ extension PlaybackCoordinator {
 
     /// ±10 s buttons / double tap.
     func seek(by seconds: Double) {
-        guard duration > 0 else { return }
+        guard duration > 0, !isLive else { return }
         let base = seekHold?.target ?? engine.currentTime
         let t = max(0, min(duration - 0.5, base + seconds))
         seek(fraction: t / duration)
@@ -227,7 +227,7 @@ extension PlaybackCoordinator {
         let s = engine.presentationSize
         if s.width > 0, s != videoSize { videoSize = s }
         if !hasFirstFrame, let i = readyIndex, let src = openedSource, engine.droppedVideoTrack {
-            if t > 0.05 { carryPosition = (i, t) }
+            if !isLive, t > 0.05 { carryPosition = (i, t) }
             playbackFailed(i, src: src, container: openedContainer, engine: engine.kind, error: AVError(.decoderNotFound), stalled: false)
             return
         }

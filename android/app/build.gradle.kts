@@ -113,6 +113,9 @@ if (withPython) {
     }
     tasks.configureEach { if (name.contains("Python") && name != "copyTVBoxPython") dependsOn(copyTVBoxPython) }
 }
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_compiler_config.conf"))
+}
 val copyBundledPlugins by tasks.registering {
     val srcDir = rootProject.file("../STV/Resources/Plugins")
     val outDir = layout.buildDirectory.dir("generated/idj-assets/plugins")

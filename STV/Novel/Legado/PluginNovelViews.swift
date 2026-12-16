@@ -917,7 +917,6 @@ struct PluginNovelAudioView: View {
 
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var engine = NovelAudioEngine.shared
-    @State private var dragProgress: Double?
 
     init(
         pluginID: String,
@@ -963,30 +962,8 @@ struct PluginNovelAudioView: View {
                             .foregroundStyle(STVTheme.accent)
                     }
                 } else {
-                    VStack(spacing: 4) {
-                        Slider(
-                            value: Binding(
-                                get: { min(max(0, dragProgress ?? engine.elapsed), max(1, engine.duration)) },
-                                set: { dragProgress = $0 }
-                            ),
-                            in: 0...max(1, engine.duration),
-                            onEditingChanged: { editing in
-                                engine.isScrubbing = editing
-                                if !editing, let target = dragProgress {
-                                    engine.seek(to: target)
-                                    dragProgress = nil
-                                }
-                            }
-                        )
-                        .tint(STVTheme.accent)
-                        .disabled(engine.duration <= 0)
-                        HStack {
-                            Text(Self.formatTime(dragProgress ?? engine.elapsed)).font(.system(size: 11).monospacedDigit()).foregroundStyle(STVTheme.tertiary)
-                            Spacer()
-                            Text(Self.formatTime(engine.duration)).font(.system(size: 11).monospacedDigit()).foregroundStyle(STVTheme.tertiary)
-                        }
-                    }
-                    .padding(.horizontal, 32)
+                    PluginNovelAudioScrubber(engine: engine, clock: engine.clock)
+                        .padding(.horizontal, 32)
                 }
                 HStack(spacing: 30) {
                     Button { engine.previousChapter() } label: { Image(systemName: "backward.end.fill").font(.system(size: 20)) }
@@ -1051,5 +1028,43 @@ struct PluginNovelAudioView: View {
         guard sec.isFinite && sec > 0 else { return "00:00" }
         let s = Int(sec.rounded())
         return String(format: "%02d:%02d", s / 60, s % 60)
+    }
+}
+
+private struct PluginNovelAudioScrubber: View {
+    let engine: NovelAudioEngine
+    @ObservedObject var clock: NovelAudioClock
+    @State private var dragProgress: Double?
+
+    private static func formatTime(_ sec: Double) -> String {
+        guard sec.isFinite && sec > 0 else { return "00:00" }
+        let s = Int(sec.rounded())
+        return String(format: "%02d:%02d", s / 60, s % 60)
+    }
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Slider(
+                value: Binding(
+                    get: { min(max(0, dragProgress ?? clock.elapsed), max(1, clock.duration)) },
+                    set: { dragProgress = $0 }
+                ),
+                in: 0...max(1, clock.duration),
+                onEditingChanged: { editing in
+                    engine.isScrubbing = editing
+                    if !editing, let target = dragProgress {
+                        engine.seek(to: target)
+                        dragProgress = nil
+                    }
+                }
+            )
+            .tint(STVTheme.accent)
+            .disabled(clock.duration <= 0)
+            HStack {
+                Text(Self.formatTime(dragProgress ?? clock.elapsed)).font(.system(size: 11).monospacedDigit()).foregroundStyle(STVTheme.tertiary)
+                Spacer()
+                Text(Self.formatTime(clock.duration)).font(.system(size: 11).monospacedDigit()).foregroundStyle(STVTheme.tertiary)
+            }
+        }
     }
 }

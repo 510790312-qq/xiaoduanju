@@ -8,6 +8,7 @@ struct SourcesView: View {
     @ObservedObject private var danmaku = DanmakuSettings.shared
     @State private var message: String?
     @State private var showHomeOrder = false
+    @State private var showBottomTabOrder = false
     @State private var showAdultManage = false
     @State private var bufferMB = BufferSettings.megabytes
     @State private var cacheBytes: Int64 = 0
@@ -30,6 +31,16 @@ struct SourcesView: View {
         return labels.joined(separator: " · ") + (HomeSource.all.count > 4 ? "…" : "")
     }
 
+    private var bottomTabSummary: String {
+        RootTabView.visibleItems(showMusic: gate.showMusicTab, showNovel: gate.showNovelTab)
+            .map(\.title)
+            .joined(separator: " · ")
+    }
+
+    private var hasCustomBottomTabs: Bool {
+        !gate.bottomTabOrder.isEmpty || !gate.bottomTabLabels.isEmpty
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
@@ -42,6 +53,10 @@ struct SourcesView: View {
                             showHomeOrder = true
                         }
                         .accessibilityIdentifier("sources.homeOrder")
+                        DSRow("底栏排序与命名", icon: "dock.rectangle", subtitle: bottomTabSummary, value: hasCustomBottomTabs ? "自定义" : "默认", chevron: true) {
+                            showBottomTabOrder = true
+                        }
+                        .accessibilityIdentifier("sources.bottomTabOrder")
                         DSToggleRow("显示「频道」标签", isOn: Binding(get: { gate.showChannelsTab }, set: { gate.setShowChannelsTab($0) }), icon: "paperplane")
                         DSToggleRow("显示「漫画」标签", isOn: Binding(get: { gate.showMangaTab }, set: { gate.setShowMangaTab($0) }), icon: "book")
                         DSToggleRow("底部导航显示「小说」", isOn: Binding(get: { gate.showNovelTab }, set: { gate.setShowNovelTab($0) }), icon: "text.book.closed", subtitle: "在底部导航栏（平板侧栏）显示独立小说入口，与音乐平级")
@@ -51,7 +66,7 @@ struct SourcesView: View {
                         DSLinkRow("插件管理", route: Route.plugins, icon: "puzzlepiece.extension", subtitle: "导入 .idjplugin 插件、订阅与账号登录")
                             .accessibilityIdentifier("sources.plugins")
                     }
-                    let adultPlugins = pluginStore.plugins.filter { $0.manifest.adult && [.video, .shortdrama].contains($0.manifest.type) }
+                    let adultPlugins = pluginStore.plugins.filter { $0.manifest.adult && [.video, .shortdrama, .live].contains($0.manifest.type) }
                     let adultTotal = adultPlugins.count
                     let adultEnabledCount = adultPlugins.filter(\.enabled).count
                     if adultTotal > 0 {
@@ -93,6 +108,7 @@ struct SourcesView: View {
         .dsNavigation("片源管理")
         .dsToast($message, icon: "checkmark.circle.fill")
         .sheet(isPresented: $showHomeOrder) { HomeSourceOrderSheet() }
+        .sheet(isPresented: $showBottomTabOrder) { BottomTabOrderSheet() }
         .sheet(isPresented: $showAdultManage) { AdultSourcesManageSheet() }
         .task { if gate.lockEnabled { await gate.unlock() } }
         .task { cacheBytes = await Task.detached { PrefetchStore.shared.totalBytes() }.value }
@@ -306,13 +322,247 @@ struct SourcesView: View {
         }
     }
 
+    fileprivate struct BottomTabOrderSheet: View {
+        @Environment(\.dismiss) private var dismiss
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @ObservedObject private var gate = SourceGate.shared
+        @State private var items: [RootTabView.TabItem] = []
+        @State private var draggingKey: String? = nil
+        @State private var dragAnchorY: CGFloat = 0
+        @State private var dragAnchorSet = false
+        @State private var dragOffsetY: CGFloat = 0
+        @State private var renamingItem: RootTabView.TabItem? = nil
+        @State private var labelDraft: String = ""
+        private let rowHeight: CGFloat = 54
+
+        private var hasCustomState: Bool {
+            !gate.bottomTabOrder.isEmpty || !gate.bottomTabLabels.isEmpty
+        }
+
+        private func reloadItems() {
+            items = RootTabView.visibleItems(showMusic: gate.showMusicTab, showNovel: gate.showNovelTab)
+        }
+
+        var body: some View {
+            DSSheet("底栏排序与命名", subtitle: "按住右侧 ≡ 拖动调整顺序，点击铅笔修改名称", onClose: { dismiss() }) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        VStack(spacing: 0) {
+                            ForEach(items) { item in
+                                let idx = items.firstIndex(where: { $0.id == item.id }) ?? 0
+                                let isDragging = draggingKey == item.key
+                                let defaultName = RootTabView.defaultTitle(for: item.key)
+                                let hasCustomLabel = gate.bottomTabLabels[item.key] != nil
+                                HStack(spacing: 10) {
+                                    Text("\(idx + 1)")
+                                        .dsFont(12, .bold, relativeTo: .caption)
+                                        .foregroundStyle(isDragging || idx == 0 ? STVTheme.accent : STVTheme.tertiary)
+                                        .frame(width: 22, alignment: .center)
+                                    Image(systemName: item.symbol)
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(isDragging ? STVTheme.accent : STVTheme.secondary)
+                                        .frame(width: 24, alignment: .center)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.title)
+                                            .dsFont(15, isDragging ? .bold : .medium, relativeTo: .body)
+                                            .foregroundStyle(isDragging ? STVTheme.accent : STVTheme.text)
+                                            .lineLimit(1)
+                                        if hasCustomLabel {
+                                            Text("默认：\(defaultName)")
+                                                .dsFont(11, relativeTo: .caption2)
+                                                .foregroundStyle(STVTheme.tertiary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    .layoutPriority(1)
+                                    Spacer(minLength: 4)
+                                    Button {
+                                        DS.tick()
+                                        labelDraft = gate.bottomTabLabels[item.key] ?? ""
+                                        renamingItem = item
+                                    } label: {
+                                        Image(systemName: "pencil")
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundStyle(hasCustomLabel ? STVTheme.accent : STVTheme.secondary)
+                                            .frame(width: 34, height: 38)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(PressScale())
+                                    .accessibilityLabel("重命名 \(item.title)")
+                                    .accessibilityIdentifier("sources.bottomTab.rename.\(item.key)")
+
+                                    Image(systemName: "line.3.horizontal")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(isDragging ? STVTheme.accent : STVTheme.tertiary)
+                                        .frame(width: 40, height: rowHeight)
+                                        .contentShape(Rectangle())
+                                        .highPriorityGesture(
+                                            DragGesture(minimumDistance: 4, coordinateSpace: .named("bottomTabOrderList"))
+                                                .onChanged { v in handleDragChanged(item: item, locationY: v.location.y) }
+                                                .onEnded { _ in finishDrag() }
+                                        )
+                                        .accessibilityLabel("拖动排序 \(item.title)")
+                                }
+                                .padding(.leading, 12).padding(.trailing, 6)
+                                .frame(height: rowHeight)
+                                .background(
+                                    RoundedRectangle(cornerRadius: isDragging ? 14 : 0, style: .continuous)
+                                        .fill(isDragging ? STVTheme.card : Color.clear)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(isDragging ? STVTheme.accent.opacity(0.85) : Color.clear, lineWidth: 1.5)
+                                )
+                                .overlay(alignment: .bottom) {
+                                    if !isDragging && idx < items.count - 1 { Hairline().padding(.leading, 44) }
+                                }
+                                .shadow(color: isDragging ? Color.black.opacity(0.24) : .clear, radius: 10, y: 4)
+                                .scaleEffect(isDragging ? 1.02 : 1.0)
+                                .offset(y: isDragging ? dragOffsetY : 0)
+                                .zIndex(isDragging ? 10 : 0)
+                                .accessibilityAction(named: "置顶") { moveTop(item) }
+                                .accessibilityAction(named: "上移") { move(item, by: -1) }
+                                .accessibilityAction(named: "下移") { move(item, by: 1) }
+                            }
+                        }
+                        .coordinateSpace(name: "bottomTabOrderList")
+                        .background(STVTheme.glass, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                        if hasCustomState {
+                            Button {
+                                DS.tick()
+                                withAnimation(DS.motion(DS.select, reduce: reduceMotion)) {
+                                    gate.resetBottomTabs()
+                                    reloadItems()
+                                }
+                            } label: {
+                                PillButtonPlain(title: "恢复默认", expand: true)
+                            }
+                            .buttonStyle(PressScale(scale: 0.98))
+                            .accessibilityIdentifier("sources.bottomTab.reset")
+                        }
+
+                        Text("建议使用 2–4 个字的短名称（最多 \(SourceGate.bottomTabLabelMaxLength) 字），留空即可恢复默认。排序与自定义名称会自动随 WebDAV 同步到其他设备。")
+                            .dsFont(12, relativeTo: .caption)
+                            .foregroundStyle(STVTheme.tertiary)
+                            .lineSpacing(3)
+                            .padding(.horizontal, 4)
+                    }
+                    .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 28)
+                }
+                .scrollDisabled(draggingKey != nil)
+            }
+            .alert(
+                "修改底栏名称",
+                isPresented: Binding(get: { renamingItem != nil }, set: { if !$0 { renamingItem = nil } })
+            ) {
+                TextField("留空恢复默认（建议 2–4 字）", text: $labelDraft)
+                Button("取消", role: .cancel) { renamingItem = nil }
+                if let item = renamingItem, gate.bottomTabLabels[item.key] != nil {
+                    Button("恢复默认") {
+                        gate.setBottomTabLabel(nil, for: item.key)
+                        renamingItem = nil
+                        reloadItems()
+                    }
+                }
+                Button("保存") {
+                    if let item = renamingItem {
+                        gate.setBottomTabLabel(labelDraft, for: item.key)
+                        renamingItem = nil
+                        reloadItems()
+                    }
+                }
+            } message: {
+                if let item = renamingItem {
+                    Text("默认名称：\(RootTabView.defaultTitle(for: item.key))。留空保存即可恢复默认，最多 \(SourceGate.bottomTabLabelMaxLength) 字。")
+                }
+            }
+            .onAppear { reloadItems() }
+            .onDisappear { finishDrag() }
+            .compatOnChange(of: gate.revision) { _ in reloadItems() }
+            .dsSheetChrome([.medium, .large])
+        }
+
+        private func handleDragChanged(item: RootTabView.TabItem, locationY: CGFloat) {
+            if draggingKey != item.key || !dragAnchorSet {
+                draggingKey = item.key
+                dragAnchorY = locationY
+                dragAnchorSet = true
+                dragOffsetY = 0
+                DS.tick()
+                return
+            }
+            var dy = locationY - dragAnchorY
+            guard let curIdx = items.firstIndex(where: { $0.id == item.id }) else { return }
+            if dy > rowHeight * 0.52, curIdx + 1 < items.count {
+                var copy = items
+                copy.swapAt(curIdx, curIdx + 1)
+                dragAnchorY += rowHeight
+                dy -= rowHeight
+                dragOffsetY = dy
+                DS.tick()
+                withAnimation(DS.motion(DS.select, reduce: reduceMotion)) {
+                    items = copy
+                    gate.setBottomTabOrder(copy.map(\.key))
+                }
+            } else if dy < -rowHeight * 0.52, curIdx - 1 >= 0 {
+                var copy = items
+                copy.swapAt(curIdx, curIdx - 1)
+                dragAnchorY -= rowHeight
+                dy += rowHeight
+                dragOffsetY = dy
+                DS.tick()
+                withAnimation(DS.motion(DS.select, reduce: reduceMotion)) {
+                    items = copy
+                    gate.setBottomTabOrder(copy.map(\.key))
+                }
+            } else {
+                dragOffsetY = dy
+            }
+        }
+
+        private func finishDrag() {
+            guard draggingKey != nil || dragAnchorSet || dragOffsetY != 0 else { return }
+            withAnimation(DS.motion(DS.select, reduce: reduceMotion)) {
+                draggingKey = nil
+                dragAnchorSet = false
+                dragOffsetY = 0
+            }
+        }
+
+        private func moveTop(_ item: RootTabView.TabItem) {
+            guard let idx = items.firstIndex(where: { $0.id == item.id }), idx > 0 else { return }
+            DS.tick()
+            var copy = items
+            let picked = copy.remove(at: idx)
+            copy.insert(picked, at: 0)
+            withAnimation(DS.motion(DS.select, reduce: reduceMotion)) {
+                items = copy
+                gate.setBottomTabOrder(copy.map(\.key))
+            }
+        }
+
+        private func move(_ item: RootTabView.TabItem, by delta: Int) {
+            guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
+            let target = idx + delta
+            guard items.indices.contains(target) else { return }
+            DS.tick()
+            var copy = items
+            copy.swapAt(idx, target)
+            withAnimation(DS.motion(DS.select, reduce: reduceMotion)) {
+                items = copy
+                gate.setBottomTabOrder(copy.map(\.key))
+            }
+        }
+    }
+
     fileprivate struct AdultSourcesManageSheet: View {
         @Environment(\.dismiss) private var dismiss
         @ObservedObject private var pluginStore = PluginStore.shared
         @State private var query = ""
 
         private var adultPlugins: [InstalledPlugin] {
-            let all = pluginStore.plugins.filter { $0.manifest.adult && [.video, .shortdrama].contains($0.manifest.type) }
+            let all = pluginStore.plugins.filter { $0.manifest.adult && [.video, .shortdrama, .live].contains($0.manifest.type) }
             let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !q.isEmpty else { return all }
             return all.filter { $0.manifest.name.localizedCaseInsensitiveContains(q) || $0.id.localizedCaseInsensitiveContains(q) }

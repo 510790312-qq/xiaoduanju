@@ -85,14 +85,26 @@ final class PluginStore: ObservableObject {
         }
     }
     nonisolated static func videoSources() -> [DramaSource] {
-        allSnapshot().filter { $0.enabled && [.video, .shortdrama].contains($0.manifest.type) }.map { DramaSource.plugin($0.id) }
+        allSnapshot().filter { $0.enabled && [.video, .shortdrama, .live].contains($0.manifest.type) }.map { DramaSource.plugin($0.id) }
     }
     nonisolated static func videoPlugins(capability: String? = nil) -> [InstalledPlugin] {
+        allSnapshot().filter { rec in
+            guard rec.enabled, [.video, .shortdrama, .live].contains(rec.manifest.type) else { return false }
+            guard let cap = capability else { return true }
+            return PluginRuntime.supportsCapability(rec.id, cap)
+        }
+    }
+    /// Enabled VOD-only plugins (`.video` / `.shortdrama`), excluding `.live` channels.
+    /// Used where drama-episode matching / source-switching (`换源`) should not query live TV streams.
+    nonisolated static func vodPlugins(capability: String? = nil) -> [InstalledPlugin] {
         allSnapshot().filter { rec in
             guard rec.enabled, [.video, .shortdrama].contains(rec.manifest.type) else { return false }
             guard let cap = capability else { return true }
             return PluginRuntime.supportsCapability(rec.id, cap)
         }
+    }
+    nonisolated static func vodSources(capability: String? = nil) -> [DramaSource] {
+        vodPlugins(capability: capability).map { DramaSource.plugin($0.id) }
     }
     nonisolated static func comicSources() -> [MangaSourceID] {
         allSnapshot().filter { $0.enabled && $0.manifest.type == .comic }.map { MangaSourceID.plugin($0.id) }

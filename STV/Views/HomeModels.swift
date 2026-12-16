@@ -88,6 +88,7 @@ enum HomeSource: Hashable, Identifiable {
         case .hongguo, .huangguo, .ai: return "内置"
         case .discoverEmpty, .channels, .manga, .novel: return "功能"
         case .site(let s):
+            if s.isLivePlugin { return "直播" }
             if s.pluginID != nil { return "插件" }
             return "内置"
         }
@@ -95,7 +96,10 @@ enum HomeSource: Hashable, Identifiable {
     var canHideFromHome: Bool { self != .discoverEmpty }
     @MainActor static var defaultAll: [HomeSource] {
         let g = SourceGate.shared
-        let sites = g.visibleSites
+        let sites = g.visibleSites.filter { s in
+            guard let pid = s.pluginID, s.isLivePlugin else { return true }
+            return PluginRuntime.supportsCapability(pid, "home") || PluginRuntime.supportsCapability(pid, "category")
+        }
         var list: [HomeSource] = sites.isEmpty ? [.discoverEmpty] : sites.map { .site($0) }
         if g.showChannelsTab { list.append(.channels) }
         if g.showMangaTab { list.append(.manga) }
@@ -315,8 +319,20 @@ struct SpanReader: View {
     }
 }
 
+/// Stable reference-type sink so `HomeHeader` conforms to `Equatable` without recreating closures on every body eval.
+@MainActor
+final class HomeHeaderScrollSink {
+    var handler: (String, Bool) -> Void
+    init(handler: @escaping (String, Bool) -> Void = { _, _ in }) {
+        self.handler = handler
+    }
+    func report(sourceKey: String, scrolled: Bool) {
+        handler(sourceKey, scrolled)
+    }
+}
+
 /// What the pages under the floating home header need: where their content rests and where to report "scrolled".
-struct HomeHeader {
+struct HomeHeader: Equatable {
     /// False outside 发现, where the same pages have a bar of their own.
     var active = false
     /// True only when this pager cell is the active source AND the home tab is visible.
@@ -326,7 +342,22 @@ struct HomeHeader {
     /// Where the pager starts, and how far it reaches under the tab bar.
     var pagerTop: CGFloat = 0
     var tabBar: CGFloat = 0
-    var onScrolled: (Bool) -> Void = { _ in }
+    var sourceKey: String = ""
+    var scrollSink: HomeHeaderScrollSink? = nil
+
+    @MainActor func onScrolled(_ scrolled: Bool) {
+        scrollSink?.report(sourceKey: sourceKey, scrolled: scrolled)
+    }
+
+    static func == (lhs: HomeHeader, rhs: HomeHeader) -> Bool {
+        lhs.active == rhs.active
+            && lhs.pageVisible == rhs.pageVisible
+            && lhs.rest == rhs.rest
+            && lhs.pagerTop == rhs.pagerTop
+            && lhs.tabBar == rhs.tabBar
+            && lhs.sourceKey == rhs.sourceKey
+            && lhs.scrollSink === rhs.scrollSink
+    }
 }
 
 private struct HomeHeaderKey: EnvironmentKey { static let defaultValue = HomeHeader() }

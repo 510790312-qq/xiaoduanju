@@ -29,6 +29,7 @@ import app.iduanju.ui.tv.theme.TvDimens
 
 internal const val SPEED_MENU_FOCUS_KEY = "player:menu-speed"
 internal const val QUALITY_MENU_FOCUS_KEY = "player:menu-quality"
+internal const val CHANNEL_MENU_FOCUS_KEY = "player:menu-channel"
 
 @Composable
 internal fun TvPlayerMenu(focusKey: String, options: List<TvMenuOption>) {

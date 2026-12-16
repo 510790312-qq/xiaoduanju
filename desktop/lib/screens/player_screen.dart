@@ -5,10 +5,12 @@ import 'dart:ui';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../core/app_controller.dart';
 import '../core/models.dart';
+import '../core/season_parser.dart';
 import '../theme/doodle_kit.dart';
 import '../theme/idj_theme.dart';
 import '../theme/skeleton_kit.dart';
@@ -55,6 +57,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   _MiniSheet _miniSheet = _MiniSheet.none;
   int _miniEpGroup = 0;
   bool _wasMiniMode = false;
+  String? _dismissedIntroSkipKey;
 
   void _rebuild(VoidCallback fn) => setState(fn);
 
@@ -206,7 +209,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final target = cur + Duration(seconds: seconds);
     final clamped = target < Duration.zero ? Duration.zero : (dur > Duration.zero && target > dur ? dur : target);
     _beginSeekHold(ctrl, clamped);
-    p.seek(clamped);
+    unawaited(ctrl.seekVideo(clamped));
     setState(() {});
     _showOsd(seconds > 0 ? '快进 ${seconds}s' : '快退 ${-seconds}s');
     _flashChrome();
@@ -395,6 +398,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final eps = detail?.lines.elementAtOrNull(ctrl.activeLineIndex)?.episodes ?? const [];
     final epName = eps.elementAtOrNull(ctrl.activeEpisodeIndex)?.name ?? '';
     final isFav = detail != null && ctrl.isFavorited(detail.sid);
+    final sortedSeasons = detail != null && detail.seasons.length > 1
+        ? SeasonParser.sorted(detail.seasons)
+        : const <MediaItem>[];
+    final currentSeasonItem = sortedSeasons.where((s) => s.id == detail?.id).firstOrNull;
+    final seasonBadge = currentSeasonItem != null ? SeasonParser.badgeFor(currentSeasonItem, sortedSeasons) : null;
 
     return SizedBox(
       height: 40,
@@ -427,14 +435,65 @@ class _PlayerScreenState extends State<PlayerScreen> {
                 Expanded(
                   child: Row(
                     children: [
+                      if (ctrl.isPlayingLive) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFEF4444).withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: const Color(0xFFEF4444).withValues(alpha: 0.55)),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.circle, size: 7, color: Color(0xFFEF4444)),
+                              SizedBox(width: 5),
+                              Text(
+                                '直播',
+                                style: TextStyle(color: Color(0xFFF87171), fontSize: 11, fontWeight: FontWeight.w800),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
                       Flexible(
                         child: Text(
-                          detail != null ? '${detail.title}  $epName' : (ctrl.activeLiveChannelTitle ?? '播放中'),
+                          detail != null
+                              ? (epName.isNotEmpty && epName != detail.title ? '${detail.title}  $epName' : detail.title)
+                              : (ctrl.activeLiveChannelTitle ?? '播放中'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(color: c.text, fontSize: 15.5, fontWeight: FontWeight.w700),
                         ),
                       ),
+                      if (seasonBadge != null) ...[
+                        const SizedBox(width: 8),
+                        MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: Tooltip(
+                            message: '共 ${sortedSeasons.length} 季 · 点击在侧栏切换季',
+                            child: GestureDetector(
+                              onTap: () {
+                                if (!ctrl.playerDrawerOpen) ctrl.togglePlayerDrawer();
+                                setState(() => _drawerTab = 0);
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: c.accentSoft,
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(color: c.accentLine),
+                                ),
+                                child: Text(
+                                  seasonBadge,
+                                  style: TextStyle(color: c.accent, fontSize: 11, fontWeight: FontWeight.w800),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                       if (eps.length > 1) ...[
                         const SizedBox(width: 8),
                         Text(
@@ -468,6 +527,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     circle: true,
                     width: 34,
                     height: 34,
+                    tooltip: '复制片名',
+                    onTap: () {
+                      Clipboard.setData(ClipboardData(text: detail.title));
+                      _showOsd('已复制片名');
+                      ctrl.showToast('已复制片名：${detail.title}');
+                    },
+                    child: Icon(Icons.copy_rounded, size: 15, color: c.text),
+                  ),
+                  const SizedBox(width: 6),
+                  YMControlSurface(
+                    circle: true,
+                    width: 34,
+                    height: 34,
                     tooltip: isFav ? '取消收藏' : '加入收藏',
                     onTap: () => ctrl.toggleFavorite(detail),
                     child: Icon(
@@ -476,8 +548,109 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       color: isFav ? c.favorite : c.text,
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 6),
                 ],
+                YMControlSurface(
+                  circle: true,
+                  width: 34,
+                  height: 34,
+                  focused: ctrl.videoFillMode,
+                  tooltip: ctrl.videoFillMode ? '画面比例：铺满（点击切适应）' : '画面比例：适应（点击切铺满）',
+                  onTap: () {
+                    ctrl.toggleVideoFillMode();
+                    _showOsd(ctrl.videoFillMode ? '画面：铺满' : '画面：适应');
+                  },
+                  child: Icon(
+                    ctrl.videoFillMode ? Icons.fit_screen_rounded : Icons.aspect_ratio_rounded,
+                    size: 16,
+                    color: ctrl.videoFillMode ? c.accent : c.text,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                ValueListenableBuilder<String?>(
+                  valueListenable: ctrl.sleepTimerLabelNotifier,
+                  builder: (_, sleepLabel, _) {
+                    final active = sleepLabel != null;
+                    return PopupMenuButton<int>(
+                      tooltip: active ? '定时关闭：$sleepLabel' : '定时关闭',
+                      color: c.surface,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        side: BorderSide(color: c.hairline),
+                      ),
+                      onSelected: (minutes) => ctrl.setSleepTimer(minutes),
+                      itemBuilder: (_) => [
+                        for (final opt in [
+                          (0, '关闭定时'),
+                          if (!ctrl.isPlayingLive) (-1, '本集播完暂停'),
+                          (15, '15 分钟后暂停'),
+                          (30, '30 分钟后暂停'),
+                          (60, '60 分钟后暂停'),
+                        ])
+                          PopupMenuItem<int>(
+                            value: opt.$1,
+                            child: Row(
+                              children: [
+                                Icon(
+                                  ctrl.sleepTimerMode == opt.$1
+                                      ? Icons.check_circle_rounded
+                                      : Icons.schedule_rounded,
+                                  size: 15,
+                                  color: ctrl.sleepTimerMode == opt.$1 ? c.accent : c.secondary,
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  opt.$2,
+                                  style: TextStyle(
+                                    color: ctrl.sleepTimerMode == opt.$1 ? c.accent : c.text,
+                                    fontSize: 13,
+                                    fontWeight: ctrl.sleepTimerMode == opt.$1 ? FontWeight.w700 : FontWeight.w500,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                      child: Container(
+                        height: 34,
+                        padding: EdgeInsets.symmetric(horizontal: active ? 10 : 9),
+                        decoration: BoxDecoration(
+                          color: active ? c.accentSoft : c.controlBg,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: active ? c.accentLine : c.hairline),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.bedtime_outlined, size: 15, color: active ? c.accent : c.text),
+                            if (active) ...[
+                              const SizedBox(width: 5),
+                              Text(
+                                sleepLabel,
+                                style: IdjFonts.monoStyle(color: c.accent, fontSize: 11.5, fontWeight: FontWeight.w700),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(width: 6),
+                YMControlSurface(
+                  circle: true,
+                  width: 34,
+                  height: 34,
+                  focused: ctrl.showTechHud,
+                  tooltip: '技术信息 HUD（编码 / 帧率 / 硬解 / 码率）',
+                  onTap: () => ctrl.toggleTechHud(),
+                  child: Icon(
+                    Icons.analytics_outlined,
+                    size: 16,
+                    color: ctrl.showTechHud ? c.accent : c.text,
+                  ),
+                ),
+                const SizedBox(width: 8),
                 YMSegmentedTabs(
                   labels: const ['16:9 影院', '9:16 竖屏'],
                   selectedIndex: ctrl.verticalDramaMode ? 1 : 0,
@@ -511,7 +684,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   child: Center(
                     widthFactor: 1.0,
                     child: Text(
-                      ctrl.playerDrawerOpen ? '收起侧栏' : '选集',
+                      ctrl.playerDrawerOpen ? '收起侧栏' : (ctrl.isPlayingLive ? '频道' : '选集'),
                       style: TextStyle(color: c.text, fontSize: 12.5, fontWeight: FontWeight.w600),
                     ),
                   ),
@@ -564,14 +737,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
               fit: StackFit.expand,
               children: [
                 if (ctrl.verticalDramaMode && (ctrl.activeDetail?.cover.isNotEmpty ?? false))
-                  Opacity(
-                    opacity: 0.24,
-                    child: ImageFiltered(
-                      imageFilter: ImageFilter.blur(sigmaX: 48, sigmaY: 48),
-                      child: Image.network(
-                        ctrl.activeDetail!.cover,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                  RepaintBoundary(
+                    child: Opacity(
+                      opacity: 0.24,
+                      child: ImageFiltered(
+                        imageFilter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                        child: Image.network(
+                          ctrl.activeDetail!.cover,
+                          cacheWidth: 160,
+                          fit: BoxFit.cover,
+                          filterQuality: FilterQuality.low,
+                          gaplessPlayback: true,
+                          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                        ),
                       ),
                     ),
                   ),
@@ -605,6 +783,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                 key: const ValueKey('idj_video_surface'),
                                 controller: ctrl.videoController,
                                 controls: NoVideoControls,
+                                fit: ctrl.videoBoxFit,
                               ),
                             ),
                           )
@@ -612,6 +791,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                             key: const ValueKey('idj_video_surface'),
                             controller: ctrl.videoController,
                             controls: NoVideoControls,
+                            fit: ctrl.videoBoxFit,
                           ),
                   ),
                 ),
@@ -632,14 +812,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
                           fit: StackFit.expand,
                           children: [
                             if (ctrl.activeDetail?.cover.isNotEmpty ?? false)
-                              Opacity(
-                                opacity: 0.30,
-                                child: ImageFiltered(
-                                  imageFilter: ImageFilter.blur(sigmaX: 36, sigmaY: 36),
-                                  child: Image.network(
-                                    ctrl.activeDetail!.cover,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                              RepaintBoundary(
+                                child: Opacity(
+                                  opacity: 0.30,
+                                  child: ImageFiltered(
+                                    imageFilter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                                    child: Image.network(
+                                      ctrl.activeDetail!.cover,
+                                      cacheWidth: 160,
+                                      fit: BoxFit.cover,
+                                      filterQuality: FilterQuality.low,
+                                      gaplessPlayback: true,
+                                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -651,15 +836,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   ),
                 ),
 
-                // Smooth 120fps Collision-Free Danmaku Layer (full stage width, zero edge clamping!)
-                if (ctrl.settings.danmakuEnabled &&
-                    ctrl.videoFirstFrameReady &&
-                    (ctrl.activePlayResult?.danmaku.isNotEmpty ?? false))
+                // Smooth 120fps Continuous Virtual Danmaku Layer (never unmounted on episode transition!)
+                if (ctrl.settings.danmakuEnabled)
                   Positioned.fill(
                     child: LayoutBuilder(
                       builder: (_, stageBox) {
-                        final maxAreaH = (stageBox.maxHeight - 24.0).clamp(96.0, stageBox.maxHeight);
-                        final areaH = (stageBox.maxHeight * ctrl.settings.danmakuTopRatio).clamp(96.0, maxAreaH);
+                        final areaH = DanmakuOverlay.computeStageAreaHeight(
+                          stageBox.maxHeight,
+                          topAreaRatio: ctrl.settings.danmakuTopRatio,
+                          avoidSubtitles: ctrl.settings.danmakuAvoidSubtitles,
+                        );
                         final areaW = ctrl.verticalDramaMode
                             ? (stageBox.maxHeight * 9 / 16).clamp(240.0, stageBox.maxWidth)
                             : stageBox.maxWidth;
@@ -672,13 +858,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                 width: areaW,
                                 height: areaH,
                                 child: DanmakuOverlay(
-                                  items: ctrl.activePlayResult!.danmaku,
+                                  key: const ValueKey('danmaku_overlay'),
+                                  items: ctrl.activePlayResult?.danmaku ?? const [],
                                   player: ctrl.videoPlayer,
                                   opacity: ctrl.settings.danmakuOpacity,
                                   fontSize: ctrl.settings.danmakuFontSize,
                                   topAreaRatio: ctrl.settings.danmakuTopRatio,
                                   speed: ctrl.settings.danmakuSpeed,
+                                  avoidSubtitles: ctrl.settings.danmakuAvoidSubtitles,
+                                  stageHeight: stageBox.maxHeight,
                                   fontPreset: ctrl.settings.fontPreset,
+                                  transitionSeq: ctrl.danmakuTransitionSeq,
+                                  isSeamlessAdvance: ctrl.danmakuLastTransitionSeamless,
+                                  previousEpisodeDurationSec: ctrl.danmakuPreviousEpisodeDurationSec,
                                 ),
                               ),
                             ),
@@ -789,6 +981,35 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     ),
                   ),
 
+                // Tech Info HUD overlay (top-left, polls mpv properties only while visible)
+                if (ctrl.showTechHud)
+                  Positioned(
+                    top: ctrl.windowFullScreen ? 68 : 16,
+                    left: 16,
+                    child: _TechInfoHudOverlay(ctrl: ctrl),
+                  ),
+
+                // Floating `跳过片头` quick button
+                if (!ctrl.isPlayingLive && ctrl.videoFirstFrameReady && !ctrl.loadingPlayer && ctrl.playerError == null)
+                  Positioned(
+                    right: 20,
+                    bottom: 94,
+                    child: _buildSkipIntroOverlay(c, ctrl, compact: false),
+                  ),
+
+                // 3-Tier Finale Auto-Continue Countdown Overlay (`播完连刷推荐`)
+                if (ctrl.pendingNextDrama != null)
+                  Positioned(
+                    right: 22,
+                    bottom: 96,
+                    child: _NextDramaCountdownCard(
+                      key: ValueKey('next_drama_${ctrl.pendingNextDrama!.item.sid}'),
+                      recommendation: ctrl.pendingNextDrama!,
+                      onPlayNow: ctrl.playPendingNextDrama,
+                      onCancel: ctrl.dismissNextDramaOverlay,
+                    ),
+                  ),
+
                 // Speed Popover anchored above bottom bar
                 if (_showSpeedPopover && !ctrl.isPlayingLive)
                   Positioned(
@@ -861,10 +1082,37 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                 },
                               ),
                               const SizedBox(width: 14),
+                              if (ctrl.isPlayingLive) ...[
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFEF4444).withValues(alpha: 0.22),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(color: const Color(0xFFEF4444).withValues(alpha: 0.65)),
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.circle, size: 7, color: Color(0xFFEF4444)),
+                                      SizedBox(width: 5),
+                                      Text(
+                                        '直播',
+                                        style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                              ],
                               Expanded(
                                 child: Text(
                                   ctrl.activeDetail != null
-                                      ? '${ctrl.activeDetail!.title}  ${eps.elementAtOrNull(ctrl.activeEpisodeIndex)?.name ?? ''}'
+                                      ? (() {
+                                          final name = eps.elementAtOrNull(ctrl.activeEpisodeIndex)?.name ?? '';
+                                          return (name.isNotEmpty && name != ctrl.activeDetail!.title)
+                                              ? '${ctrl.activeDetail!.title}  $name'
+                                              : ctrl.activeDetail!.title;
+                                        })()
                                       : (ctrl.activeLiveChannelTitle ?? '全屏播放'),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
@@ -886,7 +1134,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
                               const SizedBox(width: 10),
                               _DockPill(
                                 icon: Icons.playlist_play_rounded,
-                                label: ctrl.playerDrawerOpen ? '收起选集' : '选集',
+                                label: ctrl.playerDrawerOpen
+                                    ? (ctrl.isPlayingLive ? '收起频道' : '收起选集')
+                                    : (ctrl.isPlayingLive ? '频道' : '选集'),
                                 active: ctrl.playerDrawerOpen,
                                 onTap: () {
                                   ctrl.togglePlayerDrawer();

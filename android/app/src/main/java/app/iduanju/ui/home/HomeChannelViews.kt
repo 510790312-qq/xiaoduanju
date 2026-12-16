@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.FilterAltOff
+import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Widgets
@@ -139,6 +140,7 @@ object HomeJump { var label by androidx.compose.runtime.mutableStateOf<String?>(
 private enum class HomeChannelBucket(val label: String) {
     SHORTDRAMA("短剧插件"),
     VIDEO("长视频插件"),
+    LIVE("直播"),
     CMS("采集站"),
     BUILTIN("内置与功能"),
     OTHER("其他片源"),
@@ -149,6 +151,7 @@ private fun homeBucketOf(item: HomePageRef): HomeChannelBucket = when (item.kind
     HomePageKind.PLUGIN -> when ((item.target as? PluginStore.Installed)?.type) {
         "shortdrama" -> HomeChannelBucket.SHORTDRAMA
         "video" -> HomeChannelBucket.VIDEO
+        "live" -> HomeChannelBucket.LIVE
         else -> HomeChannelBucket.OTHER
     }
     HomePageKind.BUILTIN, HomePageKind.FEATURE -> HomeChannelBucket.BUILTIN
@@ -157,6 +160,7 @@ private fun homeBucketOf(item: HomePageRef): HomeChannelBucket = when (item.kind
 private fun homeBucketIcon(b: HomeChannelBucket): ImageVector = when (b) {
     HomeChannelBucket.SHORTDRAMA -> Icons.Outlined.Bolt
     HomeChannelBucket.VIDEO -> Icons.Outlined.Movie
+    HomeChannelBucket.LIVE -> Icons.Outlined.LiveTv
     HomeChannelBucket.CMS -> Icons.Outlined.Dns
     HomeChannelBucket.BUILTIN -> Icons.Outlined.Widgets
     HomeChannelBucket.OTHER -> Icons.Outlined.Extension
@@ -165,6 +169,7 @@ private fun homeBucketIcon(b: HomeChannelBucket): ImageVector = when (b) {
 private fun homeBucketTint(c: app.iduanju.ui.theme.IdjColors, b: HomeChannelBucket): Color = when (b) {
     HomeChannelBucket.SHORTDRAMA -> c.accent
     HomeChannelBucket.VIDEO -> if (c.dark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+    HomeChannelBucket.LIVE -> c.danger
     HomeChannelBucket.CMS -> c.accentWarm
     HomeChannelBucket.BUILTIN -> c.ok
     HomeChannelBucket.OTHER -> if (c.dark) Color(0xFFA78BFA) else Color(0xFF7C3AED)
@@ -671,10 +676,11 @@ private fun ChannelWorkbenchBody(
     }
 
     // Collapsible feature & navigation switches
-    val enabledFeatureCount = listOf(
+    val featureSwitches = listOf(
         settings.showChannelsTab, settings.showMangaTab, settings.showNovelTab,
         settings.showMusicTab, settings.showTVBoxTab, settings.enableCMS,
-    ).count { it }
+    )
+    val enabledFeatureCount = featureSwitches.count { it }
     Column(Modifier.fillMaxWidth().dsCard(16.dp)) {
         Row(
             Modifier.fillMaxWidth().clickable(onClick = onToggleFeaturesExpanded).padding(horizontal = 12.dp, vertical = 10.dp),
@@ -694,7 +700,7 @@ private fun ChannelWorkbenchBody(
             Text("功能频道与导航开关", color = c.text, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.width(7.dp))
             Text(
-                "$enabledFeatureCount/6",
+                "$enabledFeatureCount/${featureSwitches.size}",
                 color = c.secondary,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,

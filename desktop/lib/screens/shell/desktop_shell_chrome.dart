@@ -432,10 +432,12 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                     circle: true,
                     width: metrics.controlHeight,
                     height: metrics.controlHeight,
-                    tooltip: ctrl.settings.darkMode ? '切到暖纸昼光' : '切到深黑曜石',
-                    onTap: ctrl.toggleTheme,
+                    tooltip: c.dark ? '切到暖纸昼光' : '切到深黑曜石',
+                    onTap: () => ctrl.toggleTheme(
+                      currentPlatformBrightness: MediaQuery.platformBrightnessOf(context),
+                    ),
                     child: Icon(
-                      ctrl.settings.darkMode ? Icons.wb_sunny_outlined : Icons.dark_mode_outlined,
+                      c.dark ? Icons.wb_sunny_outlined : Icons.dark_mode_outlined,
                       size: 16,
                       color: c.text,
                     ),
@@ -455,16 +457,22 @@ extension _DesktopShellChromeExt on _DesktopShellState {
     );
   }
 
+  YMTabGlyph _railGlyphFor(NavTab tab) => switch (tab) {
+    NavTab.home => YMTabGlyph.home,
+    NavTab.discover => YMTabGlyph.discover,
+    NavTab.tvbox => YMTabGlyph.tvbox,
+    NavTab.comic => YMTabGlyph.comic,
+    NavTab.novel => YMTabGlyph.novel,
+    NavTab.music => YMTabGlyph.music,
+    NavTab.telegram => YMTabGlyph.telegram,
+    NavTab.plugins => YMTabGlyph.profile,
+    NavTab.player => YMTabGlyph.home,
+  };
+
   Widget _buildFloatingRail(IdjColors c, AppController ctrl, IdjLayoutMetrics metrics) {
+    final orderedTabs = ctrl.orderedVisibleNavTabs();
     final items = <(NavTab, YMTabGlyph, String)>[
-      (NavTab.home, YMTabGlyph.home, '首页'),
-      (NavTab.discover, YMTabGlyph.discover, '找剧'),
-      if (ctrl.settings.enableTvbox) (NavTab.tvbox, YMTabGlyph.tvbox, 'TVBox'),
-      // 漫画入口不在左侧导航显示（功能与路由保留，可从插件等处进入）。
-      if (ctrl.novelPlugins.isNotEmpty) (NavTab.novel, YMTabGlyph.novel, '小说'),
-      (NavTab.music, YMTabGlyph.music, '音乐'),
-      if (ctrl.settings.enableTelegram) (NavTab.telegram, YMTabGlyph.telegram, '频道'),
-      (NavTab.plugins, YMTabGlyph.profile, '我的'),
+      for (final tab in orderedTabs) (tab, _railGlyphFor(tab), ctrl.navTabLabel(tab)),
     ];
     final expanded = ctrl.railExpanded;
     final selectedIdx = items.indexWhere((it) => it.$1 == ctrl.activeTab);
@@ -578,10 +586,7 @@ extension _DesktopShellChromeExt on _DesktopShellState {
     final raw = _miniBarOffset ?? Offset(maxX - 8, maxY - 2);
     final left = raw.dx.clamp(16.0, maxX);
     final top = raw.dy.clamp(56.0, maxY);
-
-    final frac = ctrl.musicDuration.inMilliseconds > 0
-        ? (ctrl.musicPosition.inMilliseconds / ctrl.musicDuration.inMilliseconds).clamp(0.0, 1.0)
-        : 0.0;
+    final avatarCachePx = (54 * MediaQuery.devicePixelRatioOf(context)).round();
 
     return Positioned(
       left: left,
@@ -640,6 +645,8 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                               child: t.cover.isNotEmpty
                                   ? Image.network(
                                       t.cover,
+                                      cacheWidth: avatarCachePx,
+                                      cacheHeight: avatarCachePx,
                                       fit: BoxFit.cover,
                                       gaplessPlayback: true,
                                       errorBuilder: (_, _, _) => Container(
@@ -676,7 +683,6 @@ extension _DesktopShellChromeExt on _DesktopShellState {
                   colors: c,
                   ctrl: ctrl,
                   track: t,
-                  progress: frac,
                   onExpand: () => ctrl.setMusicNowPlayingOpen(true),
                   onCollapse: () => _rebuild(() => _miniBarManualCollapsed = true),
                 ),
@@ -688,6 +694,7 @@ extension _DesktopShellChromeExt on _DesktopShellState {
   IconData _folderIconData(String icon) => switch (icon) {
     'bolt' => Icons.bolt_rounded,
     'film' => Icons.movie_rounded,
+    'live' => Icons.live_tv_rounded,
     'server' => Icons.dns_rounded,
     'comic' => Icons.auto_stories_rounded,
     'sparkles' => Icons.auto_awesome_rounded,

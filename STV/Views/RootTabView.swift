@@ -34,8 +34,10 @@ extension EnvironmentValues {
 struct RootTabView: View {
     struct TabItem: Identifiable, Equatable {
         let id: Int
+        let key: String
         let title: String
         let symbol: String
+        let glyph: YMTabGlyph?
     }
 
     @Environment(\.colorScheme) private var colorScheme
@@ -62,19 +64,47 @@ struct RootTabView: View {
     static let searchTabId = 5
     static let novelTabId = 6
 
-    static func visibleItems(showMusic: Bool, showNovel: Bool = true) -> [TabItem] {
-        var list: [TabItem] = [
-            TabItem(id: 0, title: "首页", symbol: "house.fill"),
-            TabItem(id: 2, title: "找剧", symbol: "square.grid.2x2.fill"),
+    static func defaultTitle(for key: String) -> String {
+        switch key {
+        case "home": return "首页"
+        case "discover": return "找剧"
+        case "music": return "音乐"
+        case "novel": return "小说"
+        case "profile": return "我的"
+        default: return key
+        }
+    }
+
+    static func visibleItems(
+        showMusic: Bool,
+        showNovel: Bool = true,
+        order: [String],
+        labels: [String: String]
+    ) -> [TabItem] {
+        let catalog: [String: (id: Int, title: String, symbol: String, glyph: YMTabGlyph?)] = [
+            "home": (0, "首页", "house.fill", .home),
+            "discover": (2, "找剧", "square.grid.2x2.fill", .discover),
+            "music": (musicTabId, "音乐", "music.note", .music),
+            "novel": (novelTabId, "小说", "book.closed.fill", nil),
+            "profile": (profileTabId, "我的", "person.crop.circle.fill", .profile),
         ]
-        if showMusic {
-            list.append(TabItem(id: musicTabId, title: "音乐", symbol: "music.note"))
+        let orderedKeys = SourceGate.orderedBottomTabKeys(showMusic: showMusic, showNovel: showNovel, savedOrder: order)
+        return orderedKeys.compactMap { key in
+            guard let spec = catalog[key] else { return nil }
+            let title = SourceGate.bottomTabDisplayTitle(for: key, defaultTitle: spec.title, labels: labels)
+            return TabItem(id: spec.id, key: key, title: title, symbol: spec.symbol, glyph: spec.glyph)
         }
-        if showNovel {
-            list.append(TabItem(id: novelTabId, title: "小说", symbol: "book.closed.fill"))
-        }
-        list.append(TabItem(id: profileTabId, title: "我的", symbol: "person.crop.circle.fill"))
-        return list
+    }
+
+    @MainActor
+    static func visibleItems(showMusic: Bool, showNovel: Bool = true) -> [TabItem] {
+        let gate = SourceGate.shared
+        return visibleItems(
+            showMusic: showMusic,
+            showNovel: showNovel,
+            order: gate.bottomTabOrder,
+            labels: gate.bottomTabLabels
+        )
     }
 
     init() {
@@ -336,10 +366,12 @@ struct RootTabView: View {
         let showMusicMini = !showNovelMini && musicPlayer.shouldShowGlobalMiniBar && !playerExpanded
         let hasAccessory = showNovelMini || showMusicMini
 
+        let navOrderToken = navItems.map { String($0.id) }.joined(separator: ",")
+
         TabView(selection: selectionBinding) {
             ForEach(navItems) { item in
                 Tab(item.title, systemImage: item.symbol, value: item.id) {
-                    nativeTabStack(item.id, hasAccessory: hasAccessory)
+                    nativeTabStack(item.id, hasAccessory: hasAccessory, rebindToken: navOrderToken)
                 }
             }
         }
@@ -354,7 +386,7 @@ struct RootTabView: View {
 
     @available(iOS 26.0, *)
     @ViewBuilder
-    private func nativeTabStack(_ idx: Int, hasAccessory: Bool) -> some View {
+    private func nativeTabStack(_ idx: Int, hasAccessory: Bool, rebindToken: String) -> some View {
         let active = tab == idx
         Stack(
             path: $paths[idx],
@@ -363,6 +395,8 @@ struct RootTabView: View {
             reserveBottomBar: false,
             leadingRail: 0,
             scrollTopTick: scrollTopTick[idx],
+            rebindToken: rebindToken,
+            isForceExpandDock: forceExpandDock,
             onAtRootChange: { isAtRoot in
                 if atRoot[idx] != isAtRoot { atRoot[idx] = isAtRoot }
             },
@@ -490,6 +524,8 @@ private struct Stack<V: View>: View {
     var reserveBottomBar: Bool = true
     var leadingRail: CGFloat = 0
     var scrollTopTick: Int = 0
+    var rebindToken: String = ""
+    var isForceExpandDock: Bool = false
     var onAtRootChange: (Bool) -> Void = { _ in }
     var onForceExpandDock: () -> Void = {}
     @ViewBuilder var content: V
@@ -511,6 +547,8 @@ private struct Stack<V: View>: View {
                         isActive: isActive,
                         pathIsEmpty: path.isEmpty,
                         scrollTopTick: scrollTopTick,
+                        rebindToken: rebindToken,
+                        isForceExpandDock: isForceExpandDock,
                         onAtRootChange: onAtRootChange,
                         onForceExpandDock: onForceExpandDock,
                         onHealStalePath: {
@@ -532,6 +570,8 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
     let isActive: Bool
     let pathIsEmpty: Bool
     let scrollTopTick: Int
+    let rebindToken: String
+    let isForceExpandDock: Bool
     let onAtRootChange: (Bool) -> Void
     let onForceExpandDock: () -> Void
     let onHealStalePath: () -> Void
@@ -540,6 +580,8 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
         let vc = ObserverVC()
         vc.pathIsEmpty = pathIsEmpty
         vc.lastScrollTopTick = scrollTopTick
+        vc.lastRebindToken = rebindToken
+        vc.isForceExpandDock = isForceExpandDock
         vc.onAtRootChange = onAtRootChange
         vc.onForceExpandDock = onForceExpandDock
         vc.onHealStalePath = onHealStalePath
@@ -549,15 +591,27 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
     func updateUIViewController(_ vc: ObserverVC, context: Context) {
         let becameActive = !vc.wasActive && isActive
         let shouldScrollTop = isActive && scrollTopTick != vc.lastScrollTopTick
+        let tabsReordered = !rebindToken.isEmpty && rebindToken != vc.lastRebindToken
         vc.wasActive = isActive
         vc.pathIsEmpty = pathIsEmpty
         vc.lastScrollTopTick = scrollTopTick
+        vc.lastRebindToken = rebindToken
+        vc.isForceExpandDock = isForceExpandDock
         vc.onAtRootChange = onAtRootChange
         vc.onForceExpandDock = onForceExpandDock
         vc.onHealStalePath = onHealStalePath
-        if becameActive || (isActive && !pathIsEmpty) {
+        if becameActive || (isActive && !pathIsEmpty) || (isActive && tabsReordered) {
             DispatchQueue.main.async { [weak vc] in
-                vc?.syncDepth(allowHeal: becameActive)
+                vc?.syncDepth(allowHeal: becameActive || tabsReordered)
+                if tabsReordered {
+                    vc?.bindInnerVerticalScrollView(force: true)
+                }
+            }
+            if tabsReordered {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak vc] in
+                    vc?.syncDepth(allowHeal: true)
+                    vc?.bindInnerVerticalScrollView(force: true)
+                }
             }
         }
         if shouldScrollTop {
@@ -571,6 +625,8 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
         var wasActive = false
         var pathIsEmpty = true
         var lastScrollTopTick = 0
+        var lastRebindToken = ""
+        var isForceExpandDock = false
         var onAtRootChange: ((Bool) -> Void)?
         var onForceExpandDock: (() -> Void)?
         var onHealStalePath: (() -> Void)?
@@ -583,6 +639,10 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
         private var dockOffsetObs: NSKeyValueObservation?
         private var didScrollAwayFromTop = false
         private var expandWorkItem: DispatchWorkItem?
+        private var didLeaveRootViaPush = false
+        private var needsPostPopRearm = false
+        private var rearmWorkItem: DispatchWorkItem?
+        private var rearmSettleWorkItem: DispatchWorkItem?
 
         private func rootHostVC() -> UIViewController? {
             if let nav = navigationController {
@@ -648,7 +708,7 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
         }
 
         @objc private func handleScrollTouchProbe(_ pan: UIPanGestureRecognizer) {
-            guard #available(iOS 26.0, *), tabBarController != nil else { return }
+            guard #available(iOS 26.0, *), let tbc = tabBarController else { return }
             // Only rebind on touch-down (.began) so we never interrupt an in-flight UIKit scroll-minimize gesture.
             guard pan.state == .began else { return }
             guard let hostVC = rootHostVC(), let hostView = hostVC.view, let window = hostView.window else { return }
@@ -657,6 +717,39 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
             var cursor = hostView.hitTest(pt, with: nil)
             while let v = cursor, v !== hostView {
                 if let sv = v as? UIScrollView, isEligibleInnerVerticalScrollView(sv, in: window) {
+                    if needsPostPopRearm || rearmWorkItem != nil {
+                        didLeaveRootViaPush = false
+                        needsPostPopRearm = false
+                        rearmWorkItem?.cancel()
+                        rearmWorkItem = nil
+                        rearmSettleWorkItem?.cancel()
+                        rearmSettleWorkItem = nil
+                        expandWorkItem?.cancel()
+                        expandWorkItem = nil
+                        if !tbc.isTabBarHidden {
+                            hostVC.setContentScrollView(nil, for: .bottom)
+                            tbc.tabBarMinimizeBehavior = .never
+                            if !isForceExpandDock {
+                                tbc.tabBarMinimizeBehavior = .onScrollDown
+                            }
+                            hostVC.setContentScrollView(sv, for: .bottom)
+                            observeDockScrollView(sv)
+                        } else {
+                            bindToHost(sv, hostVC: hostVC, force: true)
+                        }
+                        return
+                    }
+                    let y = sv.contentOffset.y + sv.adjustedContentInset.top
+                    let scrollingDown = pan.velocity(in: hostView).y < -1 || pan.translation(in: hostView).y < -1
+                    if !tbc.isTabBarHidden,
+                       !isForceExpandDock,
+                       tbc.tabBarMinimizeBehavior == .never,
+                       expandWorkItem == nil,
+                       (y > 6 || scrollingDown) {
+                        tbc.tabBarMinimizeBehavior = .onScrollDown
+                        bindToHost(sv, hostVC: hostVC, force: true)
+                        return
+                    }
                     bindToHost(sv, hostVC: hostVC)
                     return
                 }
@@ -665,11 +758,75 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
         }
 
         @available(iOS 26.0, *)
-        private func bindToHost(_ sv: UIScrollView, hostVC: UIViewController) {
-            if hostVC.contentScrollView(for: .bottom) !== sv {
+        private func bindToHost(_ sv: UIScrollView, hostVC: UIViewController, force: Bool = false) {
+            if hostVC.contentScrollView(for: .bottom) === sv {
+                if force {
+                    hostVC.setContentScrollView(nil, for: .bottom)
+                    hostVC.setContentScrollView(sv, for: .bottom)
+                }
+            } else {
                 hostVC.setContentScrollView(sv, for: .bottom)
             }
             observeDockScrollView(sv)
+        }
+
+        @available(iOS 26.0, *)
+        private func rearmMinimizeBehaviorAfterPop(hostVC: UIViewController) {
+            guard needsPostPopRearm,
+                  (navigationController?.viewControllers.count ?? 1) <= 1,
+                  navigationController?.transitionCoordinator == nil,
+                  let tbc = tabBarController,
+                  !tbc.isTabBarHidden else { return }
+
+            didLeaveRootViaPush = false
+            needsPostPopRearm = false
+            expandWorkItem?.cancel()
+            expandWorkItem = nil
+            rearmWorkItem?.cancel()
+            rearmWorkItem = nil
+            rearmSettleWorkItem?.cancel()
+            rearmSettleWorkItem = nil
+
+            hostVC.setContentScrollView(nil, for: .bottom)
+            tbc.tabBarMinimizeBehavior = .never
+            tbc.view.setNeedsLayout()
+
+            let rearm = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.rearmWorkItem = nil
+                guard self.wasActive,
+                      (self.navigationController?.viewControllers.count ?? 1) <= 1,
+                      self.navigationController?.transitionCoordinator == nil,
+                      let tbc = self.tabBarController,
+                      !tbc.isTabBarHidden else { return }
+                if !self.isForceExpandDock {
+                    tbc.tabBarMinimizeBehavior = .onScrollDown
+                }
+                self.bindInnerVerticalScrollView(force: true)
+            }
+            rearmWorkItem = rearm
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: rearm)
+
+            let settle = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.rearmSettleWorkItem = nil
+                guard self.wasActive,
+                      (self.navigationController?.viewControllers.count ?? 1) <= 1,
+                      self.navigationController?.transitionCoordinator == nil,
+                      let tbc = self.tabBarController,
+                      !tbc.isTabBarHidden,
+                      let hostVC = self.rootHostVC() else { return }
+                if !self.isForceExpandDock && tbc.tabBarMinimizeBehavior != .onScrollDown {
+                    tbc.tabBarMinimizeBehavior = .onScrollDown
+                }
+                if hostVC.contentScrollView(for: .bottom) == nil {
+                    self.bindInnerVerticalScrollView(force: true)
+                } else {
+                    self.bindInnerVerticalScrollView(force: false)
+                }
+            }
+            rearmSettleWorkItem = settle
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: settle)
         }
 
         @available(iOS 26.0, *)
@@ -756,7 +913,7 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
             }
             scan(rootView, depth: 0)
             guard let target = best?.sv else { return }
-            bindToHost(target, hostVC: hostVC)
+            bindToHost(target, hostVC: hostVC, force: force)
         }
 
         /// Finds the primary visible vertical `UIScrollView` inside the active root tab and scrolls it to top.
@@ -816,6 +973,8 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
         deinit {
             dockOffsetObs?.invalidate()
             expandWorkItem?.cancel()
+            rearmWorkItem?.cancel()
+            rearmSettleWorkItem?.cancel()
             if let fgObserver { NotificationCenter.default.removeObserver(fgObserver) }
             if let oldView = attachedHostView, let oldProbe = scrollTouchProbe {
                 oldView.removeGestureRecognizer(oldProbe)
@@ -835,6 +994,9 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
             let isReturningToRoot = (navigationController?.viewControllers.count ?? 1) <= 1
+            if isReturningToRoot && didLeaveRootViaPush {
+                needsPostPopRearm = true
+            }
             if let coord = navigationController?.transitionCoordinator {
                 if !coord.isInteractive && isReturningToRoot {
                     // Non-interactive pop (back button): reveal native tab bar immediately alongside the pop animation.
@@ -846,6 +1008,9 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
                         if !ctx.isCancelled {
                             let atRootNow = (self?.navigationController?.viewControllers.count ?? 1) <= 1
                             if atRootNow {
+                                if self?.didLeaveRootViaPush == true {
+                                    self?.needsPostPopRearm = true
+                                }
                                 self?.applyNativeTabBarHidden(false, animated: true)
                                 self?.onAtRootChange?(true)
                             }
@@ -886,6 +1051,11 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
             super.viewWillDisappear(animated)
             let count = navigationController?.viewControllers.count ?? 1
             if count > 1 {
+                didLeaveRootViaPush = true
+                rearmWorkItem?.cancel()
+                rearmWorkItem = nil
+                rearmSettleWorkItem?.cancel()
+                rearmSettleWorkItem = nil
                 applyNativeTabBarHidden(true, animated: animated)
                 DispatchQueue.main.async { [weak self] in
                     self?.syncDepth(allowHeal: false)
@@ -908,7 +1078,15 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
             if !hasTransition {
                 applyNativeTabBarHidden(!atRootNow, animated: false)
                 if atRootNow {
-                    bindInnerVerticalScrollView(force: allowHeal)
+                    if #available(iOS 26.0, *) {
+                        if needsPostPopRearm, let hostVC = rootHostVC() {
+                            rearmMinimizeBehaviorAfterPop(hostVC: hostVC)
+                        } else if rearmWorkItem == nil {
+                            bindInnerVerticalScrollView(force: allowHeal)
+                        }
+                    } else {
+                        bindInnerVerticalScrollView(force: allowHeal)
+                    }
                 }
             }
             onAtRootChange?(atRootNow)
@@ -943,6 +1121,7 @@ struct GlassTabBar: View {
                         id: item.id,
                         title: item.title,
                         symbol: item.symbol,
+                        glyph: item.glyph,
                         on: item.id == selection,
                         height: 50,
                         ns: ns,
@@ -1004,6 +1183,7 @@ private struct NavBarItem: View {
     let id: Int
     let title: String
     let symbol: String
+    let glyph: YMTabGlyph?
     let on: Bool
     let height: CGFloat
     let ns: Namespace.ID
@@ -1017,14 +1197,17 @@ private struct NavBarItem: View {
     var body: some View {
         Button(action: action) {
             VStack(spacing: 3) {
-                if let glyph = YMTabGlyph(rawValue: id) {
+                if let glyph {
                     YMTabIcon(glyph: glyph, size: 21, active: on)
                 } else {
                     Image(systemName: symbol)
                         .font(.system(size: 17, weight: on ? .semibold : .regular))
                         .frame(height: 21)
                 }
-                Text(title).font(.system(size: 10, weight: on ? .bold : .medium))
+                Text(title)
+                    .font(.system(size: 10, weight: on ? .bold : .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             .foregroundStyle(on ? YMTheme.accent(scheme) : YMTheme.fg(scheme).opacity(0.72))
             .frame(maxWidth: .infinity).frame(height: height)
@@ -1098,6 +1281,7 @@ struct GlassNavigationRail: View {
                         id: item.id,
                         title: item.title,
                         symbol: item.symbol,
+                        glyph: item.glyph,
                         on: item.id == selection,
                         height: 52,
                         ns: ns,

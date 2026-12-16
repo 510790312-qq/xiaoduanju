@@ -22,6 +22,7 @@ class _NovelScreenState extends State<NovelScreen> {
   final TextEditingController _search = TextEditingController();
   final ScrollController _reader = ScrollController();
   String? _lastChapterKey;
+  bool _showReaderSettings = false;
 
   AppController get ctrl => widget.ctrl;
 
@@ -540,11 +541,57 @@ class _NovelScreenState extends State<NovelScreen> {
 
   // MARK: - reader
 
+  _NovelReaderPalette _readerPalette(IdjColors c) {
+    return switch (ctrl.settings.novelTheme) {
+      'paper' => _NovelReaderPalette(
+        bg: const Color(0xFFF4ECD8),
+        surface: const Color(0xFFECE2C8),
+        text: const Color(0xFF2C2519),
+        secondary: const Color(0xFF6B5E48),
+        tertiary: const Color(0xFF8E7F65),
+        hairline: const Color(0x262C2519),
+        accent: c.accent,
+        accentSoft: c.accentSoft,
+      ),
+      'green' => _NovelReaderPalette(
+        bg: const Color(0xFFCCE8CF),
+        surface: const Color(0xFFC0DFC3),
+        text: const Color(0xFF1E3323),
+        secondary: const Color(0xFF47634D),
+        tertiary: const Color(0xFF67856D),
+        hairline: const Color(0x261E3323),
+        accent: c.accent,
+        accentSoft: c.accentSoft,
+      ),
+      'dark' => _NovelReaderPalette(
+        bg: const Color(0xFF121316),
+        surface: const Color(0xFF1A1C21),
+        text: const Color(0xFFE4E6EB),
+        secondary: const Color(0xFF9AA0AB),
+        tertiary: const Color(0xFF6E7480),
+        hairline: const Color(0x1FFFFFFF),
+        accent: c.accent,
+        accentSoft: c.accentSoft,
+      ),
+      _ => _NovelReaderPalette(
+        bg: c.bg,
+        surface: c.surface,
+        text: c.text,
+        secondary: c.secondary,
+        tertiary: c.tertiary,
+        hairline: c.hairline,
+        accent: c.accent,
+        accentSoft: c.accentSoft,
+      ),
+    };
+  }
+
   Widget _readerView(IdjColors c) {
     final book = ctrl.novelDetail;
     final total = ctrl.novelChapters.length;
     final index = ctrl.novelChapterIndex;
     final content = ctrl.novelChapter;
+    final rp = _readerPalette(c);
     final key = '${book?.id}:$index';
     if (content != null && key != _lastChapterKey) {
       _lastChapterKey = key;
@@ -553,19 +600,22 @@ class _NovelScreenState extends State<NovelScreen> {
       });
     }
     return Container(
-      color: c.bg,
+      color: rp.bg,
       child: Column(
         children: [
           Container(
             height: 54,
             padding: const EdgeInsets.symmetric(horizontal: 18),
-            decoration: BoxDecoration(border: Border(bottom: BorderSide(color: c.hairline))),
+            decoration: BoxDecoration(color: rp.surface, border: Border(bottom: BorderSide(color: rp.hairline))),
             child: Row(
               children: [
                 YMControlSurface(
                   radius: 999,
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                  onTap: ctrl.closeNovelReader,
+                  onTap: () {
+                    _showReaderSettings = false;
+                    ctrl.closeNovelReader();
+                  },
                   child: Row(children: [
                     Icon(Icons.arrow_back, size: 15, color: c.text),
                     const SizedBox(width: 6),
@@ -580,9 +630,32 @@ class _NovelScreenState extends State<NovelScreen> {
                         .join(' · '),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: c.text, fontSize: 13, fontWeight: FontWeight.w700),
+                    style: TextStyle(color: rp.text, fontSize: 13, fontWeight: FontWeight.w700),
                   ),
                 ),
+                YMControlSurface(
+                  radius: 999,
+                  focused: _showReaderSettings,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  tooltip: '阅读字号、行距与主题设置',
+                  onTap: () => setState(() => _showReaderSettings = !_showReaderSettings),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.text_fields_rounded, size: 15, color: _showReaderSettings ? c.accent : c.text),
+                      const SizedBox(width: 5),
+                      Text(
+                        '阅读设置',
+                        style: TextStyle(
+                          color: _showReaderSettings ? c.accent : c.text,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
                 if (ctrl.novelAudioAvailable)
                   _navButton(
                     c,
@@ -599,29 +672,184 @@ class _NovelScreenState extends State<NovelScreen> {
           ),
           if (ctrl.novelAudioOpen) _audioBar(c),
           Expanded(
-            child: ctrl.novelParaIndex != null
-                ? Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Expanded(child: _readerBody(c, content, index, total)),
-                      Container(
-                        width: 320,
-                        decoration: BoxDecoration(border: Border(left: BorderSide(color: c.hairline))),
-                        child: _paragraphPanel(c),
-                      ),
-                    ],
-                  )
-                : _readerBody(c, content, index, total),
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: ctrl.novelParaIndex != null
+                      ? Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(child: _readerBody(c, rp, content, index, total)),
+                            Container(
+                              width: 320,
+                              decoration: BoxDecoration(color: c.bg, border: Border(left: BorderSide(color: rp.hairline))),
+                              child: _paragraphPanel(c),
+                            ),
+                          ],
+                        )
+                      : _readerBody(c, rp, content, index, total),
+                ),
+                if (_showReaderSettings)
+                  Positioned(
+                    top: 12,
+                    right: 20,
+                    child: _readerSettingsPopover(c),
+                  ),
+              ],
+            ),
           ),
         ],
       ),
     );
   }
 
+  Widget _readerSettingsPopover(IdjColors c) {
+    final fontSize = ctrl.settings.novelFontSize.clamp(13.0, 24.0);
+    final lineHeight = ctrl.settings.novelLineHeight.clamp(1.4, 2.3);
+    final theme = ctrl.settings.novelTheme;
+    const themes = [
+      ('default', '跟随主题', null),
+      ('paper', '暖纸', Color(0xFFF4ECD8)),
+      ('green', '护眼绿', Color(0xFFCCE8CF)),
+      ('dark', '夜间', Color(0xFF121316)),
+    ];
+    return Material(
+      color: Colors.transparent,
+      child: Container(
+        width: 310,
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: c.surface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: c.hairline),
+          boxShadow: [
+            BoxShadow(color: Colors.black.withValues(alpha: 0.22), blurRadius: 24, offset: const Offset(0, 10)),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.menu_book_rounded, size: 16, color: c.accent),
+                const SizedBox(width: 8),
+                Text('阅读器排版与主题', style: TextStyle(color: c.text, fontSize: 13.5, fontWeight: FontWeight.w800)),
+                const Spacer(),
+                InkWell(
+                  borderRadius: BorderRadius.circular(999),
+                  onTap: () => setState(() => _showReaderSettings = false),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Icon(Icons.close_rounded, size: 16, color: c.secondary),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('正文字号', style: TextStyle(color: c.text, fontSize: 12.5, fontWeight: FontWeight.w600)),
+                Text('${fontSize.round()} px', style: IdjFonts.monoStyle(color: c.accent, fontSize: 12, fontWeight: FontWeight.w700)),
+              ],
+            ),
+            Row(
+              children: [
+                YMControlSurface(
+                  radius: 8,
+                  width: 30,
+                  height: 28,
+                  onTap: fontSize > 13
+                      ? () => ctrl.updateSettings(ctrl.settings.copyWith(novelFontSize: (fontSize - 1).clamp(13.0, 24.0)))
+                      : null,
+                  child: Center(child: Text('A-', style: TextStyle(color: c.text, fontSize: 11.5, fontWeight: FontWeight.w700))),
+                ),
+                Expanded(
+                  child: Slider(
+                    value: fontSize,
+                    min: 13.0,
+                    max: 24.0,
+                    divisions: 11,
+                    activeColor: c.accent,
+                    onChanged: (v) => ctrl.updateSettings(ctrl.settings.copyWith(novelFontSize: v.roundToDouble())),
+                  ),
+                ),
+                YMControlSurface(
+                  radius: 8,
+                  width: 30,
+                  height: 28,
+                  onTap: fontSize < 24
+                      ? () => ctrl.updateSettings(ctrl.settings.copyWith(novelFontSize: (fontSize + 1).clamp(13.0, 24.0)))
+                      : null,
+                  child: Center(child: Text('A+', style: TextStyle(color: c.text, fontSize: 11.5, fontWeight: FontWeight.w700))),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('正文行距', style: TextStyle(color: c.text, fontSize: 12.5, fontWeight: FontWeight.w600)),
+                Text(lineHeight.toStringAsFixed(2), style: IdjFonts.monoStyle(color: c.accent, fontSize: 12, fontWeight: FontWeight.w700)),
+              ],
+            ),
+            Slider(
+              value: lineHeight,
+              min: 1.4,
+              max: 2.3,
+              divisions: 18,
+              activeColor: c.accent,
+              onChanged: (v) => ctrl.updateSettings(ctrl.settings.copyWith(novelLineHeight: (v * 20).round() / 20.0)),
+            ),
+            const SizedBox(height: 8),
+            Text('阅读背景', style: TextStyle(color: c.text, fontSize: 12.5, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final item in themes)
+                  YMControlSurface(
+                    radius: 10,
+                    height: 32,
+                    focused: theme == item.$1,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    onTap: () => ctrl.updateSettings(ctrl.settings.copyWith(novelTheme: item.$1)),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 12,
+                          height: 12,
+                          decoration: BoxDecoration(
+                            color: item.$3 ?? c.bg,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: c.hairline),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          item.$2,
+                          style: TextStyle(
+                            color: theme == item.$1 ? c.accent : c.text,
+                            fontSize: 12,
+                            fontWeight: theme == item.$1 ? FontWeight.w800 : FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   /// 听书条：播放/暂停、进度拖动、音色切换；章节切换时控制器会自动重新取址。
   Widget _audioBar(IdjColors c) {
-    final total = ctrl.novelAudioDuration;
-    final pos = ctrl.novelAudioPosition.clamp(0.0, total <= 0 ? 0.0 : total);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
       decoration: BoxDecoration(color: c.surface, border: Border(bottom: BorderSide(color: c.hairline))),
@@ -644,22 +872,41 @@ class _NovelScreenState extends State<NovelScreen> {
               child: Text(ctrl.novelAudioError!, maxLines: 1, overflow: TextOverflow.ellipsis,
                   style: TextStyle(color: c.danger, fontSize: 12)),
             )
-          else ...[
-            Text(_timeLabel(pos), style: TextStyle(color: c.tertiary, fontSize: 11.5)),
+          else
             Expanded(
-              child: SliderTheme(
-                data: SliderTheme.of(context).copyWith(trackHeight: 2, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5)),
-                child: Slider(
-                  value: total <= 0 ? 0 : pos.clamp(0, total),
-                  max: total <= 0 ? 1 : total,
-                  activeColor: c.accent,
-                  inactiveColor: c.hairline,
-                  onChanged: total <= 0 ? null : (v) => ctrl.seekNovelAudio(v),
-                ),
+              child: ListenableBuilder(
+                listenable: Listenable.merge([
+                  ctrl.novelAudioPositionNotifier,
+                  ctrl.novelAudioDurationNotifier,
+                ]),
+                builder: (_, _) {
+                  final total = ctrl.novelAudioDurationNotifier.value;
+                  final pos = ctrl.novelAudioPositionNotifier.value
+                      .clamp(0.0, total <= 0 ? 0.0 : total);
+                  return Row(
+                    children: [
+                      Text(_timeLabel(pos), style: TextStyle(color: c.tertiary, fontSize: 11.5)),
+                      Expanded(
+                        child: SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                            trackHeight: 2,
+                            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
+                          ),
+                          child: Slider(
+                            value: total <= 0 ? 0 : pos.clamp(0, total),
+                            max: total <= 0 ? 1 : total,
+                            activeColor: c.accent,
+                            inactiveColor: c.hairline,
+                            onChanged: total <= 0 ? null : (v) => ctrl.seekNovelAudio(v),
+                          ),
+                        ),
+                      ),
+                      Text(_timeLabel(total), style: TextStyle(color: c.tertiary, fontSize: 11.5)),
+                    ],
+                  );
+                },
               ),
             ),
-            Text(_timeLabel(total), style: TextStyle(color: c.tertiary, fontSize: 11.5)),
-          ],
           if (ctrl.novelAudioTones.length > 1) ...[
             const SizedBox(width: 8),
             PopupMenuButton<String>(
@@ -722,9 +969,9 @@ class _NovelScreenState extends State<NovelScreen> {
     );
   }
 
-  Widget _readerBody(IdjColors c, NovelContent? content, int index, int total) {
+  Widget _readerBody(IdjColors c, _NovelReaderPalette rp, NovelContent? content, int index, int total) {
     if (ctrl.loadingNovelChapter && content == null) {
-      return Center(child: CircularProgressIndicator(strokeWidth: 2.4, color: c.accent));
+      return Center(child: CircularProgressIndicator(strokeWidth: 2.4, color: rp.accent));
     }
     if (ctrl.novelChapterError != null) {
       return Center(
@@ -733,14 +980,14 @@ class _NovelScreenState extends State<NovelScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text('本章加载失败', style: TextStyle(color: c.text, fontSize: 14, fontWeight: FontWeight.w700)),
+              Text('本章加载失败', style: TextStyle(color: rp.text, fontSize: 14, fontWeight: FontWeight.w700)),
               const SizedBox(height: 6),
-              Text(ctrl.novelChapterError!, textAlign: TextAlign.center, style: TextStyle(color: c.secondary, fontSize: 12)),
+              Text(ctrl.novelChapterError!, textAlign: TextAlign.center, style: TextStyle(color: rp.secondary, fontSize: 12)),
               const SizedBox(height: 12),
               YMControlSurface(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                 onTap: () => ctrl.openNovelChapter(index),
-                child: Text('重试', style: TextStyle(color: c.accent, fontSize: 13, fontWeight: FontWeight.w700)),
+                child: Text('重试', style: TextStyle(color: rp.accent, fontSize: 13, fontWeight: FontWeight.w700)),
               ),
             ],
           ),
@@ -751,13 +998,15 @@ class _NovelScreenState extends State<NovelScreen> {
     final lines = paragraphs.isNotEmpty ? paragraphs.map((p) => p.text).toList() : (content?.lines ?? const <String>[]);
     final canComment = ctrl.novelCapability('paragraphComments');
     final chapterTitle = total > index ? ctrl.novelChapters[index].title : '';
+    final fontSize = ctrl.settings.novelFontSize.clamp(13.0, 24.0);
+    final lineHeight = ctrl.settings.novelLineHeight.clamp(1.4, 2.3);
     return Scrollbar(
       controller: _reader,
       child: LayoutBuilder(builder: (context, constraints) {
         // 单页宽屏：正文单栏铺满可用宽度，只留随窗口缩放的左右边距，
         // 不再双栏、不再限窄栏宽。字号/行距与滚动翻章逻辑不变。
         final side = (constraints.maxWidth * 0.06).clamp(28.0, 96.0);
-        final blocks = _paragraphBlocks(c, lines, paragraphs, canComment);
+        final blocks = _paragraphBlocks(rp, lines, paragraphs, canComment, fontSize, lineHeight);
         return ListView(
           controller: _reader,
           padding: EdgeInsets.fromLTRB(side, 26, side, 80),
@@ -769,7 +1018,7 @@ class _NovelScreenState extends State<NovelScreen> {
                   Padding(
                     padding: const EdgeInsets.only(bottom: 18),
                     child: Text(chapterTitle,
-                        style: TextStyle(color: c.text, fontSize: 19, fontWeight: FontWeight.w800, height: 1.4)),
+                        style: TextStyle(color: rp.text, fontSize: (fontSize + 4).clamp(18.0, 28.0), fontWeight: FontWeight.w800, height: 1.4)),
                   ),
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: blocks),
                 for (final url in content?.images ?? const <String>[])
@@ -783,8 +1032,8 @@ class _NovelScreenState extends State<NovelScreen> {
                         errorBuilder: (_, _, _) => Container(
                           height: 120,
                           alignment: Alignment.center,
-                          color: c.elevated,
-                          child: Text('插图加载失败', style: TextStyle(color: c.tertiary, fontSize: 12)),
+                          color: rp.surface,
+                          child: Text('插图加载失败', style: TextStyle(color: rp.tertiary, fontSize: 12)),
                         ),
                       ),
                     ),
@@ -792,13 +1041,13 @@ class _NovelScreenState extends State<NovelScreen> {
                 if (canComment && lines.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 2, bottom: 8),
-                    child: Text('点任意段落查看段评（只读）', style: TextStyle(color: c.tertiary, fontSize: 11.5)),
+                    child: Text('点任意段落查看段评（只读）', style: TextStyle(color: rp.tertiary, fontSize: 11.5)),
                   ),
                 if (content?.authorNote.trim().isNotEmpty == true)
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
                     child: Text('作者的话：${content!.authorNote}',
-                        style: TextStyle(color: c.secondary, fontSize: 12.5, height: 1.6)),
+                        style: TextStyle(color: rp.secondary, fontSize: 12.5, height: 1.6)),
                   ),
                 const SizedBox(height: 26),
                 Row(
@@ -817,7 +1066,14 @@ class _NovelScreenState extends State<NovelScreen> {
   }
 
   /// 段落视图（可点击看段评）；有 `paragraphs` 时按真实 `p.index` 绑定段评与计数。
-  List<Widget> _paragraphBlocks(IdjColors c, List<String> lines, List<NovelParagraph> paragraphs, bool canComment) {
+  List<Widget> _paragraphBlocks(
+    _NovelReaderPalette rp,
+    List<String> lines,
+    List<NovelParagraph> paragraphs,
+    bool canComment,
+    double fontSize,
+    double lineHeight,
+  ) {
     return [
       for (var i = 0; i < lines.length; i++)
         Builder(builder: (_) {
@@ -832,14 +1088,19 @@ class _NovelScreenState extends State<NovelScreen> {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(child: Text(lines[i], style: TextStyle(color: c.text, fontSize: 15.5, height: 1.85))),
+                  Expanded(
+                    child: Text(
+                      lines[i],
+                      style: TextStyle(color: rp.text, fontSize: fontSize, height: lineHeight),
+                    ),
+                  ),
                   if (count > 0)
                     Padding(
                       padding: const EdgeInsets.only(left: 8, top: 4),
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(color: c.accentSoft, borderRadius: BorderRadius.circular(6)),
-                        child: Text('$count', style: TextStyle(color: c.accent, fontSize: 10.5, fontWeight: FontWeight.w800)),
+                        decoration: BoxDecoration(color: rp.accentSoft, borderRadius: BorderRadius.circular(6)),
+                        child: Text('$count', style: TextStyle(color: rp.accent, fontSize: 10.5, fontWeight: FontWeight.w800)),
                       ),
                     ),
                 ],
@@ -917,4 +1178,26 @@ class _NovelScreenState extends State<NovelScreen> {
       ),
     );
   }
+}
+
+class _NovelReaderPalette {
+  final Color bg;
+  final Color surface;
+  final Color text;
+  final Color secondary;
+  final Color tertiary;
+  final Color hairline;
+  final Color accent;
+  final Color accentSoft;
+
+  const _NovelReaderPalette({
+    required this.bg,
+    required this.surface,
+    required this.text,
+    required this.secondary,
+    required this.tertiary,
+    required this.hairline,
+    required this.accent,
+    required this.accentSoft,
+  });
 }

@@ -69,13 +69,21 @@ private fun TvAutoSync() {
     val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val webdav = IdjApp.instance.webdav
-    LaunchedEffect(webdav) {
+    val plugins = IdjApp.instance.plugins
+    LaunchedEffect(webdav, plugins) {
         delay(AUTO_SYNC_START_DELAY_MS)
         webdav.autoSyncIfNeeded()
+        plugins.autoRefreshSubscriptionsIfNeeded()
     }
-    DisposableEffect(owner, webdav) {
+    DisposableEffect(owner, webdav, plugins) {
+        var sawFirstStart = false
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) scope.launch { webdav.autoSyncIfNeeded() }
+            if (event == Lifecycle.Event.ON_START) {
+                if (sawFirstStart) plugins.autoRefreshSubscriptionsIfNeeded()
+                sawFirstStart = true
+            } else if (event == Lifecycle.Event.ON_STOP) {
+                scope.launch { webdav.autoSyncIfNeeded() }
+            }
         }
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }

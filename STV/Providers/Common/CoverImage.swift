@@ -93,7 +93,7 @@ actor CoverStore {
         return cache
     }()
     private var images: [String: CoverFlight<UIImage>] = [:]
-    private var bodies: [String: CoverFlight<Data>] = [:]
+    private var bodies: [String: CoverFlight<PluginMedia.DisplayPayload>] = [:]
     private var trimmed = false
     private let session: URLSession = {
         let c = URLSessionConfiguration.default
@@ -216,29 +216,41 @@ actor CoverStore {
         }
         try Task.checkCancellation()
         // One raw file on disk per URL, persisted only after ImageIO validates the bytes.
-        let data = try await body(url: url, headers: headers)
-        let img = try await Self.offMain { try Self.decode(data: data, px: px, maxWidth: maxWidth) }
-        Task.detached(priority: .utility) {
-            if !FileManager.default.fileExists(atPath: disk.path) {
-                try? data.write(to: disk, options: .atomic)
+        let payload = try await body(url: url, headers: headers)
+        switch payload {
+        case .data(let data):
+            let img = try await Self.offMain { try Self.decode(data: data, px: px, maxWidth: maxWidth) }
+            Task.detached(priority: .utility) {
+                if !FileManager.default.fileExists(atPath: disk.path) {
+                    try? data.write(to: disk, options: .atomic)
+                }
             }
+            return img
+        case .image(let unscrambled):
+            let img = try await Self.offMain { Self.downsample(image: unscrambled, px: px, maxWidth: maxWidth) }
+            Task.detached(priority: .utility) {
+                if !FileManager.default.fileExists(atPath: disk.path),
+                   let bytes = unscrambled.jpegData(compressionQuality: 0.90) {
+                    try? bytes.write(to: disk, options: .atomic)
+                }
+            }
+            return img
         }
-        return img
     }
 
-    /// Downloaded (and decrypted) bytes; disk caching happens after decode validation in `load`.
-    private func body(url: String, headers: [String: String]) async throws -> Data {
-        let flight: CoverFlight<Data>
+    /// Downloaded (and decrypted) bytes or directly unscrambled display image; disk caching happens asynchronously.
+    private func body(url: String, headers: [String: String]) async throws -> PluginMedia.DisplayPayload {
+        let flight: CoverFlight<PluginMedia.DisplayPayload>
         if let running = bodies[url] {
             flight = running
         } else {
             let session = session
             flight = CoverFlight(Task.detached(priority: .userInitiated) {
                 if url.hasPrefix(PluginMedia.scheme) {
-                    // Plugin images: allow-list + per-plugin cookies + native transforms (PluginMedia).
-                    return try await PluginMedia.load(url)
+                    // Plugin images: allow-list + per-plugin cookies + bounded native transforms (PluginMedia).
+                    return try await PluginMedia.loadForDisplay(url)
                 } else {
-                    return try await Self.download(url: url, headers: headers, session: session)
+                    return .data(try await Self.download(url: url, headers: headers, session: session))
                 }
             })
             bodies[url] = flight
@@ -276,6 +288,44 @@ actor CoverStore {
     }
 
     // MARK: Decode (decode queue only)
+
+    /// Downsamples an already-decoded `CGImage` directly without re-encoding to JPEG and decoding a second time.
+    private static func downsample(image: UIImage, px: Int?, maxWidth: Int? = nil) -> UIImage {
+        guard let cg = image.cgImage else { return image }
+        let w = cg.width, h = cg.height
+        let full = max(w, h)
+        let effectivePx: Int?
+        if let px {
+            effectivePx = px
+        } else if let maxWidth, w > 0, h > 0 {
+            if w > maxWidth {
+                effectivePx = min(8192, max(maxWidth, Int((Double(full) * Double(maxWidth) / Double(w)).rounded())))
+            } else if full > 8192 {
+                effectivePx = 8192
+            } else {
+                effectivePx = nil
+            }
+        } else {
+            effectivePx = nil
+        }
+        guard let limit = effectivePx, full > limit, w > 0, h > 0 else { return image }
+        let scale = Double(limit) / Double(full)
+        let tw = max(1, Int((Double(w) * scale).rounded()))
+        let th = max(1, Int((Double(h) * scale).rounded()))
+        guard let ctx = CGContext(
+            data: nil,
+            width: tw,
+            height: th,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return image }
+        ctx.interpolationQuality = .high
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: tw, height: th))
+        guard let scaled = ctx.makeImage() else { return image }
+        return UIImage(cgImage: scaled, scale: 1, orientation: .up)
+    }
 
     private static func decode(file: URL, px: Int?, maxWidth: Int? = nil) throws -> UIImage {
         guard FileManager.default.fileExists(atPath: file.path), let source = CGImageSourceCreateWithURL(file as CFURL, nil) else {

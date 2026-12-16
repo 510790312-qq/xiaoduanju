@@ -13,7 +13,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.iduanju.ui.components.*
-import dev.chrisbanes.haze.hazeSource
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
@@ -364,13 +363,12 @@ fun HomeScreen(onOpenDetail: (String) -> Unit, onSearch: () -> Unit = {}, onPlay
         showOnboarding = false
     }
 
-    val haze = remember { dev.chrisbanes.haze.HazeState() }
     Box(Modifier.fillMaxSize().background(c.bg)) {
         Box(Modifier.fillMaxSize()) { AmbientGlow(visible = !pinned) }
         val metrics = LocalLayoutMetrics.current
         Column(Modifier.fillMaxSize().then(if (immersive) Modifier else Modifier.statusBarsPadding())) {
             // header: compact single-row bar on Expanded tablets (72dp rail has top search), 2-row bar on compact/medium.
-            if (!immersive) Column(Modifier.dsPinned(pinned, haze).padding(top = 6.dp)) {
+            if (!immersive) Column(Modifier.dsPinned(pinned).padding(top = 6.dp)) {
                 val selectedPage = pager.currentPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
                 val hasCustomChannels = allManageable.size > 7 || allManageable.size > pages.size || settings.homeFolders.isNotEmpty()
                 val channelBtnLabel = if (hasCustomChannels) "频道 · ${allManageable.size}" else "频道"
@@ -681,7 +679,6 @@ fun HomeScreen(onOpenDetail: (String) -> Unit, onSearch: () -> Unit = {}, onPlay
             HorizontalPager(
                 pager,
                 Modifier.fillMaxSize()
-                    .then(if (GlassRenderSafety.canUseHazeBlur) Modifier.hazeSource(haze) else Modifier)
                     .nestedScroll(feedScrollConnection),
                 userScrollEnabled = !immersive,
                 beyondViewportPageCount = 0,

@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.iduanju.ui.theme.IdjThemeColors
@@ -104,6 +105,28 @@ private fun RailPendingFocus(registry: TvFocusRegistry, route: String) {
 
 @Composable
 private fun RailBody(currentTab: String, expanded: Boolean, onSelect: (String) -> Unit) {
+    val settings = app.iduanju.IdjApp.instance.settings
+    val bottomOrder = settings.bottomTabOrder
+    val bottomLabels = settings.bottomTabLabels
+    val railTabs = remember(bottomOrder, bottomLabels) {
+        val ordered = app.iduanju.data.BottomTabPrefs.orderedTvTabKeys(bottomOrder)
+        buildList {
+            add(RailTab(TvRoutes.SEARCH, "搜索", TvIcon.Search))
+            ordered.forEach { key ->
+                when (key) {
+                    app.iduanju.data.BottomTabPrefs.KEY_HOME -> add(
+                        RailTab(TvRoutes.HOME, app.iduanju.data.BottomTabPrefs.displayLabel(bottomLabels, key, "首页"), TvIcon.Home),
+                    )
+                    app.iduanju.data.BottomTabPrefs.KEY_DISCOVER -> add(
+                        RailTab(TvRoutes.DISCOVER, app.iduanju.data.BottomTabPrefs.displayLabel(bottomLabels, key, "找剧"), TvIcon.Grid),
+                    )
+                    app.iduanju.data.BottomTabPrefs.KEY_PROFILE -> add(
+                        RailTab(TvRoutes.MINE, app.iduanju.data.BottomTabPrefs.displayLabel(bottomLabels, key, "我的"), TvIcon.Person),
+                    )
+                }
+            }
+        }
+    }
     val shape = RoundedCornerShape(26.dp)
     val railWidth by animateDpAsState(if (expanded) 138.dp else 56.dp, tween(160), label = "railWidth")
     Column(
@@ -115,7 +138,7 @@ private fun RailBody(currentTab: String, expanded: Boolean, onSelect: (String) -
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        RailTabs.forEach { tab ->
+        railTabs.forEach { tab ->
             RailItem(tab, isCurrent = tab.route == currentTab, expanded = expanded, onSelect = onSelect)
         }
     }
@@ -178,6 +201,7 @@ private fun RailItem(tab: RailTab, isCurrent: Boolean, expanded: Boolean, onSele
                 fontWeight = if (isCurrent || focus.focused) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

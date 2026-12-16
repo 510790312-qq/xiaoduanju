@@ -195,7 +195,19 @@ pub async fn invoke_musicfree(
                         ].filter(Boolean)
                       }};
                     }} else if ({act} === 'search' && typeof m.search === 'function') {{
-                      r = await m.search(a.query || '', a.page || 1, a.type || 'music');
+                      const rawRes = await m.search(a.query || '', a.page || 1, a.type || 'music');
+                      if (Array.isArray(rawRes)) {{
+                        r = {{ data: rawRes, isEnd: false, hasExplicitIsEnd: false }};
+                      }} else if (rawRes && typeof rawRes === 'object') {{
+                        const data = Array.isArray(rawRes.data) ? rawRes.data
+                          : (Array.isArray(rawRes.items) ? rawRes.items
+                            : (Array.isArray(rawRes.songs) ? rawRes.songs
+                              : (Array.isArray(rawRes.list) ? rawRes.list : [])));
+                        const hasExplicitIsEnd = typeof rawRes.isEnd === 'boolean';
+                        r = {{ data, isEnd: Boolean(rawRes.isEnd), hasExplicitIsEnd }};
+                      }} else {{
+                        r = {{ data: [], isEnd: true, hasExplicitIsEnd: true }};
+                      }}
                     }} else if ({act} === 'mediaSource' && typeof m.getMediaSource === 'function') {{
                       r = await m.getMediaSource(a.track || {{}}, a.quality || 'high');
                     }} else if ({act} === 'lyric' && typeof m.getLyric === 'function') {{

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:material_ui/material_ui.dart' show ThemeMode;
 
 final RegExp _kSignedCoverQueryRe = RegExp(
   r'(?:^|[?&])(?:x-signature|signature|sig|sign|auth_key)=',
@@ -189,7 +190,7 @@ class SubscriptionPluginEntry {
   factory SubscriptionPluginEntry.fromJson(Map<String, dynamic> j) => SubscriptionPluginEntry(
     id: (j['id'] ?? '').toString(),
     name: (j['name'] ?? '').toString(),
-    manifest: (j['manifest'] ?? '').toString(),
+    manifest: (j['manifest'] ?? j['url'] ?? '').toString(),
     type: j['type']?.toString(),
     adult: j['adult'] == true,
     version: j['version']?.toString(),
@@ -213,6 +214,49 @@ class SubscriptionCmsEntry {
   );
 }
 
+class PluginSubscriptionEntry {
+  final String id;
+  final String name;
+  final String version;
+  final String description;
+  final String pluginType;
+  final String url;
+  final String? icon;
+  final String author;
+
+  const PluginSubscriptionEntry({
+    required this.id,
+    required this.name,
+    this.version = '',
+    this.description = '',
+    this.pluginType = '',
+    required this.url,
+    this.icon,
+    this.author = '',
+  });
+
+  String get typeLabel => switch (pluginType) {
+    'shortdrama' => '短剧',
+    'comic' => '漫画',
+    'live' => '直播',
+    'music' => '音乐',
+    'novel' => '小说',
+    'video' => '影视',
+    _ => pluginType.isEmpty ? '插件' : pluginType,
+  };
+
+  factory PluginSubscriptionEntry.fromJson(Map<String, dynamic> j) => PluginSubscriptionEntry(
+    id: (j['id'] ?? '').toString(),
+    name: (j['name'] ?? j['id'] ?? '').toString(),
+    version: (j['version'] ?? '').toString(),
+    description: (j['description'] ?? '').toString(),
+    pluginType: (j['type'] ?? j['pluginType'] ?? '').toString(),
+    url: (j['url'] ?? j['manifest'] ?? '').toString(),
+    icon: j['icon']?.toString(),
+    author: (j['author'] ?? '').toString(),
+  );
+}
+
 class PluginSubscription {
   final String url;
   final String name;
@@ -221,6 +265,8 @@ class PluginSubscription {
   final int cmsCount;
   final List<SubscriptionPluginEntry> plugins;
   final List<SubscriptionCmsEntry> cms;
+  final List<PluginSubscriptionEntry> entries;
+  final String? lastError;
 
   const PluginSubscription({
     required this.url,
@@ -230,7 +276,11 @@ class PluginSubscription {
     this.cmsCount = 0,
     this.plugins = const [],
     this.cms = const [],
+    this.entries = const [],
+    this.lastError,
   });
+
+  bool get hasError => (lastError ?? '').trim().isNotEmpty;
 
   factory PluginSubscription.fromJson(Map<String, dynamic> j) => PluginSubscription(
     url: (j['url'] ?? '').toString(),
@@ -238,12 +288,23 @@ class PluginSubscription {
     updatedAtMs: (j['updatedAtMs'] as num?)?.toInt() ?? 0,
     pluginCount: (j['pluginCount'] as num?)?.toInt() ?? 0,
     cmsCount: (j['cmsCount'] as num?)?.toInt() ?? 0,
-    plugins: ((j['plugins'] as List?) ?? const [])
-        .map((e) => SubscriptionPluginEntry.fromJson(Map<String, dynamic>.from(e as Map)))
+    // Catalog may arrive as custom `plugins`+`cms` or upstream `entries`;
+    // parse either shape into both views so checkbox-install and the
+    // catalog dialog both work regardless of the core's payload.
+    plugins: (((j['plugins'] ?? j['entries']) as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => SubscriptionPluginEntry.fromJson(Map<String, dynamic>.from(e)))
         .toList(),
     cms: ((j['cms'] as List?) ?? const [])
         .map((e) => SubscriptionCmsEntry.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList(),
+    entries: (((j['entries'] ?? j['plugins']) as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => PluginSubscriptionEntry.fromJson(Map<String, dynamic>.from(e)))
+        .toList(),
+    lastError: (j['lastError'] as String?)?.trim().isNotEmpty == true
+        ? (j['lastError'] as String).trim()
+        : null,
   );
 
   /// Subscription URLs are never shown; a blank (or legacy URL-as-name)
@@ -265,6 +326,51 @@ class PluginSubscription {
   int installedCountIn(Set<String> installedIds, bool showAdult) => plugins.isEmpty
       ? pluginCount
       : visiblePlugins(showAdult).where((e) => installedIds.contains(e.id)).length;
+}
+
+class PluginUpdateItem {
+  final String id;
+  final String name;
+  final String currentVersion;
+  final String latestVersion;
+  final String downloadUrl;
+  final String changelog;
+
+  const PluginUpdateItem({
+    required this.id,
+    required this.name,
+    required this.currentVersion,
+    required this.latestVersion,
+    required this.downloadUrl,
+    this.changelog = '',
+  });
+
+  factory PluginUpdateItem.fromJson(Map<String, dynamic> j) => PluginUpdateItem(
+    id: (j['id'] ?? '').toString(),
+    name: (j['name'] ?? j['id'] ?? '').toString(),
+    currentVersion: (j['currentVersion'] ?? '').toString(),
+    latestVersion: (j['latestVersion'] ?? '').toString(),
+    downloadUrl: (j['downloadUrl'] ?? '').toString(),
+    changelog: (j['changelog'] ?? '').toString(),
+  );
+}
+
+/// Semver-like version comparison (`> 0` if [a] is newer than [b]).
+int comparePluginVersions(String a, String b) {
+  List<int> parse(String s) {
+    final cleaned = s.trim().replaceFirst(RegExp(r'^[vV]'), '').split(RegExp(r'[-+]')).first;
+    return cleaned.split('.').map((p) => int.tryParse(p.trim()) ?? 0).toList();
+  }
+
+  final pa = parse(a);
+  final pb = parse(b);
+  final maxLen = pa.length > pb.length ? pa.length : pb.length;
+  for (int i = 0; i < maxLen; i++) {
+    final va = i < pa.length ? pa[i] : 0;
+    final vb = i < pb.length ? pb[i] : 0;
+    if (va != vb) return va.compareTo(vb);
+  }
+  return 0;
 }
 
 class PluginAccountProfile {
@@ -700,6 +806,7 @@ class MediaDetail {
   final List<String> actors;
   final List<CelebrityItem> cast;
   final List<MediaItem> seasons;
+  final List<MediaItem> recommendations;
   final List<PlayLine> lines;
   final List<ComicChapter> chapters;
   final List<DetailBlock> blocks;
@@ -727,6 +834,7 @@ class MediaDetail {
     required this.actors,
     this.cast = const [],
     this.seasons = const [],
+    this.recommendations = const [],
     required this.lines,
     required this.chapters,
     this.blocks = const [],
@@ -765,6 +873,7 @@ class MediaDetail {
     actors: actors,
     cast: cast,
     seasons: seasons,
+    recommendations: recommendations,
     lines: lines,
     chapters: chapters,
     blocks: blocks,
@@ -796,6 +905,10 @@ class MediaDetail {
         .toList(),
     seasons: ((j['seasons'] as List?) ?? const [])
         .map((e) => MediaItem.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList(),
+    recommendations: ((j['recommendations'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => MediaItem.fromJson(Map<String, dynamic>.from(e)))
         .toList(),
     lines: ((j['lines'] as List?) ?? const [])
         .map((e) => PlayLine.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -868,12 +981,67 @@ class DanmakuItem {
   );
 }
 
+class SubtitleItem {
+  final String url;
+  final String lang;
+  final String format;
+
+  const SubtitleItem({
+    required this.url,
+    this.lang = 'zh',
+    this.format = 'vtt',
+  });
+
+  String get displayLabel {
+    final l = lang.trim();
+    final f = format.trim().toUpperCase();
+    final langName = switch (l.toLowerCase()) {
+      'zh' || 'zh-cn' || 'zh-hans' || 'chi' || 'zho' => '简体中文',
+      'zh-tw' || 'zh-hant' || 'zh-hk' => '繁体中文',
+      'en' || 'en-us' || 'eng' => 'English',
+      'ja' || 'jpn' => '日本語',
+      'ko' || 'kor' => '한국어',
+      '' => '外挂字幕',
+      _ => l,
+    };
+    return f.isEmpty ? langName : '$langName ($f)';
+  }
+
+  factory SubtitleItem.fromJson(Map<String, dynamic> j) => SubtitleItem(
+    url: (j['url'] ?? '').toString(),
+    lang: (j['lang'] ?? 'zh').toString(),
+    format: (j['format'] ?? 'vtt').toString(),
+  );
+}
+
 class PlayResult {
   final List<StreamItem> streams;
+  final List<SubtitleItem> subtitles;
   final List<DanmakuItem> danmaku;
   final int? expiresAt;
+  final double? skipIntroEnd;
 
-  const PlayResult({required this.streams, required this.danmaku, this.expiresAt});
+  const PlayResult({
+    required this.streams,
+    this.subtitles = const [],
+    required this.danmaku,
+    this.expiresAt,
+    this.skipIntroEnd,
+  });
+
+  PlayResult copyWith({
+    List<StreamItem>? streams,
+    List<SubtitleItem>? subtitles,
+    List<DanmakuItem>? danmaku,
+    int? expiresAt,
+    double? skipIntroEnd,
+  }) => PlayResult(
+    streams: streams ?? this.streams,
+    subtitles: subtitles ?? this.subtitles,
+    danmaku: danmaku ?? this.danmaku,
+    expiresAt: expiresAt ?? this.expiresAt,
+    skipIntroEnd: skipIntroEnd ?? this.skipIntroEnd,
+  );
 
   /// Returns true when `expiresAt` (unix seconds or milliseconds) is already expired
   /// or within [safetyMargin] of expiring.
@@ -888,10 +1056,16 @@ class PlayResult {
     streams: ((j['streams'] as List?) ?? const [])
         .map((e) => StreamItem.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList(),
+    subtitles: ((j['subtitles'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => SubtitleItem.fromJson(Map<String, dynamic>.from(e)))
+        .where((s) => s.url.trim().isNotEmpty)
+        .toList(),
     danmaku: ((j['danmaku'] as List?) ?? const [])
         .map((e) => DanmakuItem.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList(),
     expiresAt: (j['expiresAt'] as num?)?.toInt(),
+    skipIntroEnd: (j['skipIntroEnd'] as num?)?.toDouble(),
   );
 }
 
@@ -1211,6 +1385,7 @@ class MusicPlaylist {
   final int trackCount;
   final String playCountText;
   final bool isSubscribed;
+  final int createdAtMs;
   final List<MusicTrack> tracks;
 
   const MusicPlaylist({
@@ -1223,23 +1398,46 @@ class MusicPlaylist {
     required this.trackCount,
     required this.playCountText,
     this.isSubscribed = false,
+    this.createdAtMs = 0,
     required this.tracks,
   });
 
-  factory MusicPlaylist.fromJson(Map<String, dynamic> j) => MusicPlaylist(
-    id: (j['id'] ?? '').toString(),
-    pluginId: (j['pluginId'] ?? '').toString(),
-    pluginName: (j['pluginName'] ?? '').toString(),
-    name: (j['name'] ?? '').toString(),
-    subtitle: (j['subtitle'] ?? '').toString(),
-    cover: normalizeDesktopCoverUrl((j['cover'] ?? '').toString()),
-    trackCount: (j['trackCount'] as num?)?.toInt() ?? 0,
-    playCountText: formatCnCount((j['playCountText'] ?? '').toString()),
-    isSubscribed: j['isSubscribed'] == true,
-    tracks: ((j['tracks'] as List?) ?? const [])
-        .map((e) => MusicTrack.fromJson(Map<String, dynamic>.from(e as Map)))
-        .toList(),
-  );
+  bool get isLocal => pluginId == 'local';
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'pluginId': pluginId,
+    'pluginName': pluginName,
+    'name': name,
+    'subtitle': subtitle,
+    'cover': cover,
+    'trackCount': trackCount,
+    'playCountText': playCountText,
+    'isSubscribed': isSubscribed,
+    'createdAtMs': createdAtMs,
+    'tracks': tracks.map((t) => t.toJson()).toList(),
+  };
+
+  factory MusicPlaylist.fromJson(Map<String, dynamic> j) {
+    final parsedTracks = ((j['tracks'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => MusicTrack.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    final rawCount = (j['trackCount'] as num?)?.toInt();
+    return MusicPlaylist(
+      id: (j['id'] ?? '').toString(),
+      pluginId: (j['pluginId'] ?? '').toString(),
+      pluginName: (j['pluginName'] ?? '').toString(),
+      name: (j['name'] ?? '').toString(),
+      subtitle: (j['subtitle'] ?? '').toString(),
+      cover: normalizeDesktopCoverUrl((j['cover'] ?? j['coverURL'] ?? '').toString()),
+      trackCount: (rawCount != null && rawCount > 0) ? rawCount : parsedTracks.length,
+      playCountText: formatCnCount((j['playCountText'] ?? '').toString()),
+      isSubscribed: j['isSubscribed'] == true,
+      createdAtMs: (j['createdAtMs'] as num?)?.toInt() ?? 0,
+      tracks: parsedTracks,
+    );
+  }
 }
 
 /// Pseudo config id for TVBox sites/live lists imported before config
@@ -1640,22 +1838,27 @@ class AppSettings {
   final String tvboxConfigId; // selected imported TVBox config ('' = first, kTvboxLegacyConfigId = legacy)
   final List<String> tvboxHiddenKinds; // site-picker categories unchecked/hidden ('jar'|'cms'|'t4'|'js'|'py'|'unsupported'|'live'); empty = all shown
   final bool enableMaccms;
+  final String themeMode; // 'system' | 'light' | 'dark'
   final bool enableTelegram;
   final bool showAdult;
-  final String casSharpen;
-  final bool hdrToneMapping;
   final bool hardwareDecode;
   final bool danmakuEnabled;
   final double danmakuOpacity;
   final double danmakuTopRatio;
   final double danmakuFontSize;
   final double danmakuSpeed;
+  final bool danmakuAvoidSubtitles;
+  final bool hlsAdFilter;
   final double defaultPlaybackSpeed;
   final double videoVolume;
   final double musicVolume;
   final bool autoNextEpisode;
+  final bool autoContinueNextDrama;
   final int prebufferEpisodes;
   final String fontPreset; // 'bundled' | 'system'
+  final double novelFontSize;
+  final double novelLineHeight;
+  final String novelTheme; // 'default' | 'paper' | 'green' | 'dark'
   final String musicEqPreset; // 'flat' | 'bass' | 'pop' | 'rock' | 'jazz' | 'surround' | 'vocal'
   final String musicPreferredQuality; // 'standard' | 'high' | 'lossless' | 'hires'
   final String musicPlayMode; // 'loop' | 'single' | 'shuffle'
@@ -1667,9 +1870,13 @@ class AppSettings {
   final List<String> hiddenHomeSources;
   final List<HomeFolderConfig> homeFolders;
   final Map<String, String> homeAliases;
+  final List<String> bottomTabOrder;
+  final Map<String, String> bottomTabLabels;
   final List<String> pinnedSearchSources;
   final String musicResumePolicy;
   final bool autoCheckUpdate;
+  final bool autoRefreshSubscriptions;
+  final int lastAutoRefreshSubsMs;
   final String updateMirrorPrefix;
   final String ignoredUpdateTag;
   final int lastUpdateCheckMs;
@@ -1691,22 +1898,27 @@ class AppSettings {
     this.tvboxConfigId = '',
     this.tvboxHiddenKinds = const [],
     this.enableMaccms = false,
+    this.themeMode = 'dark',
     this.enableTelegram = true,
     this.showAdult = false,
-    this.casSharpen = 'standard',
-    this.hdrToneMapping = true,
     this.hardwareDecode = true,
     this.danmakuEnabled = true,
     this.danmakuOpacity = 0.86,
     this.danmakuTopRatio = 0.24,
     this.danmakuFontSize = 20.0,
     this.danmakuSpeed = 1.0,
+    this.danmakuAvoidSubtitles = true,
+    this.hlsAdFilter = true,
     this.defaultPlaybackSpeed = 1.0,
     this.videoVolume = 1.0,
     this.musicVolume = 1.0,
     this.autoNextEpisode = true,
+    this.autoContinueNextDrama = true,
     this.prebufferEpisodes = 2,
     this.fontPreset = 'bundled',
+    this.novelFontSize = 16.0,
+    this.novelLineHeight = 1.85,
+    this.novelTheme = 'default',
     this.musicEqPreset = 'flat',
     this.musicPreferredQuality = 'high',
     this.musicPlayMode = 'loop',
@@ -1718,9 +1930,13 @@ class AppSettings {
     this.hiddenHomeSources = const [],
     this.homeFolders = const [],
     this.homeAliases = const {},
+    this.bottomTabOrder = const [],
+    this.bottomTabLabels = const {},
     this.pinnedSearchSources = const [],
     this.musicResumePolicy = 'smart',
     this.autoCheckUpdate = true,
+    this.autoRefreshSubscriptions = true,
+    this.lastAutoRefreshSubsMs = 0,
     this.updateMirrorPrefix = '',
     this.ignoredUpdateTag = '',
     this.lastUpdateCheckMs = 0,
@@ -1735,6 +1951,13 @@ class AppSettings {
     this.webdav,
   });
 
+  ThemeMode get resolvedThemeMode => switch (themeMode) {
+    'system' => ThemeMode.system,
+    'light' => ThemeMode.light,
+    'dark' => ThemeMode.dark,
+    _ => darkMode ? ThemeMode.dark : ThemeMode.light,
+  };
+
   AppSettings copyWith({
     bool? darkMode,
     bool? enableTvbox,
@@ -1743,22 +1966,27 @@ class AppSettings {
     String? tvboxConfigId,
     List<String>? tvboxHiddenKinds,
     bool? enableMaccms,
+    String? themeMode,
     bool? enableTelegram,
     bool? showAdult,
-    String? casSharpen,
-    bool? hdrToneMapping,
     bool? hardwareDecode,
     bool? danmakuEnabled,
     double? danmakuOpacity,
     double? danmakuTopRatio,
     double? danmakuFontSize,
     double? danmakuSpeed,
+    bool? danmakuAvoidSubtitles,
+    bool? hlsAdFilter,
     double? defaultPlaybackSpeed,
     double? videoVolume,
     double? musicVolume,
     bool? autoNextEpisode,
+    bool? autoContinueNextDrama,
     int? prebufferEpisodes,
     String? fontPreset,
+    double? novelFontSize,
+    double? novelLineHeight,
+    String? novelTheme,
     String? musicEqPreset,
     String? musicPreferredQuality,
     String? musicPlayMode,
@@ -1770,9 +1998,13 @@ class AppSettings {
     List<String>? hiddenHomeSources,
     List<HomeFolderConfig>? homeFolders,
     Map<String, String>? homeAliases,
+    List<String>? bottomTabOrder,
+    Map<String, String>? bottomTabLabels,
     List<String>? pinnedSearchSources,
     String? musicResumePolicy,
     bool? autoCheckUpdate,
+    bool? autoRefreshSubscriptions,
+    int? lastAutoRefreshSubsMs,
     String? updateMirrorPrefix,
     String? ignoredUpdateTag,
     int? lastUpdateCheckMs,
@@ -1785,6 +2017,7 @@ class AppSettings {
     int? miniWindowY,
     bool? allowInsecurePluginUrls,
     Map<String, dynamic>? webdav,
+    bool clearWebdav = false,
   }) => AppSettings(
     darkMode: darkMode ?? this.darkMode,
     enableTvbox: enableTvbox ?? this.enableTvbox,
@@ -1793,22 +2026,27 @@ class AppSettings {
     tvboxConfigId: tvboxConfigId ?? this.tvboxConfigId,
     tvboxHiddenKinds: tvboxHiddenKinds ?? this.tvboxHiddenKinds,
     enableMaccms: enableMaccms ?? this.enableMaccms,
+    themeMode: themeMode ?? this.themeMode,
     enableTelegram: enableTelegram ?? this.enableTelegram,
     showAdult: showAdult ?? this.showAdult,
-    casSharpen: casSharpen ?? this.casSharpen,
-    hdrToneMapping: hdrToneMapping ?? this.hdrToneMapping,
     hardwareDecode: hardwareDecode ?? this.hardwareDecode,
     danmakuEnabled: danmakuEnabled ?? this.danmakuEnabled,
     danmakuOpacity: danmakuOpacity ?? this.danmakuOpacity,
     danmakuTopRatio: danmakuTopRatio ?? this.danmakuTopRatio,
     danmakuFontSize: danmakuFontSize ?? this.danmakuFontSize,
     danmakuSpeed: danmakuSpeed ?? this.danmakuSpeed,
+    danmakuAvoidSubtitles: danmakuAvoidSubtitles ?? this.danmakuAvoidSubtitles,
+    hlsAdFilter: hlsAdFilter ?? this.hlsAdFilter,
     defaultPlaybackSpeed: defaultPlaybackSpeed ?? this.defaultPlaybackSpeed,
     videoVolume: videoVolume ?? this.videoVolume,
     musicVolume: musicVolume ?? this.musicVolume,
     autoNextEpisode: autoNextEpisode ?? this.autoNextEpisode,
+    autoContinueNextDrama: autoContinueNextDrama ?? this.autoContinueNextDrama,
     prebufferEpisodes: prebufferEpisodes ?? this.prebufferEpisodes,
     fontPreset: fontPreset ?? this.fontPreset,
+    novelFontSize: novelFontSize ?? this.novelFontSize,
+    novelLineHeight: novelLineHeight ?? this.novelLineHeight,
+    novelTheme: novelTheme ?? this.novelTheme,
     musicEqPreset: musicEqPreset ?? this.musicEqPreset,
     musicPreferredQuality: musicPreferredQuality ?? this.musicPreferredQuality,
     musicPlayMode: musicPlayMode ?? this.musicPlayMode,
@@ -1820,9 +2058,13 @@ class AppSettings {
     hiddenHomeSources: hiddenHomeSources ?? this.hiddenHomeSources,
     homeFolders: homeFolders ?? this.homeFolders,
     homeAliases: homeAliases ?? this.homeAliases,
+    bottomTabOrder: bottomTabOrder ?? this.bottomTabOrder,
+    bottomTabLabels: bottomTabLabels ?? this.bottomTabLabels,
     pinnedSearchSources: pinnedSearchSources ?? this.pinnedSearchSources,
     musicResumePolicy: musicResumePolicy ?? this.musicResumePolicy,
     autoCheckUpdate: autoCheckUpdate ?? this.autoCheckUpdate,
+    autoRefreshSubscriptions: autoRefreshSubscriptions ?? this.autoRefreshSubscriptions,
+    lastAutoRefreshSubsMs: lastAutoRefreshSubsMs ?? this.lastAutoRefreshSubsMs,
     updateMirrorPrefix: updateMirrorPrefix ?? this.updateMirrorPrefix,
     ignoredUpdateTag: ignoredUpdateTag ?? this.ignoredUpdateTag,
     lastUpdateCheckMs: lastUpdateCheckMs ?? this.lastUpdateCheckMs,
@@ -1834,7 +2076,7 @@ class AppSettings {
     miniWindowX: miniWindowX ?? this.miniWindowX,
     miniWindowY: miniWindowY ?? this.miniWindowY,
     allowInsecurePluginUrls: allowInsecurePluginUrls ?? this.allowInsecurePluginUrls,
-    webdav: webdav ?? this.webdav,
+    webdav: clearWebdav ? null : (webdav ?? this.webdav),
   );
 
   Map<String, dynamic> toJson() => {
@@ -1845,22 +2087,27 @@ class AppSettings {
     'tvboxConfigId': tvboxConfigId,
     'tvboxHiddenKinds': tvboxHiddenKinds,
     'enableMaccms': enableMaccms,
+    'themeMode': themeMode,
     'enableTelegram': enableTelegram,
     'showAdult': showAdult,
-    'casSharpen': casSharpen,
-    'hdrToneMapping': hdrToneMapping,
     'hardwareDecode': hardwareDecode,
     'danmakuEnabled': danmakuEnabled,
     'danmakuOpacity': danmakuOpacity,
     'danmakuTopRatio': danmakuTopRatio,
     'danmakuFontSize': danmakuFontSize,
     'danmakuSpeed': danmakuSpeed,
+    'danmakuAvoidSubtitles': danmakuAvoidSubtitles,
+    'hlsAdFilter': hlsAdFilter,
     'defaultPlaybackSpeed': defaultPlaybackSpeed,
     'videoVolume': videoVolume,
     'musicVolume': musicVolume,
     'autoNextEpisode': autoNextEpisode,
+    'autoContinueNextDrama': autoContinueNextDrama,
     'prebufferEpisodes': prebufferEpisodes,
     'fontPreset': fontPreset,
+    'novelFontSize': novelFontSize,
+    'novelLineHeight': novelLineHeight,
+    'novelTheme': novelTheme,
     'musicEqPreset': musicEqPreset,
     'musicPreferredQuality': musicPreferredQuality,
     'musicPlayMode': musicPlayMode,
@@ -1872,9 +2119,13 @@ class AppSettings {
     'hiddenHomeSources': hiddenHomeSources,
     'homeFolders': homeFolders.map((e) => e.toJson()).toList(),
     'homeAliases': homeAliases,
+    'bottomTabOrder': bottomTabOrder,
+    'bottomTabLabels': bottomTabLabels,
     'pinnedSearchSources': pinnedSearchSources,
     'musicResumePolicy': musicResumePolicy,
     'autoCheckUpdate': autoCheckUpdate,
+    'autoRefreshSubscriptions': autoRefreshSubscriptions,
+    'lastAutoRefreshSubsMs': lastAutoRefreshSubsMs,
     'updateMirrorPrefix': updateMirrorPrefix,
     'ignoredUpdateTag': ignoredUpdateTag,
     'lastUpdateCheckMs': lastUpdateCheckMs,
@@ -1899,73 +2150,104 @@ class AppSettings {
     };
   }
 
-  factory AppSettings.fromJson(Map<String, dynamic> j) => AppSettings(
-    darkMode: j['darkMode'] != false,
-    enableTvbox: j['enableTvbox'] == true,
-    tvboxMode: ((j['tvboxMode'] as num?)?.toInt() ?? 0).clamp(0, 1),
-    tvboxSiteKey: (j['tvboxSiteKey'] ?? '').toString(),
-    tvboxConfigId: (j['tvboxConfigId'] ?? '').toString(),
-    tvboxHiddenKinds: ((j['tvboxHiddenKinds'] as List?) ?? const []).map((e) => e.toString()).toList(),
-    enableMaccms: j['enableMaccms'] == true,
-    enableTelegram: j['enableTelegram'] != false,
-    showAdult: j['showAdult'] == true,
-    casSharpen: (j['casSharpen'] ?? 'standard').toString(),
-    hdrToneMapping: j['hdrToneMapping'] != false,
-    hardwareDecode: j['hardwareDecode'] != false,
-    danmakuEnabled: j['danmakuEnabled'] != false,
-    danmakuOpacity: (j['danmakuOpacity'] as num?)?.toDouble() ?? 0.86,
-    danmakuTopRatio: (j['danmakuTopRatio'] as num?)?.toDouble() ?? 0.24,
-    danmakuFontSize: ((j['danmakuFontSize'] as num?)?.toDouble() ?? 20.0).clamp(kDanmakuMinFontSize, kDanmakuMaxFontSize).toDouble(),
-    danmakuSpeed: ((j['danmakuSpeed'] as num?)?.toDouble() ?? 1.0).clamp(kDanmakuMinSpeed, kDanmakuMaxSpeed).toDouble(),
-    defaultPlaybackSpeed: (j['defaultPlaybackSpeed'] as num?)?.toDouble() ?? 1.0,
-    videoVolume: ((j['videoVolume'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0).toDouble(),
-    musicVolume: ((j['musicVolume'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0).toDouble(),
-    autoNextEpisode: j['autoNextEpisode'] != false,
-    prebufferEpisodes: (j['prebufferEpisodes'] as num?)?.toInt() ?? 2,
-    fontPreset: (j['fontPreset'] ?? 'bundled').toString(),
-    musicEqPreset: (j['musicEqPreset'] ?? 'flat').toString(),
-    musicPreferredQuality: (j['musicPreferredQuality'] ?? 'high').toString(),
-    musicPlayMode: (j['musicPlayMode'] ?? 'loop').toString(),
-    desktopLyricsBgOpacity: ((j['desktopLyricsBgOpacity'] as num?)?.toDouble() ?? 0.92).clamp(0.0, 1.0).toDouble(),
-    desktopLyricsColor: (j['desktopLyricsColor'] as num?)?.toInt() ?? 0,
-    closeToTray: j['closeToTray'] == true,
-    onboardingCompleted: j['onboardingCompleted'] == true,
-    homeSourceOrder: ((j['homeSourceOrder'] as List?) ?? const []).map((e) => e.toString()).toList(),
-    hiddenHomeSources: ((j['hiddenHomeSources'] as List?) ?? const []).map((e) => e.toString()).toList(),
-    homeFolders: ((j['homeFolders'] as List?) ?? const [])
-        .whereType<Map>()
-        .map((e) => HomeFolderConfig.fromJson(Map<String, dynamic>.from(e)))
-        .where((f) => f.id.isNotEmpty && f.sourceKeys.isNotEmpty)
-        .toList(),
-    homeAliases: j['homeAliases'] is Map
-        ? Map<String, String>.fromEntries(
-            (j['homeAliases'] as Map).entries
-                .map((e) => MapEntry(e.key.toString(), e.value.toString()))
-                .where((e) => e.value.trim().isNotEmpty),
-          )
-        : const {},
-    pinnedSearchSources: ((j['pinnedSearchSources'] as List?) ?? const []).map((e) => e.toString()).toList(),
-    musicResumePolicy: (j['musicResumePolicy'] ?? 'smart').toString(),
-    autoCheckUpdate: j['autoCheckUpdate'] != false,
-    updateMirrorPrefix: (j['updateMirrorPrefix'] ?? '').toString(),
-    ignoredUpdateTag: (j['ignoredUpdateTag'] ?? '').toString(),
-    lastUpdateCheckMs: (j['lastUpdateCheckMs'] as num?)?.toInt() ?? 0,
-    proxyMode: () {
-      final m = (j['proxyMode'] ?? 'system').toString().trim().toLowerCase();
-      return (m == 'manual' || m == 'direct') ? m : 'system';
-    }(),
-    proxyUrl: (j['proxyUrl'] ?? '').toString().trim(),
-    dramaAspectMode: () {
-      final m = (j['dramaAspectMode'] ?? '').toString().trim().toLowerCase();
-      return (m == 'vertical' || m == 'landscape') ? m : '';
-    }(),
-    miniWindowWidth: (j['miniWindowWidth'] as num?)?.toInt() ?? 0,
-    miniWindowHeight: (j['miniWindowHeight'] as num?)?.toInt() ?? 0,
-    miniWindowX: (j['miniWindowX'] as num?)?.toInt() ?? 0,
-    miniWindowY: (j['miniWindowY'] as num?)?.toInt() ?? 0,
-    allowInsecurePluginUrls: j['allowInsecurePluginUrls'] == true,
-    webdav: j['webdav'] is Map ? Map<String, dynamic>.from(j['webdav'] as Map) : null,
-  );
+  factory AppSettings.fromJson(Map<String, dynamic> j) {
+    final dark = j['darkMode'] != false;
+    final rawMode = (j['themeMode'] ?? '').toString().trim().toLowerCase();
+    final resolvedMode = (rawMode == 'system' || rawMode == 'light' || rawMode == 'dark')
+        ? rawMode
+        : (dark ? 'dark' : 'light');
+    final rawNovelTheme = (j['novelTheme'] ?? 'default').toString().trim().toLowerCase();
+    final resolvedNovelTheme = (rawNovelTheme == 'paper' || rawNovelTheme == 'green' || rawNovelTheme == 'dark')
+        ? rawNovelTheme
+        : 'default';
+    return AppSettings(
+      darkMode: resolvedMode == 'light' ? false : (resolvedMode == 'dark' ? true : dark),
+      enableTvbox: j['enableTvbox'] == true,
+      tvboxMode: ((j['tvboxMode'] as num?)?.toInt() ?? 0).clamp(0, 1),
+      tvboxSiteKey: (j['tvboxSiteKey'] ?? '').toString(),
+      tvboxConfigId: (j['tvboxConfigId'] ?? '').toString(),
+      tvboxHiddenKinds: ((j['tvboxHiddenKinds'] as List?) ?? const []).map((e) => e.toString()).toList(),
+      enableMaccms: j['enableMaccms'] == true,
+      themeMode: resolvedMode,
+      enableTelegram: j['enableTelegram'] != false,
+      showAdult: j['showAdult'] == true,
+      hardwareDecode: j['hardwareDecode'] != false,
+      danmakuEnabled: j['danmakuEnabled'] != false,
+      danmakuOpacity: (j['danmakuOpacity'] as num?)?.toDouble() ?? 0.86,
+      danmakuTopRatio: (j['danmakuTopRatio'] as num?)?.toDouble() ?? 0.24,
+      danmakuFontSize:
+          ((j['danmakuFontSize'] as num?)?.toDouble() ?? 20.0).clamp(kDanmakuMinFontSize, kDanmakuMaxFontSize).toDouble(),
+      danmakuSpeed:
+          ((j['danmakuSpeed'] as num?)?.toDouble() ?? 1.0).clamp(kDanmakuMinSpeed, kDanmakuMaxSpeed).toDouble(),
+      danmakuAvoidSubtitles: j['danmakuAvoidSubtitles'] != false,
+      hlsAdFilter: j['hlsAdFilter'] != false,
+      defaultPlaybackSpeed: (j['defaultPlaybackSpeed'] as num?)?.toDouble() ?? 1.0,
+      videoVolume: ((j['videoVolume'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0).toDouble(),
+      musicVolume: ((j['musicVolume'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0).toDouble(),
+      autoNextEpisode: j['autoNextEpisode'] != false,
+      autoContinueNextDrama: j['autoContinueNextDrama'] != false,
+      prebufferEpisodes: (j['prebufferEpisodes'] as num?)?.toInt() ?? 2,
+      fontPreset: (j['fontPreset'] ?? 'bundled').toString(),
+      novelFontSize: ((j['novelFontSize'] as num?)?.toDouble() ?? 16.0).clamp(13.0, 24.0).toDouble(),
+      novelLineHeight: ((j['novelLineHeight'] as num?)?.toDouble() ?? 1.85).clamp(1.4, 2.3).toDouble(),
+      novelTheme: resolvedNovelTheme,
+      musicEqPreset: (j['musicEqPreset'] ?? 'flat').toString(),
+      musicPreferredQuality: (j['musicPreferredQuality'] ?? 'high').toString(),
+      musicPlayMode: (j['musicPlayMode'] ?? 'loop').toString(),
+      desktopLyricsBgOpacity: ((j['desktopLyricsBgOpacity'] as num?)?.toDouble() ?? 0.92).clamp(0.0, 1.0).toDouble(),
+      desktopLyricsColor: (j['desktopLyricsColor'] as num?)?.toInt() ?? 0,
+      closeToTray: j['closeToTray'] == true,
+      onboardingCompleted: j['onboardingCompleted'] == true,
+      homeSourceOrder: ((j['homeSourceOrder'] as List?) ?? const []).map((e) => e.toString()).toList(),
+      hiddenHomeSources: ((j['hiddenHomeSources'] as List?) ?? const []).map((e) => e.toString()).toList(),
+      homeFolders: ((j['homeFolders'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => HomeFolderConfig.fromJson(Map<String, dynamic>.from(e)))
+          .where((f) => f.id.isNotEmpty && f.sourceKeys.isNotEmpty)
+          .toList(),
+      homeAliases: j['homeAliases'] is Map
+          ? Map<String, String>.fromEntries(
+              (j['homeAliases'] as Map).entries
+                  .map((e) => MapEntry(e.key.toString(), e.value.toString()))
+                  .where((e) => e.value.trim().isNotEmpty),
+            )
+          : const {},
+      bottomTabOrder: ((j['bottomTabOrder'] as List?) ?? const [])
+          .map((e) => e.toString().trim())
+          .where((s) => s.isNotEmpty)
+          .toList(),
+      bottomTabLabels: j['bottomTabLabels'] is Map
+          ? Map<String, String>.fromEntries(
+              (j['bottomTabLabels'] as Map).entries
+                  .map((e) => MapEntry(e.key.toString().trim(), e.value.toString().trim()))
+                  .where((e) => e.key.isNotEmpty && e.value.isNotEmpty),
+            )
+          : const {},
+      pinnedSearchSources: ((j['pinnedSearchSources'] as List?) ?? const []).map((e) => e.toString()).toList(),
+      musicResumePolicy: (j['musicResumePolicy'] ?? 'smart').toString(),
+      autoCheckUpdate: j['autoCheckUpdate'] != false,
+      autoRefreshSubscriptions: j['autoRefreshSubscriptions'] != false,
+      lastAutoRefreshSubsMs: (j['lastAutoRefreshSubsMs'] as num?)?.toInt() ?? 0,
+      updateMirrorPrefix: (j['updateMirrorPrefix'] ?? '').toString(),
+      ignoredUpdateTag: (j['ignoredUpdateTag'] ?? '').toString(),
+      lastUpdateCheckMs: (j['lastUpdateCheckMs'] as num?)?.toInt() ?? 0,
+      proxyMode: () {
+        final m = (j['proxyMode'] ?? 'system').toString().trim().toLowerCase();
+        return (m == 'manual' || m == 'direct') ? m : 'system';
+      }(),
+      proxyUrl: (j['proxyUrl'] ?? '').toString().trim(),
+      dramaAspectMode: () {
+        final m = (j['dramaAspectMode'] ?? '').toString().trim().toLowerCase();
+        return (m == 'vertical' || m == 'landscape') ? m : '';
+      }(),
+      miniWindowWidth: (j['miniWindowWidth'] as num?)?.toInt() ?? 0,
+      miniWindowHeight: (j['miniWindowHeight'] as num?)?.toInt() ?? 0,
+      miniWindowX: (j['miniWindowX'] as num?)?.toInt() ?? 0,
+      miniWindowY: (j['miniWindowY'] as num?)?.toInt() ?? 0,
+      allowInsecurePluginUrls: j['allowInsecurePluginUrls'] == true,
+      webdav: j['webdav'] is Map ? Map<String, dynamic>.from(j['webdav'] as Map) : null,
+    );
+  }
 }
 
 class AppReleaseInfo {

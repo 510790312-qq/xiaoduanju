@@ -86,7 +86,7 @@ internal fun allManageableHomePages(): List<HomePageRef> {
     val adult = app.cms.adultUnlocked
     fun built(s: HomeSource, kind: HomePageKind = HomePageKind.FEATURE) = HomePageRef(s.name, s.label, s, kind)
     val dynamicSources = buildList {
-        app.plugins.visible(adult).filter { it.type == "video" || it.type == "shortdrama" }
+        app.plugins.visible(adult).filter { PluginStore.isPlayableVideoType(it.type) }
             .forEach { add(HomePageRef("plugin:" + it.id, it.name, it, HomePageKind.PLUGIN)) }
         if (app.settings.enableCMS) {
             app.cms.visibleSites.filterNot { it.origin.equals("TVBox", ignoreCase = true) || it.origin.startsWith("TVBox") }

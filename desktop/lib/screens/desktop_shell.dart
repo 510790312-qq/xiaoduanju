@@ -183,37 +183,47 @@ class _DesktopShellState extends State<DesktopShell> {
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.ctrl;
-    final palette = ctrl.settings.darkMode ? IdjColors.darkPalette : IdjColors.lightPalette;
+    return ListenableBuilder(
+      listenable: ctrl,
+      builder: (context, _) {
+        final isDark = switch (ctrl.settings.themeMode) {
+          'system' => MediaQuery.platformBrightnessOf(context) == Brightness.dark,
+          'light' => false,
+          'dark' => true,
+          _ => ctrl.settings.darkMode,
+        };
+        final palette = isDark ? IdjColors.darkPalette : IdjColors.lightPalette;
 
-    return IdjThemeScope(
-      colors: palette,
-      child: Builder(
-        builder: (context) {
-          final c = context.idj;
-          final inPlayer = ctrl.activeTab == NavTab.player || ctrl.miniDramaWindowMode;
-          final inImmersive =
-              inPlayer ||
-              (ctrl.activeTab == NavTab.comic && ctrl.comicImmersive) ||
-              (ctrl.activeTab == NavTab.tvbox && ctrl.tvImmersive);
-          final viewingMusicNowPlayingTab = ctrl.activeTab == NavTab.music && ctrl.musicSubTab == 3;
-          final showMiniMusic =
-              ctrl.currentTrack != null &&
-              !inPlayer &&
-              !ctrl.musicNowPlayingOpen &&
-              !viewingMusicNowPlayingTab &&
-              !(ctrl.activeTab == NavTab.tvbox && ctrl.tvImmersive);
+        return IdjThemeScope(
+          colors: palette,
+          child: Builder(
+            builder: (context) {
+              final c = context.idj;
+              final inPlayer = ctrl.activeTab == NavTab.player || ctrl.miniDramaWindowMode;
+              final inImmersive =
+                  inPlayer ||
+                  (ctrl.activeTab == NavTab.comic && ctrl.comicImmersive) ||
+                  (ctrl.activeTab == NavTab.tvbox && ctrl.tvImmersive);
+              final viewingMusicNowPlayingTab = ctrl.activeTab == NavTab.music && ctrl.musicSubTab == 3;
+              final showMiniMusic =
+                  ctrl.currentTrack != null &&
+                  !inPlayer &&
+                  !ctrl.musicNowPlayingOpen &&
+                  !viewingMusicNowPlayingTab &&
+                  !(ctrl.activeTab == NavTab.tvbox && ctrl.tvImmersive);
 
-          if (ctrl.activeTab != NavTab.player) {
-            _visitedTabs.add(ctrl.activeTab);
-            if (ctrl.activeTab != _lastActiveTab) {
-              final oldIdx = _cachedTabs.indexOf(_lastActiveTab);
-              final newIdx = _cachedTabs.indexOf(ctrl.activeTab);
-              if (oldIdx >= 0 && newIdx >= 0 && oldIdx != newIdx) {
-                _tabDirection = newIdx > oldIdx ? 1 : -1;
+              if (ctrl.activeTab != NavTab.player) {
+                _visitedTabs.add(ctrl.activeTab);
+                if (ctrl.activeTab != _lastActiveTab) {
+                  final orderedTabs = ctrl.orderedVisibleNavTabs();
+                  final oldIdx = orderedTabs.indexOf(_lastActiveTab);
+                  final newIdx = orderedTabs.indexOf(ctrl.activeTab);
+                  if (oldIdx >= 0 && newIdx >= 0 && oldIdx != newIdx) {
+                    _tabDirection = newIdx > oldIdx ? 1 : -1;
+                  }
+                  _lastActiveTab = ctrl.activeTab;
+                }
               }
-              _lastActiveTab = ctrl.activeTab;
-            }
-          }
 
           return CallbackShortcuts(
             bindings: {
@@ -586,6 +596,8 @@ class _DesktopShellState extends State<DesktopShell> {
           );
         },
       ),
+    );
+      },
     );
   }
 

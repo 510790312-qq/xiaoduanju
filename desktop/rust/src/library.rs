@@ -1,13 +1,14 @@
 use crate::maccms_tvbox::{cms_site_key, is_legacy_random_cms_key, normalize_maccms_api};
 use crate::models::{
-    AppSettings, FavoriteMedia, InstalledPlugin, LivePlaylistSource, MacCmsSite, MusicPluginConfig,
-    MusicTrack, NasMusicConfig, NovelShelfEntry, PluginAccountProfile, PluginSubscription,
-    TvboxConfigRecord, WatchProgress, APP_VERSION,
+    AppSettings, FavoriteMedia, InstalledPlugin, LivePlaylistSource, MacCmsSite, MusicPlaylist,
+    MusicPluginConfig, MusicTrack, NasMusicConfig, NovelShelfEntry, PluginAccountProfile,
+    PluginSubscription, TvboxConfigRecord, WatchProgress, APP_VERSION,
 };
 use crate::security::{is_safe_plugin_component, is_safe_plugin_entry, plugin_directory_name};
 use crate::sync::doc::{SyncDoc, Tombstones};
 use crate::sync::music::{
-    canonical_track_key, dedup_local_music_favorites, export_favorites_with_cleanup, overlay_by_id,
+    canonical_track_key, dedup_local_music_favorites, dedup_local_music_playlists,
+    export_favorites_with_cleanup, export_playlists, overlay_by_id, playlist_from_portable,
     portable_track_id, track_from_portable,
 };
 use crate::sync::view::write_portable;
@@ -23,7 +24,7 @@ use flate2::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -64,6 +65,10 @@ pub struct PersistedState {
     #[serde(default)]
     pub music_favorites: Vec<MusicTrack>,
     #[serde(default)]
+    pub music_local_playlists: Vec<MusicPlaylist>,
+    #[serde(default)]
+    pub deleted_music_playlists: BTreeMap<String, i64>,
+    #[serde(default)]
     pub account_profiles: HashMap<String, PluginAccountProfile>,
     /// PC novel shelf (`type: "novel"` plugin books opened on this device).
     #[serde(default)]
@@ -94,6 +99,8 @@ impl Default for PersistedState {
             history: Vec::new(),
             favorites: Vec::new(),
             music_favorites: Vec::new(),
+            music_local_playlists: Vec::new(),
+            deleted_music_playlists: BTreeMap::new(),
             account_profiles: HashMap::new(),
             novel_shelf: Vec::new(),
             tg_channels: Vec::new(),
@@ -154,6 +161,9 @@ impl LibraryStore {
             changed = true;
         }
         if dedup_local_music_favorites(&mut self.state.music_favorites) {
+            changed = true;
+        }
+        if dedup_local_music_playlists(&mut self.state.music_local_playlists) {
             changed = true;
         }
         if self.dedup_music_plugins() {
@@ -937,6 +947,23 @@ impl LibraryStore {
                     if !dropped_music_ids.is_empty() {
                         record_music_fav_deleted_tombstones(mobj, &dropped_music_ids, now_ms);
                     }
+                    let remote_pls = mobj.get("playlists").and_then(|v| v.as_array());
+                    if !self.state.music_local_playlists.is_empty()
+                        || remote_pls.is_some()
+                        || !self.state.deleted_music_playlists.is_empty()
+                    {
+                        let exported_pls = export_playlists(
+                            remote_pls,
+                            &self.state.music_local_playlists,
+                            &self.state.deleted_music_playlists,
+                        );
+                        if !exported_pls.is_empty() || remote_pls.is_some() {
+                            mobj.insert("playlists".into(), json!(exported_pls));
+                        }
+                    }
+                    if !self.state.deleted_music_playlists.is_empty() {
+                        merge_music_playlist_deleted_tombstones(mobj, &self.state.deleted_music_playlists);
+                    }
                 }
                 pobj.insert("music".into(), music_obj);
                 pobj.insert("desktopMusicPlugins".into(), json!(self.state.music_plugins));
@@ -1350,8 +1377,64 @@ impl LibraryStore {
                             del_ts <= 0 || add_ts > del_ts
                         });
                     }
+                    let remote_del_pls = parse_raw_ts_map(sync_meta.get("deletedPlaylists"));
+                    for (pl_id, ts) in remote_del_pls {
+                        if ts <= 0 {
+                            continue;
+                        }
+                        let entry = self.state.deleted_music_playlists.entry(pl_id).or_insert(0);
+                        if ts > *entry {
+                            *entry = ts;
+                        }
+                    }
+                    trim_btreemap_ts(&mut self.state.deleted_music_playlists, 500);
+                }
+                if let Some(pl_arr) = music.get("playlists").and_then(|v| v.as_array()) {
+                    for pl in pl_arr.iter().filter_map(playlist_from_portable) {
+                        let del_ts = self
+                            .state
+                            .deleted_music_playlists
+                            .get(&pl.id)
+                            .copied()
+                            .unwrap_or(0);
+                        if del_ts > 0 && pl.created_at_ms <= del_ts {
+                            continue;
+                        }
+                        if let Some(existing) = self
+                            .state
+                            .music_local_playlists
+                            .iter_mut()
+                            .find(|p| p.id == pl.id)
+                        {
+                            let mut seen: HashSet<String> =
+                                existing.tracks.iter().map(canonical_track_key).collect();
+                            for tr in pl.tracks {
+                                if seen.insert(canonical_track_key(&tr)) {
+                                    existing.tracks.push(tr);
+                                }
+                            }
+                            existing.track_count = existing.tracks.len();
+                            existing.subtitle = format!("自建歌单 · {} 首", existing.track_count);
+                            if existing.cover.trim().is_empty() {
+                                existing.cover = pl.cover;
+                            }
+                            if existing.created_at_ms <= 0 && pl.created_at_ms > 0 {
+                                existing.created_at_ms = pl.created_at_ms;
+                            }
+                        } else {
+                            self.state.music_local_playlists.push(pl);
+                        }
+                    }
+                }
+                if !self.state.deleted_music_playlists.is_empty() {
+                    let deleted = &self.state.deleted_music_playlists;
+                    self.state.music_local_playlists.retain(|pl| {
+                        let del_ts = deleted.get(&pl.id).copied().unwrap_or(0);
+                        del_ts <= 0 || pl.created_at_ms > del_ts
+                    });
                 }
                 dedup_local_music_favorites(&mut self.state.music_favorites);
+                dedup_local_music_playlists(&mut self.state.music_local_playlists);
             }
             if let Some(arr) = portable.get("desktopMusicPlugins").and_then(|v| v.as_array()) {
                 for item in arr {
@@ -2043,6 +2126,44 @@ fn record_music_fav_deleted_tombstones(
         meta.insert("favAdded".into(), Value::Object(a));
     }
     mobj.insert("syncMeta".into(), Value::Object(meta));
+}
+
+fn merge_music_playlist_deleted_tombstones(
+    mobj: &mut serde_json::Map<String, Value>,
+    local_deleted: &BTreeMap<String, i64>,
+) {
+    let mut meta = mobj
+        .get("syncMeta")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let mut deleted = meta
+        .get("deletedPlaylists")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    for (id, &ts) in local_deleted {
+        if id.trim().is_empty() || ts <= 0 {
+            continue;
+        }
+        let prev = deleted.get(id).and_then(|v| v.as_i64()).unwrap_or(0);
+        if ts > prev {
+            deleted.insert(id.clone(), json!(ts));
+        }
+    }
+    trim_ts_map(&mut deleted, 500);
+    meta.insert("deletedPlaylists".into(), Value::Object(deleted));
+    mobj.insert("syncMeta".into(), Value::Object(meta));
+}
+
+pub(crate) fn trim_btreemap_ts(map: &mut BTreeMap<String, i64>, limit: usize) {
+    if map.len() <= limit {
+        return;
+    }
+    let mut entries: Vec<(String, i64)> = map.iter().map(|(k, &v)| (k.clone(), v)).collect();
+    entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    entries.truncate(limit);
+    *map = entries.into_iter().collect();
 }
 
 fn trim_ts_map(map: &mut serde_json::Map<String, Value>, limit: usize) {

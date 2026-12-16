@@ -5,11 +5,21 @@ import Foundation
 // see 我的 → 片源管理 → 开源许可.
 
 extension DramaSource {
-    /// Long-form single-video sites: no episodes, landscape player, "播放源" instead of "选集".
+    /// Long-form single-video sites and live TV channels: landscape cover & player, "播放源"/"直播线路" instead of "选集".
     /// Short-drama plugins (`type: "shortdrama"`) use portrait covers and the vertical swipe player.
     var isLongVideo: Bool {
         if let p = pluginID, PluginStore.snapshot(p)?.manifest.type == .shortdrama { return false }
         return self != .hongguo && self != .huangguo
+    }
+    /// True when this source is a `type: "live"` plugin (TV / livestream channels).
+    var isLivePlugin: Bool {
+        guard let p = pluginID else { return false }
+        return PluginStore.snapshot(p)?.manifest.type == .live
+    }
+    /// True when a `type: "live"` plugin does not implement `detail()`, so tapping a channel card plays directly.
+    var prefersDirectLivePlay: Bool {
+        guard let p = pluginID, isLivePlugin else { return false }
+        return !PluginRuntime.supportsCapability(p, "detail")
     }
     /// Hidden until enabled in 片源管理 (and optionally behind Face ID).
     /// Telegram channel videos play in the long-video player but are not a 片源管理 site
@@ -24,8 +34,12 @@ extension DramaSource {
     var userAgent: String { SiteUA.learned(self) ?? (self == .missav ? MissAVProvider.userAgent : isTube ? TubeFmt.desktopUA : SiteHTTP.userAgent) }
     /// Mainstream tube sites (desktop pages carry the HLS master).
     var isTube: Bool { [.eporner, .xvideos, .xnxx, .pornhub, .youporn, .redtube, .hqporner].contains(self) }
-    /// MissAV exposes resolutions of one stream (画质); the others expose alternative servers (播放源).
-    var streamSectionTitle: String { self == .missav ? "画质" : "播放源" }
+    /// MissAV exposes resolutions of one stream (画质); live plugins expose 直播线路; others expose alternative servers (播放源).
+    var streamSectionTitle: String {
+        if self == .missav { return "画质" }
+        if isLivePlugin { return "直播线路" }
+        return "播放源"
+    }
     var siteHost: String {
         switch self {
         case .hongguo: "hongguo"
@@ -70,7 +84,7 @@ protocol SiteProvider: Sendable {
 
 enum Sites {
     static let builtinSites: [DramaSource] = []
-    /// Enabled video/shortdrama plugins (no built-in third-party sites).
+    /// Enabled video/shortdrama/live plugins (no built-in third-party sites).
     static var all: [DramaSource] { PluginStore.videoSources() }
     static func provider(_ s: DramaSource) -> SiteProvider? {
         if s.pluginID != nil { return JSVideoProvider(source: s) }

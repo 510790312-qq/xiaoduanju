@@ -47,11 +47,19 @@ final class MusicPlaybackClock: ObservableObject {
     @Published var duration: Double = 0
 }
 
+/// Active lyric line state isolated from `MusicPlayerEngine` so lyric transitions only re-render lyric views
+/// and never invalidate `RootTabView` or non-lyric chrome.
+@MainActor
+final class MusicLyricState: ObservableObject {
+    @Published var activeIndex: Int = 0
+}
+
 @MainActor
 final class MusicPlayerEngine: ObservableObject {
     static let shared = MusicPlayerEngine()
 
     let clock = MusicPlaybackClock()
+    let lyricState = MusicLyricState()
 
     @Published private(set) var currentTrack: MusicTrack?
     @Published private(set) var queue: [MusicTrack] = []
@@ -67,7 +75,10 @@ final class MusicPlayerEngine: ObservableObject {
         set { clock.duration = newValue }
     }
     @Published private(set) var lyrics: [MusicLyricLine] = []
-    @Published private(set) var activeLyricIndex: Int = 0
+    private(set) var activeLyricIndex: Int {
+        get { lyricState.activeIndex }
+        set { lyricState.activeIndex = newValue }
+    }
     @Published private(set) var signalPath: MusicSignalPath?
     @Published private(set) var activeQualityLabel: String = ""
     @Published private(set) var activeEntitlement: MusicEntitlement = .full

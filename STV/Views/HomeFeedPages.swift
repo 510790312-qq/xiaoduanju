@@ -34,7 +34,7 @@ struct HomeSourceOrderRows: View {
                         .lineLimit(1)
                         .layoutPriority(1)
                     if case .site(let s) = item {
-                        DSTag(text: s.pluginID != nil ? "插件" : "内置")
+                        DSTag(text: s.isLivePlugin ? "直播" : (s.pluginID != nil ? "插件" : "内置"))
                     }
                     Spacer(minLength: 4)
                     if let onHide = onHideFromHome, item.canHideFromHome {
@@ -202,7 +202,7 @@ struct HomeTopEntryOrderRows: View {
                             .lineLimit(1)
                             .layoutPriority(1)
                         if case .site(let s) = item {
-                            DSTag(text: s.pluginID != nil ? "插件" : "内置")
+                            DSTag(text: s.isLivePlugin ? "直播" : (s.pluginID != nil ? "插件" : "内置"))
                         }
                     }
 
@@ -881,11 +881,6 @@ private struct PluginEditorialFeed: View {
     }
 }
 
-private struct FeedScrollTopOffsetKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
-}
-
 /// CMS / flat JS plugin home: every returned category is a selectable module, with PosterHero & ContinueWatching on the default portrait tab.
 /// Plugins that declare `filterPanel` also get a native collapsible inline filter drawer right on their Home feed.
 private struct DynamicSiteFeed: View {
@@ -925,9 +920,7 @@ private struct DynamicSiteFeed: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Color.clear.frame(height: 1)
-                        .background(GeometryReader { geo in
-                            Color.clear.preference(key: FeedScrollTopOffsetKey.self, value: geo.frame(in: .named("dynamic.scroll")).minY)
-                        })
+                        .compatScrollThresholdAnchor(showAt: 360, hideAt: 160)
                         .id("dynamic.top")
                     if categories.count > 1 || supportsFilterPanel { chips }
                     if supportsFilterPanel && filterExpanded { inlineFilterCard }
@@ -963,9 +956,7 @@ private struct DynamicSiteFeed: View {
                 .padding(.vertical, 8)
                 .compatScrollContent()
             }
-            .coordinateSpace(name: "dynamic.scroll")
-            .onPreferenceChange(FeedScrollTopOffsetKey.self) { minY in
-                let next = minY < -360 ? true : (minY > -160 ? false : showBackToTop)
+            .compatOnScrollThreshold(showAt: 360, hideAt: 160) { next in
                 if next != showBackToTop {
                     withAnimation(DS.select) { showBackToTop = next }
                 }

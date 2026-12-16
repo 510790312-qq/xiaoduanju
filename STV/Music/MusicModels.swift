@@ -781,6 +781,23 @@ final class MusicStore: ObservableObject {
         save(playlists, key: Self.playlistsKey)
     }
 
+    func renamePlaylist(id: String, name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let idx = playlists.firstIndex(where: { $0.id == id }) else { return }
+        guard playlists[idx].name != trimmed else { return }
+        playlists[idx].name = trimmed
+        save(playlists, key: Self.playlistsKey)
+    }
+
+    func removeTrack(trackId: String, fromPlaylistId pid: String) {
+        guard let idx = playlists.firstIndex(where: { $0.id == pid }) else { return }
+        let beforeCount = playlists[idx].tracks.count
+        playlists[idx].tracks.removeAll { $0.id == trackId }
+        guard playlists[idx].tracks.count != beforeCount else { return }
+        playlists[idx].subtitle = "本地歌单 · \(playlists[idx].tracks.count) 首"
+        save(playlists, key: Self.playlistsKey)
+    }
+
     func deletePlaylist(id: String) {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
         playlists.removeAll { $0.id == id }

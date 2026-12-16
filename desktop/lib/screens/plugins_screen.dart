@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/app_controller.dart';
@@ -33,6 +34,8 @@ class _PluginsScreenState extends State<PluginsScreen> {
   final _wdUrlCtrl = TextEditingController();
   final _wdUserCtrl = TextEditingController();
   final _wdPassCtrl = TextEditingController();
+  final _wdPathCtrl = TextEditingController();
+  bool _wdAutoSync = false;
   final _proxyUrlCtrl = TextEditingController();
   final _updateMirrorCtrl = TextEditingController();
   String? _draftProxyMode;
@@ -73,6 +76,12 @@ class _PluginsScreenState extends State<PluginsScreen> {
       _wdUrlCtrl.text = (wd['url'] ?? '').toString();
       _wdUserCtrl.text = (wd['username'] ?? '').toString();
       _wdPassCtrl.text = (wd['password'] ?? '').toString();
+      final rp = (wd['remotePath'] ?? '').toString().trim();
+      _wdPathCtrl.text = rp.isNotEmpty ? rp : 'iDuanJu/sync.idjbackup';
+      _wdAutoSync = wd['autoSync'] == true;
+    } else {
+      _wdPathCtrl.text = 'iDuanJu/sync.idjbackup';
+      _wdAutoSync = false;
     }
     _proxyUrlCtrl.text = widget.ctrl.settings.proxyUrl;
     _updateMirrorCtrl.text = widget.ctrl.settings.updateMirrorPrefix;
@@ -83,6 +92,7 @@ class _PluginsScreenState extends State<PluginsScreen> {
     _wdUrlCtrl.dispose();
     _wdUserCtrl.dispose();
     _wdPassCtrl.dispose();
+    _wdPathCtrl.dispose();
     _proxyUrlCtrl.dispose();
     _updateMirrorCtrl.dispose();
     _pluginSearchCtrl.dispose();

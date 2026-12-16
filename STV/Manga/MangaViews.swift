@@ -1,10 +1,5 @@
 import SwiftUI
 
-private struct MangaScrollTopOffsetKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
-}
-
 /// 漫画 home: source switch, category chips, cover grid, search, 继续阅读 / 收藏.
 struct MangaHomeView: View {
     var embedded = false
@@ -33,9 +28,7 @@ struct MangaHomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Color.clear.frame(height: 1)
-                        .background(GeometryReader { geo in
-                            Color.clear.preference(key: MangaScrollTopOffsetKey.self, value: geo.frame(in: .named("manga.scroll")).minY)
-                        })
+                        .compatScrollThresholdAnchor(showAt: 360, hideAt: 160)
                         .id("manga.top")
                 if embedded && !sources.isEmpty { sourceRow }
                 if let src = source, let prov = activeProvider {
@@ -97,9 +90,7 @@ struct MangaHomeView: View {
             .padding(.top, 4).padding(.bottom, 24)
             .compatScrollContent()
         }
-            .coordinateSpace(name: "manga.scroll")
-            .onPreferenceChange(MangaScrollTopOffsetKey.self) { minY in
-                let next = minY < -360 ? true : (minY > -160 ? false : showBackToTop)
+            .compatOnScrollThreshold(showAt: 360, hideAt: 160) { next in
                 if next != showBackToTop {
                     withAnimation(DS.select) { showBackToTop = next }
                 }

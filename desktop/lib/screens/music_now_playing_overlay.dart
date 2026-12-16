@@ -41,7 +41,7 @@ class CodaDesktopMiniPlayerPill extends StatelessWidget {
   final IdjColors colors;
   final AppController ctrl;
   final MusicTrack track;
-  final double progress;
+  final double? progress;
   final VoidCallback onExpand;
   final VoidCallback onCollapse;
 
@@ -50,7 +50,7 @@ class CodaDesktopMiniPlayerPill extends StatelessWidget {
     required this.colors,
     required this.ctrl,
     required this.track,
-    required this.progress,
+    this.progress,
     required this.onExpand,
     required this.onCollapse,
   });
@@ -59,17 +59,17 @@ class CodaDesktopMiniPlayerPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = colors;
     final fav = ctrl.isMusicFavorited(track);
+    final coverCachePx = (40 * MediaQuery.devicePixelRatioOf(context)).round();
     final bgColor = c.dark
-        ? const Color(0xFF141418).withValues(alpha: 0.80)
-        : const Color(0xFFFDFCF9).withValues(alpha: 0.86);
+        ? const Color(0xFF141418).withValues(alpha: 0.92)
+        : const Color(0xFFFDFCF9).withValues(alpha: 0.96);
     final borderColor = c.dark
         ? Colors.white.withValues(alpha: 0.16)
         : Colors.black.withValues(alpha: 0.09);
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(26),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 26, sigmaY: 26),
+    return RepaintBoundary(
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(26),
         child: Container(
           width: 452,
           height: 60,
@@ -81,7 +81,7 @@ class CodaDesktopMiniPlayerPill extends StatelessWidget {
             boxShadow: [
               BoxShadow(
                 color: Colors.black.withValues(alpha: c.dark ? 0.36 : 0.10),
-                blurRadius: 20,
+                blurRadius: 18,
                 offset: const Offset(0, 6),
               ),
             ],
@@ -110,6 +110,8 @@ class CodaDesktopMiniPlayerPill extends StatelessWidget {
                                   track.cover,
                                   width: 40,
                                   height: 40,
+                                  cacheWidth: coverCachePx,
+                                  cacheHeight: coverCachePx,
                                   fit: BoxFit.cover,
                                   gaplessPlayback: true,
                                   errorBuilder: (_, _, _) => _MiniCoverFallback(title: track.title, size: 40),
@@ -140,16 +142,28 @@ class CodaDesktopMiniPlayerPill extends StatelessWidget {
                                 borderRadius: BorderRadius.circular(999),
                                 child: SizedBox(
                                   height: 2.5,
-                                  child: Stack(
-                                    fit: StackFit.expand,
-                                    children: [
-                                      Container(color: c.text.withValues(alpha: 0.12)),
-                                      FractionallySizedBox(
-                                        alignment: Alignment.centerLeft,
-                                        widthFactor: progress.clamp(0.0, 1.0),
-                                        child: Container(color: c.accent),
-                                      ),
-                                    ],
+                                  child: ListenableBuilder(
+                                    listenable: Listenable.merge([
+                                      ctrl.musicPositionNotifier,
+                                      ctrl.musicDurationNotifier,
+                                    ]),
+                                    builder: (_, _) {
+                                      final durMs = ctrl.musicDurationNotifier.value.inMilliseconds;
+                                      final posMs = ctrl.musicPositionNotifier.value.inMilliseconds;
+                                      final frac = progress ??
+                                          (durMs > 0 ? (posMs / durMs).clamp(0.0, 1.0) : 0.0);
+                                      return Stack(
+                                        fit: StackFit.expand,
+                                        children: [
+                                          Container(color: c.text.withValues(alpha: 0.12)),
+                                          FractionallySizedBox(
+                                            alignment: Alignment.centerLeft,
+                                            widthFactor: frac.clamp(0.0, 1.0),
+                                            child: Container(color: c.accent),
+                                          ),
+                                        ],
+                                      );
+                                    },
                                   ),
                                 ),
                               ),
@@ -361,13 +375,26 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
   Map<int, String> _transMap = const {};
   List<GlobalKey> _lineKeys = const [];
   int _lastScrolledIdx = -1;
+  int _activeLyricIdx = -1;
   DateTime _manualScrollUntil = DateTime.fromMillisecondsSinceEpoch(0);
+
+  void _onMusicPositionTick() {
+    if (!mounted || _parsedLines.isEmpty) return;
+    final nextIdx = _computeActiveLineIndex(widget.ctrl.musicPositionNotifier.value);
+    if (nextIdx != _activeLyricIdx) {
+      setState(() => _activeLyricIdx = nextIdx);
+      if (nextIdx >= 0 && nextIdx != _lastScrolledIdx) {
+        _scrollToActiveLine(nextIdx);
+      }
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     _vinylCtrl = AnimationController(vsync: this, duration: const Duration(seconds: 20));
     if (widget.ctrl.musicPlaying) _vinylCtrl.repeat();
+    widget.ctrl.musicPositionNotifier.addListener(_onMusicPositionTick);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (!widget.ctrl.musicHubLoaded && !widget.ctrl.loadingMusicHub) {
@@ -377,7 +404,17 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
   }
 
   @override
+  void didUpdateWidget(covariant MusicNowPlayingBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.ctrl != widget.ctrl) {
+      oldWidget.ctrl.musicPositionNotifier.removeListener(_onMusicPositionTick);
+      widget.ctrl.musicPositionNotifier.addListener(_onMusicPositionTick);
+    }
+  }
+
+  @override
   void dispose() {
+    widget.ctrl.musicPositionNotifier.removeListener(_onMusicPositionTick);
     _vinylCtrl.dispose();
     _lyricScrollCtrl.dispose();
     super.dispose();
@@ -516,7 +553,8 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
     _ensureLyricsParsed(ctrl);
 
     final track = ctrl.currentTrack;
-    final activeIdx = _computeActiveLineIndex(ctrl.musicPosition);
+    final activeIdx = _computeActiveLineIndex(ctrl.musicPositionNotifier.value);
+    _activeLyricIdx = activeIdx;
     if (activeIdx >= 0 && activeIdx != _lastScrolledIdx) {
       _scrollToActiveLine(activeIdx);
     }
@@ -567,9 +605,6 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
 
   Widget _buildCodaLeftControlColumn(IdjColors c, AppController ctrl, MusicTrack? track, double coverSide) {
     final coverUrl = track?.cover ?? '';
-    final durMs = ctrl.musicDuration.inMilliseconds;
-    final posMs = ctrl.musicPosition.inMilliseconds;
-    final progress = _scrubbingValue ?? (durMs > 0 ? (posMs / durMs).clamp(0.0, 1.0) : 0.0);
     final eqActive = ctrl.settings.musicEqPreset != 'flat';
     final playMode = ctrl.settings.musicPlayMode;
     final (modeIcon, modeTip) = switch (playMode) {
@@ -784,80 +819,99 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
                     const SizedBox(height: 14),
 
                     // Thin White Scrubber + Centered Coda Lossless/Quality Pill
-                    SliderTheme(
-                      data: SliderThemeData(
-                        trackHeight: 5,
-                        activeTrackColor: c.text,
-                        inactiveTrackColor: c.text.withValues(alpha: 0.25),
-                        thumbColor: c.text,
-                        overlayShape: const RoundSliderOverlayShape(overlayRadius: 11),
-                        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
-                      ),
-                      child: Slider(
-                        value: progress,
-                        onChanged: durMs > 0 ? (v) => setState(() => _scrubbingValue = v) : null,
-                        onChangeEnd: durMs > 0
-                            ? (v) {
-                                setState(() => _scrubbingValue = null);
-                                ctrl.musicPlayer.seek(Duration(milliseconds: (v * durMs).round()));
-                              }
-                            : null,
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text(
-                                _fmtDur(_scrubbingValue != null
-                                    ? Duration(milliseconds: (_scrubbingValue! * durMs).round())
-                                    : ctrl.musicPosition),
-                                style: IdjFonts.monoStyle(color: c.text.withValues(alpha: 0.55), fontSize: 11),
+                    ListenableBuilder(
+                      listenable: Listenable.merge([
+                        ctrl.musicPositionNotifier,
+                        ctrl.musicDurationNotifier,
+                      ]),
+                      builder: (_, _) {
+                        final liveDur = ctrl.musicDurationNotifier.value;
+                        final livePos = ctrl.musicPositionNotifier.value;
+                        final durMs = liveDur.inMilliseconds;
+                        final posMs = livePos.inMilliseconds;
+                        final progress = _scrubbingValue ??
+                            (durMs > 0 ? (posMs / durMs).clamp(0.0, 1.0) : 0.0);
+                        return Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SliderTheme(
+                              data: SliderThemeData(
+                                trackHeight: 5,
+                                activeTrackColor: c.text,
+                                inactiveTrackColor: c.text.withValues(alpha: 0.25),
+                                thumbColor: c.text,
+                                overlayShape: const RoundSliderOverlayShape(overlayRadius: 11),
+                                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
                               ),
-                              Text(
-                                '-${_fmtDur(ctrl.musicDuration - ctrl.musicPosition)}',
-                                style: IdjFonts.monoStyle(color: c.text.withValues(alpha: 0.55), fontSize: 11),
+                              child: Slider(
+                                value: progress,
+                                onChanged: durMs > 0 ? (v) => setState(() => _scrubbingValue = v) : null,
+                                onChangeEnd: durMs > 0
+                                    ? (v) {
+                                        setState(() => _scrubbingValue = null);
+                                        ctrl.musicPlayer.seek(Duration(milliseconds: (v * durMs).round()));
+                                      }
+                                    : null,
                               ),
-                            ],
-                          ),
-                          if (track != null)
-                            MouseRegion(
-                              cursor: SystemMouseCursors.click,
-                              child: GestureDetector(
-                                onTap: () => _openSwitchSourceDialog(context, ctrl, track),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
-                                  decoration: BoxDecoration(
-                                    color: c.text.withValues(alpha: 0.08),
-                                    borderRadius: BorderRadius.circular(999),
-                                    border: Border.all(color: c.text.withValues(alpha: 0.28), width: 0.75),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 4),
+                              child: Stack(
+                                alignment: Alignment.center,
+                                children: [
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                     children: [
-                                      if (isLossless) ...[
-                                        Icon(Icons.waves_rounded, color: c.text.withValues(alpha: 0.80), size: 12),
-                                        const SizedBox(width: 4),
-                                      ],
                                       Text(
-                                        qualityText,
-                                        style: TextStyle(
-                                          color: c.text.withValues(alpha: 0.78),
-                                          fontSize: 10.5,
-                                          fontWeight: FontWeight.w600,
-                                        ),
+                                        _fmtDur(_scrubbingValue != null
+                                            ? Duration(milliseconds: (_scrubbingValue! * durMs).round())
+                                            : livePos),
+                                        style: IdjFonts.monoStyle(color: c.text.withValues(alpha: 0.55), fontSize: 11),
+                                      ),
+                                      Text(
+                                        '-${_fmtDur(liveDur - livePos)}',
+                                        style: IdjFonts.monoStyle(color: c.text.withValues(alpha: 0.55), fontSize: 11),
                                       ),
                                     ],
                                   ),
-                                ),
+                                  if (track != null)
+                                    MouseRegion(
+                                      cursor: SystemMouseCursors.click,
+                                      child: GestureDetector(
+                                        onTap: () => _openSwitchSourceDialog(context, ctrl, track),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+                                          decoration: BoxDecoration(
+                                            color: c.text.withValues(alpha: 0.08),
+                                            borderRadius: BorderRadius.circular(999),
+                                            border: Border.all(color: c.text.withValues(alpha: 0.28), width: 0.75),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              if (isLossless) ...[
+                                                Icon(Icons.waves_rounded, color: c.text.withValues(alpha: 0.80), size: 12),
+                                                const SizedBox(width: 4),
+                                              ],
+                                              Text(
+                                                qualityText,
+                                                style: TextStyle(
+                                                  color: c.text.withValues(alpha: 0.78),
+                                                  fontSize: 10.5,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
                               ),
                             ),
-                        ],
-                      ),
+                          ],
+                        );
+                      },
                     ),
                     const SizedBox(height: 16),
 
@@ -1379,7 +1433,7 @@ class _MusicNowPlayingBodyState extends State<MusicNowPlayingBody>
   // ==================== Right Tab 2: Quick Playlists & Favorites over Fluid Backdrop ====================
 
   Widget _buildPlaylistsPane(IdjColors c, AppController ctrl) {
-    final allPlaylists = [...ctrl.musicCloudPlaylists, ...ctrl.musicPlaylists];
+    final allPlaylists = [...ctrl.musicLocalPlaylists, ...ctrl.musicCloudPlaylists, ...ctrl.musicPlaylists];
     return ListView(
       key: const ValueKey('playlists_pane'),
       padding: const EdgeInsets.fromLTRB(6, 4, 6, 24),
@@ -1567,15 +1621,19 @@ class _AmbientCoverBackdrop extends StatelessWidget {
           if (coverUrl.isNotEmpty)
             Transform.scale(
               scale: 1.35,
-              child: ImageFiltered(
-                imageFilter: ImageFilter.blur(sigmaX: 72, sigmaY: 72),
-                child: Opacity(
-                  opacity: c.dark ? 0.62 : 0.34,
-                  child: Image.network(
-                    coverUrl,
-                    fit: BoxFit.cover,
-                    gaplessPlayback: true,
-                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
+              child: RepaintBoundary(
+                child: ImageFiltered(
+                  imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                  child: Opacity(
+                    opacity: c.dark ? 0.62 : 0.34,
+                    child: Image.network(
+                      coverUrl,
+                      cacheWidth: 160,
+                      fit: BoxFit.cover,
+                      filterQuality: FilterQuality.low,
+                      gaplessPlayback: true,
+                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                    ),
                   ),
                 ),
               ),

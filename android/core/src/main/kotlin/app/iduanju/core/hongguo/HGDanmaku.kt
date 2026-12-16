@@ -171,16 +171,33 @@ class HGDanmakuClient(private val identity: () -> Pair<String, String>) {
     private val cache = LinkedHashMap<String, Pair<Long, HGDanmakuResult>>()
     @Volatile var fixture: ((String) -> String?)? = null
 
-    fun fetch(seriesId: String, vid: String, fresh: Boolean = false): HGDanmakuResult {
+    fun peekCached(seriesId: String, vid: String): HGDanmakuResult? {
+        if (seriesId.isEmpty() || !seriesId.all { it.isDigit() } || vid.isEmpty() || !vid.all { it.isDigit() }) return null
+        val key = "$seriesId:$vid"
+        synchronized(cache) {
+            return cache[key]?.let { (at, r) ->
+                if (System.currentTimeMillis() - at < (if (r.error.isEmpty()) 300_000 else 15_000)) r else null
+            }
+        }
+    }
+
+    fun fetch(
+        seriesId: String,
+        vid: String,
+        fresh: Boolean = false,
+        onPartial: ((HGDanmakuResult) -> Unit)? = null,
+    ): HGDanmakuResult {
         if (seriesId.isEmpty() || !seriesId.all { it.isDigit() } || vid.isEmpty() || !vid.all { it.isDigit() }) return HGDanmakuResult(emptyList(), error = "仅红果来源的剧集支持弹幕")
         val key = "$seriesId:$vid"
-        synchronized(cache) { cache[key]?.let { (at, r) -> if (!fresh && System.currentTimeMillis() - at < (if (r.error.isEmpty()) 300_000 else 15_000)) return r } }
-        val r = load(seriesId, vid)
+        if (!fresh) {
+            peekCached(seriesId, vid)?.let { return it }
+        }
+        val r = load(seriesId, vid, onPartial)
         synchronized(cache) { cache[key] = System.currentTimeMillis() to r; if (cache.size > 64) cache.remove(cache.keys.first()) }
         return r
     }
 
-    private fun load(seriesId: String, vid: String): HGDanmakuResult {
+    private fun load(seriesId: String, vid: String, onPartial: ((HGDanmakuResult) -> Unit)? = null): HGDanmakuResult {
         val collected = ArrayList<HGDanmaku>(); val seen = HashSet<String>()
         var start = 0L; var duration = WINDOW_MS; var empty = 0; var truncated = false; var failure = ""
         for (page in 0 until MAX_PAGES) {
@@ -203,6 +220,11 @@ class HGDanmakuClient(private val identity: () -> Pair<String, String>) {
             val next = p.nextMs
             if (next == null) { if (p.hasMore == true) { truncated = true; if (collected.isEmpty()) failure = "弹幕接口未返回有效分页，请稍后重试" }; break }
             if (next <= start || next > 604_800_000 || empty >= MAX_EMPTY || page == MAX_PAGES - 1) { truncated = true; if (collected.isEmpty()) failure = "弹幕接口未返回有效分页，请稍后重试"; break }
+            // Deliver page 1 immediately so comments appear right away without waiting behind subsequent paged sleeps.
+            if (page == 0 && onPartial != null && collected.isNotEmpty()) {
+                val snap = ArrayList(collected).apply { sortBy { it.time } }
+                onPartial(HGDanmakuResult(snap, truncated = false, error = ""))
+            }
             start = next
             duration = minOf(maxOf(duration, start + WINDOW_MS), MAX_WINDOW_MS)
         }
@@ -388,9 +410,65 @@ object DanmakuMerger {
     }
 }
 
+/** Continuous virtual stage timeline & lane carry-over across seamless episode transitions. */
+object DanmakuStageContinuity {
+    data class LaneTail(
+        val stageTime: Double,
+        val width: Float,
+        val tailClearAt: Double,
+    )
+
+    /** Monotonically advances the virtual stage offset across an auto-advance boundary. */
+    fun nextStageOffset(currentOffset: Double, previousEpisodeDurationSec: Double, lastStageTime: Double): Double {
+        val dur = previousEpisodeDurationSec.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+        val proposed = currentOffset + dur
+        return if (lastStageTime.isFinite()) maxOf(proposed, lastStageTime) else proposed
+    }
+
+    /**
+     * Captures comments currently in flight at [stageTime] and computes per-lane trailing clearance times
+     * so episode N+1 comments can start at the new stage offset without overlapping gliding episode N comments.
+     */
+    fun captureActiveCarryOver(
+        placed: List<DanmakuLayout.Placed>,
+        stageTime: Double,
+        duration: Double,
+        rows0: Int,
+        screen: Float,
+    ): Pair<List<DanmakuLayout.Placed>, Array<LaneTail?>> {
+        val rows = maxOf(1, rows0)
+        val tails = arrayOfNulls<LaneTail>(rows)
+        val active = ArrayList<DanmakuLayout.Placed>()
+        for (p in placed) {
+            if (p.lane !in 0 until rows) continue
+            val elapsed = stageTime - p.stageTime
+            if (elapsed >= 0.0 && elapsed < duration) {
+                active.add(p)
+                val clearAt = p.stageTime + duration * (p.width + 12.0) / (screen + p.width)
+                val prev = tails[p.lane]
+                if (prev == null || p.stageTime > prev.stageTime) {
+                    tails[p.lane] = LaneTail(p.stageTime, p.width, clearAt)
+                }
+            }
+        }
+        return active to tails
+    }
+
+    /** Convenience clearance array (Double.NEGATIVE_INFINITY for free lanes). */
+    fun laneTailClearAt(tails: Array<LaneTail?>): DoubleArray =
+        DoubleArray(tails.size) { idx -> tails[idx]?.tailClearAt ?: Double.NEGATIVE_INFINITY }
+}
+
 /** Lane scheduler (iOS DanmakuLayout / hongguo-open-player prioritizeDanmakuItems): collision-free tracks; higher-liked comments evict lower-liked blockers. */
 object DanmakuLayout {
-    data class Placed(val item: HGDanmaku, val text: String, val badge: String, val lane: Int, val width: Float)
+    data class Placed(
+        val item: HGDanmaku,
+        val text: String,
+        val badge: String,
+        val lane: Int,
+        val width: Float,
+        val stageTime: Double = item.time,
+    )
 
     fun estimateWidth(s: String, font: Float): Float {
         var w = 8f
@@ -408,20 +486,48 @@ object DanmakuLayout {
     fun requiredGap(wp: Float, wn: Float, screen: Float, duration: Double): Double =
         maxOf(duration * (wp + 12) / (screen + wp), duration * (wn + 12) / (screen + wn))
 
-    fun layout(items: List<HGDanmaku>, rows0: Int, screen: Float, font: Float, duration: Double, likesPriority: Boolean): List<Placed> {
+    fun layout(
+        items: List<HGDanmaku>,
+        rows0: Int,
+        screen: Float,
+        font: Float,
+        duration: Double,
+        likesPriority: Boolean,
+        timeOffset: Double = 0.0,
+        initialLaneTails: Array<DanmakuStageContinuity.LaneTail?>? = null,
+    ): List<Placed> {
         val rows = maxOf(1, rows0)
-        class C(val item: HGDanmaku, val text: String, val badge: String, val width: Float, val idx: Int)
+        class C(val item: HGDanmaku, val text: String, val badge: String, val width: Float, val idx: Int, val stageTime: Double)
         val cs = items.mapIndexed { i, it ->
             val text = DanmakuText.display(it.text); val badge = if (it.count > 1) "×${it.count}" else ""
-            C(it, text, badge, estimateWidth(text, font) + if (badge.isEmpty()) 0f else estimateWidth(badge, font * 0.8f) + 6, i)
-        }.sortedWith(compareBy<C> { it.item.time }.thenByDescending { it.item.likes }.thenBy { it.idx })
+            C(it, text, badge, estimateWidth(text, font) + if (badge.isEmpty()) 0f else estimateWidth(badge, font * 0.8f) + 6, i, timeOffset + it.time)
+        }.sortedWith(compareBy<C> { it.stageTime }.thenByDescending { it.item.likes }.thenBy { it.idx })
         val tracks = List(rows) { ArrayList<C>() }
+        fun carryMinStart(lane: Int, width: Float): Double {
+            val tail = initialLaneTails?.getOrNull(lane) ?: return Double.NEGATIVE_INFINITY
+            return maxOf(tail.tailClearAt, tail.stageTime + requiredGap(tail.width, width, screen, duration))
+        }
         for (c in cs) {
             var free = -1; var bestSlack = Double.POSITIVE_INFINITY
             for (k in 0 until rows) {
-                val prev = tracks[k].lastOrNull() ?: run { free = k; null } ?: break
+                val prev = tracks[k].lastOrNull()
+                if (prev == null) {
+                    val minStart = carryMinStart(k, c.width)
+                    if (minStart == Double.NEGATIVE_INFINITY) {
+                        free = k
+                        break
+                    }
+                    if (c.stageTime >= minStart) {
+                        val slack = c.stageTime - minStart
+                        if (slack < bestSlack) { bestSlack = slack; free = k }
+                    }
+                    continue
+                }
                 val gap = requiredGap(prev.width, c.width, screen, duration)
-                if (c.item.time >= prev.item.time + gap) { val slack = c.item.time - (prev.item.time + gap); if (slack < bestSlack) { bestSlack = slack; free = k } }
+                if (c.stageTime >= prev.stageTime + gap) {
+                    val slack = c.stageTime - (prev.stageTime + gap)
+                    if (slack < bestSlack) { bestSlack = slack; free = k }
+                }
             }
             if (free >= 0) { tracks[free].add(c); continue }
             if (!likesPriority || c.item.likes + c.item.count <= 1) continue
@@ -431,12 +537,17 @@ object DanmakuLayout {
                 val inc = tracks[k].lastOrNull() ?: continue
                 val incScore = inc.item.likes + inc.item.count - 1
                 if (incScore >= score) continue
-                if (tracks[k].size >= 2) { val before = tracks[k][tracks[k].size - 2]; if (c.item.time < before.item.time + requiredGap(before.width, c.width, screen, duration)) continue }
-                val block = inc.item.time + requiredGap(inc.width, c.width, screen, duration) - c.item.time
+                if (tracks[k].size >= 2) {
+                    val before = tracks[k][tracks[k].size - 2]
+                    if (c.stageTime < before.stageTime + requiredGap(before.width, c.width, screen, duration)) continue
+                } else if (c.stageTime < carryMinStart(k, c.width)) {
+                    continue
+                }
+                val block = inc.stageTime + requiredGap(inc.width, c.width, screen, duration) - c.stageTime
                 if (incScore < minScore || (incScore == minScore && block > maxBlock)) { minScore = incScore; maxBlock = block; best = k }
             }
             if (best >= 0) { tracks[best].removeAt(tracks[best].size - 1); tracks[best].add(c) }
         }
-        return tracks.flatMapIndexed { k, t -> t.map { Placed(it.item, it.text, it.badge, k, it.width) } }.sortedBy { it.item.time }
+        return tracks.flatMapIndexed { k, t -> t.map { Placed(it.item, it.text, it.badge, k, it.width, it.stageTime) } }.sortedBy { it.stageTime }
     }
 }

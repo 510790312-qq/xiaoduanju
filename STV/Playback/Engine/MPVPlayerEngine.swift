@@ -79,6 +79,7 @@ final class MPVMetalView: UIView {
     let kind = PlayerEngineKind.mpv
     var onFailed: ((Error?) -> Void)?
     var onEnded: (() -> Void)?
+    var onSeamlessAdvance: ((Int) -> Void)?
     var onPlaybackRequested: ((Bool) -> Void)?
 
     /// Opening budget. The coordinator shortens it when there is somewhere else to go (another line or quality).
@@ -94,6 +95,8 @@ final class MPVMetalView: UIView {
     private var generation = 0
     private var loadContinuation: CheckedContinuation<Void, Error>?
     private var lastURL: URL?
+    private var queuedIndex: Int?
+    private var queuedURL: URL?
     private var refitTask: Task<Void, Never>?
     private var pendingVideoRefit = false
     private var voNeedsInitialRefit = true
@@ -130,6 +133,9 @@ final class MPVMetalView: UIView {
             var awaitingStartFile = false
             var activeEntryID: Int64 = 0
             var minEntryID: Int64 = 0
+            var expectedPlaylistPos: Int64 = 0
+            var queuedPlaylistPos: Int64 = -1
+            var queuedEntryIndex: Int? = nil
             var seekCount = 0
             var pausedForCacheTransitions = 0
         }
@@ -232,7 +238,7 @@ final class MPVMetalView: UIView {
         _ = mpv_set_property(handle, "pause", MPV_FORMAT_FLAG, &pauseFlag)
         _ = mpv_set_property_string(handle, "vid", "no")
         _ = mpv_set_property_string(handle, "vo", "null")
-        Self.runCommand(handle, ["stop"])
+        _ = Self.runCommandAsync(handle, ["stop"])
         mpv_wakeup(handle)
         eventQueue.async {
             mpv_terminate_destroy(handle)
@@ -340,6 +346,7 @@ final class MPVMetalView: UIView {
         setOpt("audio-stream-silence", "yes")
         setOpt("framedrop", "vo")
         setOpt("keep-open", "yes")
+        setOpt("prefetch-playlist", "yes")
         setOpt("pause", "yes")
         setOpt("sub-auto", "fuzzy")
         setOpt("demuxer-max-bytes", "64MiB")
@@ -372,6 +379,7 @@ final class MPVMetalView: UIView {
         mpv_observe_property(handle, 9, "aid", MPV_FORMAT_INT64)
         mpv_observe_property(handle, 10, "sid", MPV_FORMAT_INT64)
         mpv_observe_property(handle, 11, "core-idle", MPV_FORMAT_FLAG)
+        mpv_observe_property(handle, 12, "playlist-pos", MPV_FORMAT_INT64)
     }
 
     private func startEventLoop() {
@@ -392,9 +400,10 @@ final class MPVMetalView: UIView {
                 case MPV_EVENT_START_FILE:
                     let start = event.data.assumingMemoryBound(to: mpv_event_start_file.self).pointee
                     state.write {
-                        guard start.playlist_entry_id > $0.minEntryID else { return }
-                        $0.awaitingStartFile = false
-                        $0.activeEntryID = start.playlist_entry_id
+                        if start.playlist_entry_id > $0.minEntryID || ($0.queuedEntryIndex != nil && start.playlist_entry_id > $0.activeEntryID) {
+                            $0.awaitingStartFile = false
+                            $0.activeEntryID = start.playlist_entry_id
+                        }
                     }
 
                 case MPV_EVENT_FILE_LOADED:
@@ -426,7 +435,8 @@ final class MPVMetalView: UIView {
                     let errCode = end.error
                     let entryID = end.playlist_entry_id
                     let relevant = state.read { v -> Bool in
-                        !v.awaitingStartFile && v.activeEntryID > 0 && entryID == v.activeEntryID
+                        if reason == MPV_END_FILE_REASON_EOF && v.queuedEntryIndex != nil { return false }
+                        return !v.awaitingStartFile && v.activeEntryID > 0 && entryID == v.activeEntryID
                     }
                     guard relevant else { continue }
                     Task { @MainActor [weak self] in self?.handleEndFile(reason: reason, error: errCode, entryID: entryID) }
@@ -443,7 +453,22 @@ final class MPVMetalView: UIView {
                         }
                     } else if prop.format == MPV_FORMAT_INT64, let p = prop.data {
                         let val = p.assumingMemoryBound(to: Int64.self).pointee
-                        if !Self.storeInt(tag, val, in: state) {
+                        if tag == 12 {
+                            let advancedIndex = state.write { v -> Int? in
+                                guard v.accepting, let nextIdx = v.queuedEntryIndex, val == v.queuedPlaylistPos else { return nil }
+                                v.expectedPlaylistPos = val
+                                v.queuedEntryIndex = nil
+                                v.queuedPlaylistPos = -1
+                                v.time = 0
+                                v.startTime = 0
+                                v.eofReached = false
+                                v.playbackStarted = true
+                                return nextIdx
+                            }
+                            if let nextIdx = advancedIndex {
+                                Task { @MainActor [weak self] in self?.handleSeamlessPlaylistAdvance(to: nextIdx) }
+                            }
+                        } else if !Self.storeInt(tag, val, in: state) {
                             Task { @MainActor [weak self] in self?.handleTrackProp(tag, val) }
                         }
                     }
@@ -540,7 +565,79 @@ final class MPVMetalView: UIView {
         return true
     }
 
-    private func handleEOF() { if mounted { onEnded?() } }
+    private func handleEOF() {
+        guard mounted, state.read({ $0.queuedEntryIndex == nil }) else { return }
+        onEnded?()
+    }
+
+    private func handleSeamlessPlaylistAdvance(to nextIndex: Int) {
+        guard mounted else { return }
+        if let u = queuedURL { lastURL = u }
+        queuedIndex = nil
+        queuedURL = nil
+        refreshTrackLists()
+        onSeamlessAdvance?(nextIndex)
+    }
+
+    @discardableResult
+    func enqueueNext(_ src: PlaybackCoordinator.Source, stream: HGStream?, index: Int, title: String) -> Bool {
+        guard mpv != nil, mounted else { return false }
+        guard case .url(let u, let rawHeaders, _) = Self.input(for: src), rawHeaders.isEmpty else { return false }
+        if queuedIndex == index, queuedURL == u { return true }
+        clearQueuedNext()
+        let target = u.isFileURL ? u.path : u.absoluteString
+        let nextPos = state.write { v -> Int64 in
+            let p = v.expectedPlaylistPos + 1
+            v.queuedEntryIndex = index
+            v.queuedPlaylistPos = p
+            return p
+        }
+        _ = nextPos
+        queuedIndex = index
+        queuedURL = u
+        let rc = commandAsync(["loadfile", target, "append"])
+        if rc < 0 {
+            queuedIndex = nil
+            queuedURL = nil
+            state.write { $0.queuedEntryIndex = nil; $0.queuedPlaylistPos = -1 }
+            return false
+        }
+        return true
+    }
+
+    func clearQueuedNext() {
+        let hadQueue = queuedIndex != nil || state.read { $0.queuedEntryIndex != nil }
+        queuedIndex = nil
+        queuedURL = nil
+        let removePos = state.write { v -> Int64 in
+            let p = v.expectedPlaylistPos + 1
+            v.queuedEntryIndex = nil
+            v.queuedPlaylistPos = -1
+            return p
+        }
+        if hadQueue, mpv != nil {
+            commandAsync(["playlist-remove", String(removePos)])
+        }
+    }
+
+    @discardableResult
+    func advanceToQueuedNext(expectedIndex: Int) -> Bool {
+        guard mpv != nil, mounted, queuedIndex == expectedIndex else { return false }
+        if let u = queuedURL { lastURL = u }
+        queuedIndex = nil
+        queuedURL = nil
+        state.write { v in
+            v.expectedPlaylistPos += 1
+            v.queuedEntryIndex = nil
+            v.queuedPlaylistPos = -1
+            v.time = 0
+            v.startTime = 0
+            v.eofReached = false
+            v.playbackStarted = true
+        }
+        commandAsync(["playlist-next", "force"])
+        return true
+    }
 
     private func handleTrackProp(_ tag: UInt64, _ val: Int64) {
         switch tag {
@@ -621,6 +718,8 @@ final class MPVMetalView: UIView {
         generation += 1
         let gen = generation
         mounted = false
+        queuedIndex = nil
+        queuedURL = nil
         refitMaskUntil = 0
         state.write { v in
             v.pausedForCache = false
@@ -637,6 +736,9 @@ final class MPVMetalView: UIView {
             v.buffered = 0
             v.size = .zero
             v.accepting = false
+            v.expectedPlaylistPos = 0
+            v.queuedPlaylistPos = -1
+            v.queuedEntryIndex = nil
         }
         cachedAudioTracks = []
         cachedSubtitleTracks = []
@@ -673,7 +775,7 @@ final class MPVMetalView: UIView {
                 self.loadContinuation = nil
                 cont.resume(throwing: Failure.timeout)
             }
-            self.command(["stop"])
+            self.commandAsync(["stop"])
         }
         defer { timer.cancel() }
 
@@ -717,6 +819,11 @@ final class MPVMetalView: UIView {
         return Self.runCommand(handle, args)
     }
 
+    @discardableResult private func commandAsync(_ args: [String]) -> Int32 {
+        guard let handle = mpv else { return -1 }
+        return Self.runCommandAsync(handle, args)
+    }
+
     @discardableResult nonisolated private static func runCommand(_ handle: OpaquePointer, _ args: [String]) -> Int32 {
         var cArgs: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) }
         cArgs.append(nil)
@@ -724,6 +831,16 @@ final class MPVMetalView: UIView {
         var constArgs: [UnsafePointer<CChar>?] = cArgs.map { UnsafePointer($0) }
         return constArgs.withUnsafeMutableBufferPointer { buf in
             mpv_command(handle, buf.baseAddress)
+        }
+    }
+
+    @discardableResult nonisolated private static func runCommandAsync(_ handle: OpaquePointer, _ args: [String]) -> Int32 {
+        var cArgs: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) }
+        cArgs.append(nil)
+        defer { cArgs.forEach { if let p = $0 { free(p) } } }
+        var constArgs: [UnsafePointer<CChar>?] = cArgs.map { UnsafePointer($0) }
+        return constArgs.withUnsafeMutableBufferPointer { buf in
+            mpv_command_async(handle, 0, buf.baseAddress)
         }
     }
 
@@ -781,6 +898,8 @@ final class MPVMetalView: UIView {
         suspendedForBackground = false
         resumeAfterBackground = false
         mounted = false
+        queuedIndex = nil
+        queuedURL = nil
         state.write {
             $0.accepting = false
             $0.awaitingStartFile = false
@@ -790,12 +909,15 @@ final class MPVMetalView: UIView {
             $0.backgroundSuspended = false
             $0.minEntryID = max($0.minEntryID, $0.activeEntryID)
             $0.activeEntryID = -1
+            $0.expectedPlaylistPos = 0
+            $0.queuedPlaylistPos = -1
+            $0.queuedEntryIndex = nil
         }
         if let cont = loadContinuation {
             loadContinuation = nil
             cont.resume(throwing: CancellationError())
         }
-        command(["stop"])
+        commandAsync(["stop"])
         if wasSuspended, UIApplication.shared.applicationState != .background, let handle = mpv {
             _ = mpv_set_property_string(handle, "vid", "auto")
         }

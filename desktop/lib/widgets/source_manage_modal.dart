@@ -81,6 +81,7 @@ class _SourceManageModalState extends State<SourceManageModal> {
       'shortdrama' => 'shortdrama',
       'video' => 'video',
       'comic' => 'comic',
+      'live' => 'live',
       _ => 'other',
     };
   }
@@ -90,6 +91,7 @@ class _SourceManageModalState extends State<SourceManageModal> {
         'video' => ('长视频插件', Icons.movie_rounded, c.dark ? const Color(0xFF60A5FA) : const Color(0xFF2563EB)),
         'cms' => ('采集站', Icons.dns_rounded, c.accentWarm),
         'comic' => ('漫画插件', Icons.auto_stories_rounded, c.dark ? const Color(0xFFA78BFA) : const Color(0xFF7C3AED)),
+        'live' => ('直播插件', Icons.live_tv_rounded, c.dark ? const Color(0xFFF87171) : const Color(0xFFDC2626)),
         _ => ('其他片源', Icons.extension_rounded, c.secondary),
       };
 
@@ -98,6 +100,7 @@ class _SourceManageModalState extends State<SourceManageModal> {
     return switch (s.$3) {
       'shortdrama' => '短剧',
       'comic' => '漫画',
+      'live' => '直播',
       _ => '影视',
     };
   }
@@ -469,7 +472,7 @@ class _SourceManageModalState extends State<SourceManageModal> {
               ),
             ),
             const SizedBox(width: 10),
-            for (final entry in [('folder', '默认'), ('bolt', '短剧'), ('film', '影视'), ('server', '采集'), ('comic', '漫画')])
+            for (final entry in [('folder', '默认'), ('bolt', '短剧'), ('film', '影视'), ('server', '采集'), ('comic', '漫画'), ('live', '直播')])
               Padding(
                 padding: const EdgeInsets.only(left: 5),
                 child: YMControlSurface(

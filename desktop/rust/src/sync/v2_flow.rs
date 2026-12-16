@@ -4,8 +4,8 @@
 //! 也不推进代际；只有新 manifest 提交成功后才清理 previous 独占的 blob。
 
 use super::base::{delete_base, load_base_for_mode, save_base, sync_target};
-use super::doc::SyncDoc;
-use super::flow::{merge_round, MergedRound, SyncError, MAX_SYNC_ATTEMPTS};
+use super::doc::{hash_doc, SyncDoc};
+use super::flow::{merge_round, push_only_round, MergedRound, SyncError, MAX_SYNC_ATTEMPTS};
 use super::fragment::local_view;
 use super::v2_blob::{deflate_raw, inflate_verified, sha256_hex};
 use super::v2_cache::BlobCache;
@@ -13,6 +13,7 @@ use super::v2_manifest::{Manifest, SegmentRef};
 use super::v2_paths::V2Paths;
 use super::v2_plan::{self, TransferPlan};
 use super::v2_segment::{self, Segments};
+use super::view::project_portable;
 use super::webdav::{precondition_for, PutOutcome, RemoteFile, WebDavRemote, WritePrecondition};
 use crate::library::{decode_idjbackup, LibraryStore};
 use crate::models::WebDavConfig;
@@ -73,6 +74,98 @@ pub async fn run(
         }
     }
     Err(SyncError::Conflict(MAX_SYNC_ATTEMPTS))
+}
+
+/// 仅上传（pushOnly）：基于基线计算本机删除的 tombstones，将本机内容上传至云端（保留远端手机原生段），写基线。
+pub async fn run_push(
+    store: &RwLock<LibraryStore>,
+    cfg: &WebDavConfig,
+    data_dir: &Path,
+    base: Option<&SyncDoc>,
+) -> Result<V2Outcome, SyncError> {
+    let remote = WebDavRemote::new(cfg).map_err(SyncError::Network)?;
+    let paths = V2Paths::new(cfg);
+    let cache = BlobCache::new(data_dir).map_err(SyncError::Internal)?;
+    let target = sync_target(cfg);
+    let round = Round {
+        remote: &remote,
+        paths: &paths,
+        cache: &cache,
+        data_dir,
+        target: &target,
+    };
+    let v2_base = load_base_for_mode(data_dir, &target, true);
+    for _ in 0..MAX_SYNC_ATTEMPTS {
+        let state = round.read_remote().await?;
+        let effective_base = if state.manifest.is_some() {
+            v2_base.as_ref()
+        } else {
+            v2_base.as_ref().or(base)
+        };
+        let mut merged = {
+            let guard = store.read();
+            push_only_round(&guard, state.archive.as_ref(), effective_base)
+        };
+        preserve_metadata(&mut merged.upload, state.archive.as_ref());
+        let (segments, next, plan) = round.plan_upload(&state, &merged)?;
+        if plan.manifest_put {
+            let job = Upload {
+                segments: &segments,
+                next: &next,
+                state: &state,
+                plan: &plan,
+            };
+            if !round.commit(&job).await? {
+                continue;
+            }
+            round.cleanup_generations(&state, &next).await;
+        } else {
+            round.prune_cache(&state, &next);
+        }
+        return Ok(V2Outcome {
+            pulled: merged.pulled,
+            base: merged.base,
+        });
+    }
+    Err(SyncError::Conflict(MAX_SYNC_ATTEMPTS))
+}
+
+/// 仅拉取（pullOnly）：云端优先恢复本机（base = None），完成后以云端 R 写入基线，不上传。
+pub async fn run_pull(
+    store: &RwLock<LibraryStore>,
+    cfg: &WebDavConfig,
+    data_dir: &Path,
+) -> Result<V2Outcome, SyncError> {
+    let remote = WebDavRemote::new(cfg).map_err(SyncError::Network)?;
+    let paths = V2Paths::new(cfg);
+    let cache = BlobCache::new(data_dir).map_err(SyncError::Internal)?;
+    let target = sync_target(cfg);
+    let round = Round {
+        remote: &remote,
+        paths: &paths,
+        cache: &cache,
+        data_dir,
+        target: &target,
+    };
+    let state = round.read_remote().await?;
+    let Some(archive) = state.archive.as_ref() else {
+        return Err(SyncError::Parse(
+            "云端尚无同步备份文件，请先在另一台设备上传或执行双向同步".into(),
+        ));
+    };
+    let pulled = {
+        let mut guard = store.write();
+        let local = local_view(&guard);
+        let (pulled, _) = guard
+            .restore_archive(archive, &local, None)
+            .map_err(SyncError::Internal)?;
+        pulled
+    };
+    let remote_view = archive.get("portable").map(project_portable).unwrap_or_default();
+    Ok(V2Outcome {
+        pulled,
+        base: hash_doc(&remote_view),
+    })
 }
 
 struct Round<'a> {

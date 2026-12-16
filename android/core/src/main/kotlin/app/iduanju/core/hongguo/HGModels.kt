@@ -15,6 +15,7 @@ data class HGSeries(
     var isNew: Boolean = false,
     var tags: List<String> = emptyList(),
     var rank: Int = 0,
+    var isLive: Boolean = false,
 )
 
 data class HGEpisode(val ep: Int, val vid: String, val duration: Int = 0, val title: String = "", val page: String? = null, val media: String? = null)

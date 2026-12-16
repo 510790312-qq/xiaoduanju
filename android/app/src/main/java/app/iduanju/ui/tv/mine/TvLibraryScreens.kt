@@ -176,7 +176,7 @@ private fun HistoryItem(p: WatchProgress, onResume: () -> Unit, onRemove: () -> 
                     else -> "${p.resumeLabel} · ${formatSeconds(p.seconds)}"
                 }
                 Text(status, color = sub, fontSize = TvDimens.textSmall)
-                TvProgressBar(p.fraction, Modifier.width(160.dp))
+                if (!p.isLive) TvProgressBar(p.fraction, Modifier.width(160.dp))
             }
             Text(formatAgo(p.updatedAt), color = sub, fontSize = TvDimens.textSmall)
         }

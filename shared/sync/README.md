@@ -112,5 +112,5 @@ pullOnly: 保持原有的「云端优先」恢复，恢复后以 R 写基线
 
 ## 导出约定
 
-- `complete=false` 分组里的字段为空时，导出空值（`[]` 或 `{}`），不要省略。否则「恢复默认排序」「清空隐藏」这类操作传不出去。适用于 `homeOrder`、`homeHidden`、`homeAliases`、`pinnedSearchSources`。导入时空值按直接赋值处理。
+- `complete=false` 分组里的字段为空时，导出空值（`[]` 或 `{}`），不要省略。否则「恢复默认排序」「清空隐藏」这类操作传不出去。适用于 `homeOrder`、`homeHidden`、`homeAliases`、`bottomTabOrder`、`bottomTabLabels`、`pinnedSearchSources`。导入时空值按直接赋值处理。
 - `portable.adultUnlocked` 导出持久化的成人内容开关：Android 为 `gate.adult`，iOS 为 `stv.sources.huangguo`，桌面为 `show_adult`。不导出会话级的解锁状态，否则开关会在设备之间来回跳。导入时 `true` 和 `false` 都直接赋值。

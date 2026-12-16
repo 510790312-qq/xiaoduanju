@@ -43,6 +43,7 @@ actor NextDramaRecommender {
         seasons: [HGSeries],
         watched: Set<String>
     ) async -> NextDramaPick? {
+        guard !current.isLive, !current.source.isLivePlugin else { return nil }
         func allowed(_ s: HGSeries) -> Bool {
             !s.seriesId.isEmpty && s.seriesId != current.seriesId && !watched.contains(s.seriesId) && !skipped.contains(s.seriesId)
         }

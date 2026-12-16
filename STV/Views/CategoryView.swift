@@ -29,7 +29,13 @@ struct CategoryView: View {
     @State private var warmingHome = false
 
     private var videoPlugins: [InstalledPlugin] {
-        pluginStore.visiblePlugins.filter { $0.enabled && [.video, .shortdrama].contains($0.manifest.type) }
+        pluginStore.visiblePlugins.filter {
+            guard $0.enabled, [.video, .shortdrama, .live].contains($0.manifest.type) else { return false }
+            if $0.manifest.type == .live {
+                return PluginRuntime.supportsCapability($0.id, "home") || PluginRuntime.supportsCapability($0.id, "category")
+            }
+            return true
+        }
     }
     /// Rank tab prefers plugins that actually expose `isRank` boards (non-adult & peopleRank-capable first).
     private var rankPlugins: [InstalledPlugin] {
@@ -38,8 +44,10 @@ struct CategoryView: View {
             return withRanks.sorted { (!$0.manifest.adult && $1.manifest.adult) }
         }
         return videoPlugins.sorted { a, b in
-            let sa = (!a.manifest.adult ? 4 : 0) + (PluginRuntime.supportsCapability(a.id, "peopleRank") ? 2 : 0) + (a.manifest.type == .shortdrama ? 1 : 0)
-            let sb = (!b.manifest.adult ? 4 : 0) + (PluginRuntime.supportsCapability(b.id, "peopleRank") ? 2 : 0) + (b.manifest.type == .shortdrama ? 1 : 0)
+            let ta = a.manifest.type == .shortdrama ? 2 : (a.manifest.type == .video ? 1 : 0)
+            let tb = b.manifest.type == .shortdrama ? 2 : (b.manifest.type == .video ? 1 : 0)
+            let sa = (!a.manifest.adult ? 8 : 0) + (PluginRuntime.supportsCapability(a.id, "peopleRank") ? 4 : 0) + ta
+            let sb = (!b.manifest.adult ? 8 : 0) + (PluginRuntime.supportsCapability(b.id, "peopleRank") ? 4 : 0) + tb
             return sa > sb
         }
     }
@@ -199,7 +207,7 @@ struct CategoryView: View {
         if rankPlugins.isEmpty {
             pluginInstallEmpty(
                 title: "暂未安装片源插件",
-                message: "App 不再内置第三方片源。请前往「我的 → 插件」安装视频或短剧插件后查看榜单。"
+                message: "App 不再内置第三方片源。请前往「我的 → 插件」安装视频、短剧或直播插件后查看榜单。"
             )
         } else {
             let groups = rankGroups
@@ -279,7 +287,7 @@ struct CategoryView: View {
                 else { ShimmerBlock().frame(height: 230).padding(.horizontal, 16) }
             }
             .padding(.top, 22)
-            .compatOnFrame(in: .named("category")) { f in let v = f.maxY < 40
+            .compatOnFrameMaxYBelow(40, in: .named("category")) { v in
                 if v != collapsed { collapsed = v }
             }
             if let e = pager.error, pager.items.isEmpty {

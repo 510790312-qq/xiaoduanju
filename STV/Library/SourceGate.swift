@@ -35,6 +35,10 @@ final class SourceGate: ObservableObject {
     @Published private(set) var homeFolders: [HomeFolder] = []
     /// User-defined short aliases for Home / Search source labels (`HomeSource.key -> alias`).
     @Published private(set) var homeAliases: [String: String] = [:]
+    /// Persisted custom ordering of bottom navigation tabs (`home`, `discover`, `music`, `novel`, `profile`, plus foreign desktop keys). Empty = default order.
+    @Published private(set) var bottomTabOrder: [String] = []
+    /// Persisted custom display labels for bottom navigation tabs (`key -> label`, trimmed, max 12 chars).
+    @Published private(set) var bottomTabLabels: [String: String] = [:]
     /// Starred source keys (`DramaSource.rawValue`) pinned to the front of Search source strip.
     @Published private(set) var pinnedSearchSources: [String] = []
     /// Session-unlocked folder IDs for folders with `locked == true`.
@@ -51,6 +55,8 @@ final class SourceGate: ObservableObject {
     private static let homeHiddenKey = "stv.home.hiddenSources"
     private static let homeFoldersKey = "stv.home.folders"
     private static let homeAliasesKey = "stv.home.sourceAliases"
+    static let bottomTabOrderKey = "stv.home.bottomTabOrder"
+    static let bottomTabLabelsKey = "stv.home.bottomTabLabels"
     private static let pinnedSearchKey = "stv.search.pinnedSources"
     nonisolated private static let aliasLock = NSLock()
     nonisolated(unsafe) private static var aliasSnap: [String: String] = [:]
@@ -73,6 +79,8 @@ final class SourceGate: ObservableObject {
         let loadedAliases = (d.dictionary(forKey: Self.homeAliasesKey) as? [String: String]) ?? [:]
         homeAliases = loadedAliases
         Self.updateAliasSnap(loadedAliases)
+        bottomTabOrder = Self.sanitizeBottomTabOrder(d.stringArray(forKey: Self.bottomTabOrderKey) ?? [])
+        bottomTabLabels = Self.sanitizeBottomTabLabels((d.dictionary(forKey: Self.bottomTabLabelsKey) as? [String: String]) ?? [:])
         pinnedSearchSources = d.stringArray(forKey: Self.pinnedSearchKey) ?? []
         showChannelsTab = (d.object(forKey: Self.showChannelsKey) as? Bool) ?? true
         showMangaTab = (d.object(forKey: Self.showMangaKey) as? Bool) ?? true
@@ -110,8 +118,21 @@ final class SourceGate: ObservableObject {
         guard s.source == .telegram else { return isVisible(s.source) }
         return !(s.tags.contains(TGVideoProvider.adultTag)) || showAdultChannels
     }
-    /// Sources offered in the search tab strip (installed video/shortdrama plugins).
-    var searchSources: [DramaSource] { visibleSites }
+    /// Sources offered in the search tab strip (installed video/shortdrama plugins, plus live plugins that support `search`).
+    var searchSources: [DramaSource] {
+        visibleSites.filter { s in
+            guard let pid = s.pluginID, s.isLivePlugin else { return true }
+            return PluginRuntime.supportsCapability(pid, "search")
+        }
+    }
+    /// VOD-only sources eligible for cross-source drama switching (`换源`), excluding `type: "live"` plugins.
+    var vodSwitchSources: [DramaSource] {
+        let vodIDs = Set(PluginStore.vodPlugins().map(\.id))
+        return searchSources.filter { s in
+            guard let pid = s.pluginID else { return true }
+            return vodIDs.contains(pid)
+        }
+    }
 
     var showAdultChannels: Bool { unlocked && adultChannels }
     var showAdultManga: Bool { unlocked && adultManga }
@@ -150,6 +171,8 @@ final class SourceGate: ObservableObject {
         let loadedAliases = (d.dictionary(forKey: Self.homeAliasesKey) as? [String: String]) ?? [:]
         homeAliases = loadedAliases
         Self.updateAliasSnap(loadedAliases)
+        bottomTabOrder = Self.sanitizeBottomTabOrder(d.stringArray(forKey: Self.bottomTabOrderKey) ?? [])
+        bottomTabLabels = Self.sanitizeBottomTabLabels((d.dictionary(forKey: Self.bottomTabLabelsKey) as? [String: String]) ?? [:])
         pinnedSearchSources = d.stringArray(forKey: Self.pinnedSearchKey) ?? []
         showChannelsTab = (d.object(forKey: Self.showChannelsKey) as? Bool) ?? true
         showMangaTab = (d.object(forKey: Self.showMangaKey) as? Bool) ?? true
@@ -215,6 +238,109 @@ final class SourceGate: ObservableObject {
         homeOrder = []
         d.removeObject(forKey: Self.homeOrderKey)
         revision += 1
+    }
+
+    // MARK: Bottom tab ordering & naming
+
+    nonisolated static let bottomTabLabelMaxLength = 12
+    nonisolated static let defaultBottomTabKeys: [String] = ["home", "discover", "music", "novel", "profile"]
+
+    nonisolated static func sanitizeBottomTabOrder(_ raw: [String]) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for entry in raw {
+            let trimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            out.append(trimmed)
+        }
+        return out
+    }
+
+    nonisolated static func sanitizeBottomTabLabels(_ raw: [String: String]) -> [String: String] {
+        var out: [String: String] = [:]
+        for (rawKey, rawVal) in raw {
+            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            let val = String(rawVal.trimmingCharacters(in: .whitespacesAndNewlines).prefix(bottomTabLabelMaxLength))
+            guard !key.isEmpty, !val.isEmpty else { continue }
+            out[key] = val
+        }
+        return out
+    }
+
+    nonisolated static func orderedBottomTabKeys(showMusic: Bool, showNovel: Bool, savedOrder: [String]) -> [String] {
+        var visible: [String] = ["home", "discover"]
+        if showMusic { visible.append("music") }
+        if showNovel { visible.append("novel") }
+        visible.append("profile")
+        let cleanOrder = sanitizeBottomTabOrder(savedOrder)
+        guard !cleanOrder.isEmpty else { return visible }
+        var rank: [String: Int] = [:]
+        for (i, k) in cleanOrder.enumerated() where rank[k] == nil { rank[k] = i }
+        let known = visible.filter { rank[$0] != nil }.sorted { rank[$0]! < rank[$1]! }
+        let fresh = visible.filter { rank[$0] == nil }
+        return known + fresh
+    }
+
+    func orderedBottomTabKeys(showMusic: Bool? = nil, showNovel: Bool? = nil) -> [String] {
+        Self.orderedBottomTabKeys(
+            showMusic: showMusic ?? showMusicTab,
+            showNovel: showNovel ?? showNovelTab,
+            savedOrder: bottomTabOrder
+        )
+    }
+
+    nonisolated static func bottomTabDisplayTitle(for key: String, defaultTitle: String, labels: [String: String]) -> String {
+        if let raw = labels[key] {
+            let trimmed = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(bottomTabLabelMaxLength))
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return defaultTitle
+    }
+
+    func bottomTabDisplayTitle(for key: String, defaultTitle: String) -> String {
+        Self.bottomTabDisplayTitle(for: key, defaultTitle: defaultTitle, labels: bottomTabLabels)
+    }
+
+    /// Updates bottom tab ordering while preserving any hidden tabs and foreign keys (e.g. desktop `"comic"`, `"telegram"`).
+    func setBottomTabOrder(_ orderedVisibleKeys: [String]) {
+        let cleanVisible = Self.sanitizeBottomTabOrder(orderedVisibleKeys)
+        let visibleSet = Set(cleanVisible)
+        let preserved = bottomTabOrder.filter { !visibleSet.contains($0) }
+        let merged = cleanVisible + preserved
+        guard merged != bottomTabOrder else { return }
+        bottomTabOrder = merged
+        d.set(merged, forKey: Self.bottomTabOrderKey)
+        revision += 1
+    }
+
+    /// Sets or clears a custom short label for a bottom tab (trimmed, max 12 chars; empty removes override).
+    func setBottomTabLabel(_ label: String?, for key: String) {
+        let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty else { return }
+        let cleanVal = String((label ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.bottomTabLabelMaxLength))
+        var next = bottomTabLabels
+        if cleanVal.isEmpty {
+            next.removeValue(forKey: cleanKey)
+        } else {
+            next[cleanKey] = cleanVal
+        }
+        guard next != bottomTabLabels else { return }
+        bottomTabLabels = next
+        d.set(next, forKey: Self.bottomTabLabelsKey)
+        revision += 1
+    }
+
+    /// Explicitly resets bottom tab order to `[]` and custom labels to `{}`.
+    func resetBottomTabs() {
+        let hadOrder = !bottomTabOrder.isEmpty
+        let hadLabels = !bottomTabLabels.isEmpty
+        bottomTabOrder = []
+        bottomTabLabels = [:]
+        d.set([String](), forKey: Self.bottomTabOrderKey)
+        d.set([String: String](), forKey: Self.bottomTabLabelsKey)
+        if hadOrder || hadLabels {
+            revision += 1
+        }
     }
 
     func setLock(_ on: Bool) async {

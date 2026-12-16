@@ -549,6 +549,8 @@ extension AppControllerNovelExt on AppController {
       novelAudioPosition = 0;
       novelAudioDuration =
           ((res['durationMs'] as num?)?.toDouble() ?? 0) / 1000.0;
+      novelAudioPositionNotifier.value = 0;
+      novelAudioDurationNotifier.value = novelAudioDuration;
       // 音频仲裁：听书开播时暂停音乐与视频，避免双声道重叠。
       unawaited(musicPlayer.pause());
       unawaited(videoPlayer.pause());
@@ -592,6 +594,8 @@ extension AppControllerNovelExt on AppController {
     novelAudioPlaying = false;
     novelAudioPosition = 0;
     novelAudioDuration = 0;
+    novelAudioPositionNotifier.value = 0;
+    novelAudioDurationNotifier.value = 0;
     novelAudioTones = [];
     novelAudioUrl = null;
     await novelAudioPlayer.stop();
@@ -600,6 +604,8 @@ extension AppControllerNovelExt on AppController {
 
   Future<void> seekNovelAudio(double seconds) async {
     if (!novelAudioOpen) return;
+    novelAudioPosition = seconds;
+    novelAudioPositionNotifier.value = seconds;
     await novelAudioPlayer.seek(
       Duration(milliseconds: (seconds * 1000).round()),
     );

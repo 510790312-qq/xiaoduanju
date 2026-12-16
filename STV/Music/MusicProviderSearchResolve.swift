@@ -3,41 +3,105 @@ import CryptoKit
 import CommonCrypto
 import Security
 
+struct MusicSearchPageResult: Sendable {
+    let tracks: [MusicTrack]
+    let hasMore: Bool
+    let queriedSources: Int
+}
+
 extension MusicProviderHub {
     // MARK: - Multi-Source Search (聚合搜歌)
 
-    func search(query: String, enabledSources: [MusicSourceKind], nasConfigs: [MusicNASConfig]) async -> [MusicTrack] {
+    static func interleaveSearchBuckets(_ buckets: [[MusicTrack]]) -> [MusicTrack] {
+        var merged: [MusicTrack] = []
+        var seen = Set<String>()
+        let maxLen = buckets.map(\.count).max() ?? 0
+        for i in 0..<maxLen {
+            for b in buckets where i < b.count {
+                let t = b[i]
+                if seen.insert(t.id).inserted { merged.append(t) }
+            }
+        }
+        return merged
+    }
+
+    static func mergeSearchPage(
+        existing: [MusicTrack],
+        incoming: [MusicTrack],
+        incomingHasMore: Bool
+    ) -> (tracks: [MusicTrack], addedCount: Int, hasMore: Bool) {
+        var seen = Set(existing.map(\.id))
+        var merged = existing
+        var added = 0
+        for t in incoming where seen.insert(t.id).inserted {
+            merged.append(t)
+            added += 1
+        }
+        return (merged, added, incomingHasMore && added > 0)
+    }
+
+    func searchPage(
+        query: String,
+        page: Int = 1,
+        limitPerSource: Int = 50,
+        enabledSources: [MusicSourceKind],
+        nasConfigs: [MusicNASConfig]
+    ) async -> MusicSearchPageResult {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return [] }
+        guard !q.isEmpty else {
+            return MusicSearchPageResult(tracks: [], hasMore: false, queriedSources: 0)
+        }
+        let effectivePage = max(1, page)
+        let effectiveLimit = max(1, limitPerSource)
         let musicPlugins = PluginStore.musicPlugins(capability: "search")
         let mfPlugins = MusicFreePluginStore.enabledPluginsSync(capability: "search")
+        let enabledNAS = effectivePage == 1 ? nasConfigs.filter(\.enabled) : []
+        let queriedSources = musicPlugins.count + mfPlugins.count + enabledNAS.count
+        guard queriedSources > 0 else {
+            return MusicSearchPageResult(tracks: [], hasMore: false, queriedSources: 0)
+        }
 
-        return await withTaskGroup(of: [MusicTrack].self) { group in
+        return await withTaskGroup(of: (tracks: [MusicTrack], hasMore: Bool).self) { group in
             for rec in musicPlugins {
-                group.addTask { await JSMusicProvider(pluginID: rec.id).search(q, limit: 18) }
+                group.addTask {
+                    await JSMusicProvider(pluginID: rec.id).searchPage(q, page: effectivePage, limit: effectiveLimit)
+                }
             }
             for mf in mfPlugins {
-                group.addTask { await MusicFreeRuntime.search(cfg: mf, query: q, page: 1, limit: 18) }
+                group.addTask {
+                    await MusicFreeRuntime.searchPage(cfg: mf, query: q, page: effectivePage, limit: effectiveLimit)
+                }
             }
-            for nas in nasConfigs where nas.enabled {
-                group.addTask { await self.searchNAS(config: nas, query: q) }
+            for nas in enabledNAS {
+                group.addTask {
+                    let tracks = await self.searchNAS(config: nas, query: q)
+                    return (tracks, false)
+                }
             }
 
             var buckets: [[MusicTrack]] = []
-            for await arr in group {
-                if !arr.isEmpty { buckets.append(arr) }
+            var anySourceHasMore = false
+            for await res in group {
+                if !res.tracks.isEmpty { buckets.append(res.tracks) }
+                if res.hasMore { anySourceHasMore = true }
             }
-            var merged: [MusicTrack] = []
-            var seen = Set<String>()
-            let maxLen = buckets.map(\.count).max() ?? 0
-            for i in 0..<maxLen {
-                for b in buckets where i < b.count {
-                    let t = b[i]
-                    if seen.insert(t.id).inserted { merged.append(t) }
-                }
-            }
-            return merged
+            let merged = Self.interleaveSearchBuckets(buckets)
+            return MusicSearchPageResult(
+                tracks: merged,
+                hasMore: anySourceHasMore && !merged.isEmpty,
+                queriedSources: queriedSources
+            )
         }
+    }
+
+    func search(query: String, enabledSources: [MusicSourceKind], nasConfigs: [MusicNASConfig]) async -> [MusicTrack] {
+        await searchPage(
+            query: query,
+            page: 1,
+            limitPerSource: 50,
+            enabledSources: enabledSources,
+            nasConfigs: nasConfigs
+        ).tracks
     }
 
     func searchPlaylists(query: String, limit: Int = 18) async -> [MusicPlaylist] {

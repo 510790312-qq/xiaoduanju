@@ -8,6 +8,7 @@ struct MusicTrackRow: View {
     var rank: Int? = nil
     var dense: Bool = false
     var showDivider: Bool = true
+    var onRemoveFromPlaylist: (() -> Void)? = nil
     let onTap: () -> Void
     @Environment(\.colorScheme) private var scheme
     @ObservedObject private var store = MusicStore.shared
@@ -20,6 +21,7 @@ struct MusicTrackRow: View {
         rank: Int? = nil,
         dense: Bool = false,
         showDivider: Bool = true,
+        onRemoveFromPlaylist: (() -> Void)? = nil,
         onTap: @escaping () -> Void
     ) {
         self.track = track
@@ -27,15 +29,24 @@ struct MusicTrackRow: View {
         self.rank = rank
         self.dense = dense
         self.showDivider = showDivider
+        self.onRemoveFromPlaylist = onRemoveFromPlaylist
         self.onTap = onTap
     }
 
-    init(rank: Int?, track: MusicTrack, list: [MusicTrack], dense: Bool = false, showDivider: Bool = true) {
+    init(
+        rank: Int?,
+        track: MusicTrack,
+        list: [MusicTrack],
+        dense: Bool = false,
+        showDivider: Bool = true,
+        onRemoveFromPlaylist: (() -> Void)? = nil
+    ) {
         self.track = track
         self.isCurrent = MusicPlayerEngine.shared.currentTrack?.id == track.id
         self.rank = rank
         self.dense = dense
         self.showDivider = showDivider
+        self.onRemoveFromPlaylist = onRemoveFromPlaylist
         self.onTap = {
             MusicPlayerEngine.shared.play(track: track, in: list)
         }
@@ -155,6 +166,15 @@ struct MusicTrackRow: View {
                         MusicPlayerEngine.shared.showFullPlayer = true
                     } label: {
                         Label("打开全屏播放", systemImage: "play.circle")
+                    }
+
+                    if let onRemoveFromPlaylist {
+                        Divider()
+                        Button(role: .destructive) {
+                            onRemoveFromPlaylist()
+                        } label: {
+                            Label("从此歌单移除", systemImage: "minus.circle")
+                        }
                     }
                 } label: {
                     Image(systemName: "ellipsis")

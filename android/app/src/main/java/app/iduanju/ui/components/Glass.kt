@@ -542,6 +542,8 @@ fun GlassNavigationRail(
                         fontSize = 10.sp,
                         lineHeight = 12.sp,
                         maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
                     )
                 }

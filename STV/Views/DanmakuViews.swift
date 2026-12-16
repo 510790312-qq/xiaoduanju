@@ -232,14 +232,22 @@ enum DanmakuRegion {
 
 /// Lane scheduler (port of hongguo-open-player prioritizeDanmakuItems): collision-free tracks,
 /// higher-liked comments evict lower-liked blockers when every lane is busy.
+/// Supports continuous virtual stage offsets and trailing lane tail carry-over across seamless episode advances.
 enum DanmakuLayout {
+    struct LaneTail: Equatable, Sendable {
+        let startTime: Double
+        let width: CGFloat
+    }
+
     struct Placed: Identifiable, Sendable {
         let item: HGDanmaku
         let text: String
         let badge: String
         let lane: Int
         let width: CGFloat
-        var id: String { item.id }
+        /// Monotonic virtual stage entry time (`timeOffset + item.time`).
+        let stageTime: Double
+        var id: String { String(format: "%.3f|", stageTime) + item.id }
     }
 
     static func estimateWidth(_ s: String, font: CGFloat) -> CGFloat {
@@ -257,17 +265,26 @@ enum DanmakuLayout {
         max(duration * Double(wp + 12) / Double(screen + wp), duration * Double(wn + 12) / Double(screen + wn))
     }
 
-    static func layout(_ items: [HGDanmaku], rows: Int, screen: CGFloat, font: CGFloat, duration: Double, likesPriority: Bool) -> [Placed] {
+    static func layout(
+        _ items: [HGDanmaku],
+        rows: Int,
+        screen: CGFloat,
+        font: CGFloat,
+        duration: Double,
+        likesPriority: Bool,
+        timeOffset: Double = 0,
+        initialLaneTails: [LaneTail?] = []
+    ) -> [Placed] {
         let rows = max(1, rows)
-        struct C { let item: HGDanmaku; let text: String; let badge: String; let width: CGFloat; let idx: Int }
+        struct C { let item: HGDanmaku; let text: String; let badge: String; let width: CGFloat; let stageTime: Double; let idx: Int }
         var cs: [C] = items.enumerated().map { i, it in
             let text = DanmakuText.display(it.text)
             let badge = it.count > 1 ? "×\(it.count)" : ""
             let w = estimateWidth(text, font: font) + (badge.isEmpty ? 0 : estimateWidth(badge, font: font * 0.8) + 6)
-            return C(item: it, text: text, badge: badge, width: w, idx: i)
+            return C(item: it, text: text, badge: badge, width: w, stageTime: timeOffset + it.time, idx: i)
         }
         cs.sort { a, b in
-            if a.item.time != b.item.time { return a.item.time < b.item.time }
+            if a.stageTime != b.stageTime { return a.stageTime < b.stageTime }
             if a.item.likes != b.item.likes { return a.item.likes > b.item.likes }
             return a.idx < b.idx
         }
@@ -276,11 +293,21 @@ enum DanmakuLayout {
             var free = -1
             var bestSlack = Double.infinity
             for k in 0..<rows {
-                guard let prev = tracks[k].last else { free = k; break }
-                let gap = requiredGap(prev.width, c.width, screen: screen, duration: duration)
-                if c.item.time >= prev.item.time + gap {
-                    let slack = c.item.time - (prev.item.time + gap)
-                    if slack < bestSlack { bestSlack = slack; free = k }
+                if let prev = tracks[k].last {
+                    let gap = requiredGap(prev.width, c.width, screen: screen, duration: duration)
+                    if c.stageTime >= prev.stageTime + gap {
+                        let slack = c.stageTime - (prev.stageTime + gap)
+                        if slack < bestSlack { bestSlack = slack; free = k }
+                    }
+                } else if k < initialLaneTails.count, let tail = initialLaneTails[k] {
+                    let gap = requiredGap(tail.width, c.width, screen: screen, duration: duration)
+                    if c.stageTime >= tail.startTime + gap {
+                        let slack = c.stageTime - (tail.startTime + gap)
+                        if slack < bestSlack { bestSlack = slack; free = k }
+                    }
+                } else {
+                    free = k
+                    break
                 }
             }
             if free >= 0 { tracks[free].append(c); continue }
@@ -293,16 +320,63 @@ enum DanmakuLayout {
                 if incScore >= score { continue }
                 if tracks[k].count >= 2 {
                     let before = tracks[k][tracks[k].count - 2]
-                    if c.item.time < before.item.time + requiredGap(before.width, c.width, screen: screen, duration: duration) { continue }
+                    if c.stageTime < before.stageTime + requiredGap(before.width, c.width, screen: screen, duration: duration) { continue }
+                } else if k < initialLaneTails.count, let tail = initialLaneTails[k] {
+                    if c.stageTime < tail.startTime + requiredGap(tail.width, c.width, screen: screen, duration: duration) { continue }
                 }
-                let block = inc.item.time + requiredGap(inc.width, c.width, screen: screen, duration: duration) - c.item.time
+                let block = inc.stageTime + requiredGap(inc.width, c.width, screen: screen, duration: duration) - c.stageTime
                 if incScore < minScore || (incScore == minScore && block > maxBlock) { minScore = incScore; maxBlock = block; best = k }
             }
             if best >= 0 { tracks[best].removeLast(); tracks[best].append(c) }
         }
         var out: [Placed] = []
-        for k in 0..<rows { for c in tracks[k] { out.append(Placed(item: c.item, text: c.text, badge: c.badge, lane: k, width: c.width)) } }
-        return out.sorted { $0.item.time < $1.item.time }
+        for k in 0..<rows {
+            for c in tracks[k] {
+                out.append(Placed(item: c.item, text: c.text, badge: c.badge, lane: k, width: c.width, stageTime: c.stageTime))
+            }
+        }
+        return out.sorted { $0.stageTime < $1.stageTime }
+    }
+}
+
+/// Pure continuous virtual stage timeline & lane tail carry-over math (unit-tested).
+enum DanmakuVirtualStageMath {
+    struct LiveEntry: Equatable, Sendable {
+        let lane: Int
+        let stageStartTime: Double
+        let width: CGFloat
+        let duration: Double
+    }
+
+    static func nextStageOffset(
+        currentOffset: Double,
+        lastRenderedStageTime: Double,
+        previousEpisodeDuration: Double
+    ) -> Double {
+        if lastRenderedStageTime > currentOffset + 0.001 {
+            return lastRenderedStageTime
+        }
+        return currentOffset + max(0, previousEpisodeDuration)
+    }
+
+    static func trailingLaneTails(
+        active: [LiveEntry],
+        rows: Int,
+        atStageTime: Double
+    ) -> [DanmakuLayout.LaneTail?] {
+        var tails = [DanmakuLayout.LaneTail?](repeating: nil, count: max(1, rows))
+        for entry in active {
+            guard entry.lane >= 0, entry.lane < tails.count else { continue }
+            guard atStageTime >= entry.stageStartTime, atStageTime < entry.stageStartTime + entry.duration else { continue }
+            if let cur = tails[entry.lane] {
+                if entry.stageStartTime > cur.startTime {
+                    tails[entry.lane] = DanmakuLayout.LaneTail(startTime: entry.stageStartTime, width: entry.width)
+                }
+            } else {
+                tails[entry.lane] = DanmakuLayout.LaneTail(startTime: entry.stageStartTime, width: entry.width)
+            }
+        }
+        return tails
     }
 }
 
@@ -351,13 +425,18 @@ struct DanmakuOverlay: View {
     @State private var layoutGeneration = 0
     @State private var key = ""
     @State private var layoutTask: Task<Void, Never>?
+    @State private var stageBridge = DanmakuStageBridge()
+    @State private var episodeStageOffset: Double = 0
+    @State private var episodeLaneTails: [DanmakuLayout.LaneTail?] = []
+    @State private var lastTransitionSeq: Int = -1
 
     var body: some View {
-        let shouldPause = !previewActive && (playbackPaused || placed.isEmpty || scenePhase != .active)
+        let shouldPause = !previewActive && (playbackPaused || scenePhase != .active)
         GeometryReader { geo in
             let size = geo.size
             DanmakuStageRepresentable(
                 co: co,
+                bridge: stageBridge,
                 placed: placed,
                 parsedColors: parsedColors,
                 colorKeys: colorKeys,
@@ -378,7 +457,7 @@ struct DanmakuOverlay: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .task(id: vid) { await load() }
+        .task(id: "\(vid)|\(source ?? "")|\(co.transitionSequence)") { await load() }
         .onDisappear { layoutTask?.cancel(); layoutTask = nil }
     }
 
@@ -389,7 +468,7 @@ struct DanmakuOverlay: View {
     static func laneHeight(_ s: DanmakuSettings) -> CGFloat { s.fontPoints * 1.55 }
 
     private func layoutKey(_ size: CGSize) -> String {
-        "\(vid)|\(raw.count)|\(Int(size.width))|\(rows)|\(settings.speed.rawValue)|\(Int((settings.fontScale * 100).rounded()))|\(settings.merge)|\(settings.likesPriority)|\(settings.blockWords.joined(separator: "\u{1F}"))"
+        "\(vid)|\(co.transitionSequence)|\(Int((episodeStageOffset * 10).rounded()))|\(raw.count)|\(Int(size.width))|\(rows)|\(settings.speed.rawValue)|\(Int((settings.fontScale * 100).rounded()))|\(settings.merge)|\(settings.likesPriority)|\(settings.blockWords.joined(separator: "\u{1F}"))"
     }
 
     private func scheduleRelayout(_ size: CGSize, _ k: String) {
@@ -414,6 +493,8 @@ struct DanmakuOverlay: View {
         let screenW = size.width
         let targetFont = font
         let targetDur = settings.speed.duration
+        let timeOffset = episodeStageOffset
+        let tails = episodeLaneTails
 
         // Small lists lay out instantaneously; large episodes run off MainActor so slider drags never drop frames.
         if items.count <= 300 {
@@ -425,7 +506,9 @@ struct DanmakuOverlay: View {
                 screen: screenW,
                 font: targetFont,
                 duration: targetDur,
-                likesPriority: likesPriority
+                likesPriority: likesPriority,
+                timeOffset: timeOffset,
+                initialLaneTails: tails
             )
             applyLayout(result, rawCount: items.count, merge: merge)
             return
@@ -440,7 +523,9 @@ struct DanmakuOverlay: View {
                 screen: screenW,
                 font: targetFont,
                 duration: targetDur,
-                likesPriority: likesPriority
+                likesPriority: likesPriority,
+                timeOffset: timeOffset,
+                initialLaneTails: tails
             )
             guard !Task.isCancelled else { return }
             await MainActor.run {
@@ -458,7 +543,9 @@ struct DanmakuOverlay: View {
         screen: CGFloat,
         font: CGFloat,
         duration: Double,
-        likesPriority: Bool
+        likesPriority: Bool,
+        timeOffset: Double,
+        initialLaneTails: [DanmakuLayout.LaneTail?]
     ) -> (placed: [DanmakuLayout.Placed], colorHex: [UInt32], mergedCount: Int) {
         let filtered: [HGDanmaku]
         if words.isEmpty {
@@ -478,7 +565,9 @@ struct DanmakuOverlay: View {
             screen: screen,
             font: font,
             duration: duration,
-            likesPriority: likesPriority
+            likesPriority: likesPriority,
+            timeOffset: timeOffset,
+            initialLaneTails: initialLaneTails
         )
         let keys = nextPlaced.map { parseHexRGB($0.item.color) }
         return (nextPlaced, keys, src.count)
@@ -517,6 +606,32 @@ struct DanmakuOverlay: View {
 
     private func load() async {
         layoutTask?.cancel(); layoutTask = nil
+        let seq = co.transitionSequence
+        let kind = co.lastTransitionKind
+        if seq != lastTransitionSeq {
+            lastTransitionSeq = seq
+            if kind == .seamlessAuto {
+                let handoff = stageBridge.ensureTransitionHandled(
+                    seq: seq,
+                    kind: kind,
+                    previousDuration: co.previousEpisodeDuration,
+                    rows: rows
+                )
+                episodeStageOffset = handoff.stageOffset
+                episodeLaneTails = handoff.laneTails
+            } else {
+                _ = stageBridge.ensureTransitionHandled(
+                    seq: seq,
+                    kind: kind,
+                    previousDuration: 0,
+                    rows: rows
+                )
+                episodeStageOffset = 0
+                episodeLaneTails = []
+            }
+        }
+
+        // Keep carryover in-flight layers alive during seamless auto-advance; only reset `raw`/`placed` for the new episode.
         raw = []; placed = []; parsedColors = []; colorKeys = []; layoutGeneration &+= 1; key = ""
         let r: HGDanmakuResult
         if let source {
@@ -532,18 +647,52 @@ struct DanmakuOverlay: View {
             r = await PluginDanmaku.fetch(pluginID: pluginID, seriesId: seriesId, vid: vid, context: pluginContext)
         } else {
             guard !vid.isEmpty, seriesId.allSatisfy(\.isNumber) else { return }
-            settings.status = "弹幕加载中…"
-            r = await HGDanmakuClient.shared.fetch(seriesId: seriesId, vid: vid)
+            if let cached = await HGDanmakuClient.shared.cached(seriesId: seriesId, vid: vid) {
+                guard !Task.isCancelled else { return }
+                raw = cached.items
+                settings.status = cached.items.isEmpty ? cached.notice : (cached.notice.isEmpty ? "本集 \(cached.items.count) 条" : cached.notice)
+            } else {
+                settings.status = "弹幕加载中…"
+            }
+            let targetVid = vid
+            let targetSeq = seq
+            r = await HGDanmakuClient.shared.fetch(seriesId: seriesId, vid: vid) { partial in
+                Task { @MainActor in
+                    guard self.vid == targetVid, self.co.transitionSequence == targetSeq, !partial.items.isEmpty else { return }
+                    if self.raw.count < partial.items.count {
+                        self.raw = partial.items
+                    }
+                }
+            }
         }
         guard !Task.isCancelled else { return }
-        raw = r.items
+        if raw != r.items {
+            raw = r.items
+        }
         settings.status = r.items.isEmpty ? r.notice : (r.notice.isEmpty ? "本集 \(r.items.count) 条" : r.notice)
+    }
+}
+
+/// Coordinates continuous stage-offset handoff and lane tail snapshots between `DanmakuOverlay` and `DanmakuStageView`.
+@MainActor
+private final class DanmakuStageBridge {
+    weak var stageView: DanmakuStageView?
+
+    func ensureTransitionHandled(
+        seq: Int,
+        kind: PlaybackCoordinator.EpisodeTransitionKind,
+        previousDuration: Double,
+        rows: Int
+    ) -> (stageOffset: Double, laneTails: [DanmakuLayout.LaneTail?]) {
+        guard let stageView else { return (0, []) }
+        return stageView.handleEpisodeTransition(seq: seq, kind: kind, previousDuration: previousDuration, rows: rows)
     }
 }
 
 /// Bridges SwiftUI `DanmakuOverlay` to `DanmakuStageView` (CADisplayLink + pooled CALayers + CGImage sprite cache).
 private struct DanmakuStageRepresentable: UIViewRepresentable {
     let co: PlaybackCoordinator
+    let bridge: DanmakuStageBridge
     let placed: [DanmakuLayout.Placed]
     let parsedColors: [UIColor]
     let colorKeys: [UInt32]
@@ -561,6 +710,7 @@ private struct DanmakuStageRepresentable: UIViewRepresentable {
 
     func makeUIView(context: Context) -> DanmakuStageView {
         let view = DanmakuStageView()
+        bridge.stageView = view
         view.configure(
             co: co,
             placed: placed,
@@ -582,6 +732,7 @@ private struct DanmakuStageRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: DanmakuStageView, context: Context) {
+        bridge.stageView = uiView
         uiView.configure(
             co: co,
             placed: placed,
@@ -652,14 +803,27 @@ private final class DanmakuStageView: UIView {
     private var paused: Bool = true
     private var appActive: Bool = true
 
+    private struct ActiveLayerEntry {
+        let layer: CALayer
+        let stageStartTime: Double
+        let lane: Int
+        let width: CGFloat
+        let duration: Double
+    }
+
     private let previewBgLayer = CALayer()
     private let contentLayer = CALayer()
     private let previewDashLayer = CAShapeLayer()
     private let previewPillLayer = CALayer()
 
-    private var activeLayers: [Int: CALayer] = [:]
+    private var activeLayers: [String: ActiveLayerEntry] = [:]
+    private var carryoverEntries: [ActiveLayerEntry] = []
     private var previewLayers: [CALayer] = []
     private var layerPool: [CALayer] = []
+    private var stageOffset: Double = 0
+    private var lastRenderedStageTime: Double = 0
+    private var lastHandledTransitionSeq: Int = -1
+    private var cachedTransitionHandoff: (seq: Int, stageOffset: Double, laneTails: [DanmakuLayout.LaneTail?])?
 
     private var spriteCache: [SpriteKey: Sprite] = [:]
     private var spriteOrder: [SpriteKey] = []
@@ -749,8 +913,67 @@ private final class DanmakuStageView: UIView {
         for obs in observers { NotificationCenter.default.removeObserver(obs) }
         observers.removeAll()
         recycleAllActiveLayers()
+        recycleAllCarryoverLayers()
         clearPreviewLayers()
         clearSpriteCache()
+    }
+
+    @discardableResult
+    func handleEpisodeTransition(
+        seq: Int,
+        kind: PlaybackCoordinator.EpisodeTransitionKind,
+        previousDuration: Double,
+        rows: Int
+    ) -> (stageOffset: Double, laneTails: [DanmakuLayout.LaneTail?]) {
+        if let cached = cachedTransitionHandoff, cached.seq == seq {
+            return (cached.stageOffset, cached.laneTails)
+        }
+        if lastHandledTransitionSeq == -1 {
+            lastHandledTransitionSeq = seq
+            stageOffset = 0
+            lastRenderedStageTime = 0
+            cachedTransitionHandoff = (seq, 0, [])
+            return (0, [])
+        }
+        lastHandledTransitionSeq = seq
+        if kind == .seamlessAuto {
+            let nextOffset = DanmakuVirtualStageMath.nextStageOffset(
+                currentOffset: stageOffset,
+                lastRenderedStageTime: lastRenderedStageTime,
+                previousEpisodeDuration: previousDuration
+            )
+            // Keep all in-flight ep N layers gliding off-screen naturally instead of recycling them.
+            for (_, entry) in activeLayers {
+                carryoverEntries.append(entry)
+            }
+            activeLayers.removeAll(keepingCapacity: true)
+            let liveForTails = carryoverEntries.map {
+                DanmakuVirtualStageMath.LiveEntry(
+                    lane: $0.lane,
+                    stageStartTime: $0.stageStartTime,
+                    width: $0.width,
+                    duration: $0.duration
+                )
+            }
+            let tails = DanmakuVirtualStageMath.trailingLaneTails(
+                active: liveForTails,
+                rows: max(1, rows),
+                atStageTime: nextOffset
+            )
+            stageOffset = nextOffset
+            lastRenderedStageTime = nextOffset
+            placed = []
+            cachedTransitionHandoff = (seq, nextOffset, tails)
+            return (nextOffset, tails)
+        } else {
+            recycleAllActiveLayers()
+            recycleAllCarryoverLayers()
+            stageOffset = 0
+            lastRenderedStageTime = 0
+            placed = []
+            cachedTransitionHandoff = (seq, 0, [])
+            return (0, [])
+        }
     }
 
     func configure(
@@ -796,9 +1019,25 @@ private final class DanmakuStageView: UIView {
             cachedScale = scale
             clearSpriteCache()
             recycleAllActiveLayers()
+            recycleAllCarryoverLayers()
             clearPreviewLayers()
         } else if placedChanged {
-            recycleAllActiveLayers()
+            // Preserve in-flight layers whose IDs remain in the updated layout (e.g. progressive page-1 -> full list),
+            // and migrate any still-visible active layers to carryover so nothing blinks off mid-flight.
+            let nextIDs = Set(placed.map(\.id))
+            let currentStageTime = lastRenderedStageTime
+            var remaining: [String: ActiveLayerEntry] = [:]
+            for (id, entry) in activeLayers {
+                if nextIDs.contains(id) {
+                    remaining[id] = entry
+                } else if currentStageTime >= entry.stageStartTime && currentStageTime < entry.stageStartTime + entry.duration {
+                    carryoverEntries.append(entry)
+                } else {
+                    entry.layer.contents = nil
+                    recycleLayer(entry.layer)
+                }
+            }
+            activeLayers = remaining
         }
 
         CATransaction.begin()
@@ -823,7 +1062,7 @@ private final class DanmakuStageView: UIView {
 
     private func syncDisplayLinkState() {
         guard let link = displayLink else { return }
-        let shouldRun = window != nil && appActive && (previewActive || (!paused && !placed.isEmpty))
+        let shouldRun = window != nil && appActive && (previewActive || (!paused && (!placed.isEmpty || !carryoverEntries.isEmpty)))
         let nextPaused = !shouldRun
         if link.isPaused != nextPaused {
             link.isPaused = nextPaused
@@ -847,72 +1086,119 @@ private final class DanmakuStageView: UIView {
             cachedScale = scale
             clearSpriteCache()
             recycleAllActiveLayers()
+            recycleAllCarryoverLayers()
             clearPreviewLayers()
+        }
+
+        // Handle coordinator episode transitions immediately on the CADisplayLink tick before computing `stageTime`
+        // so seamless auto-advances never see a 1-frame playhead wrap to 0 before SwiftUI updates.
+        if let co, co.transitionSequence != lastHandledTransitionSeq {
+            _ = handleEpisodeTransition(
+                seq: co.transitionSequence,
+                kind: co.lastTransitionKind,
+                previousDuration: co.previousEpisodeDuration,
+                rows: rows
+            )
         }
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
-        // 1) Active episode danmaku comments
-        var seenIndices = Set<Int>()
-        if let co, !placed.isEmpty {
-            let t = co.playhead
-            if t.isFinite {
-                let dur = duration
-                var lo = 0, hi = placed.count
-                while lo < hi {
-                    let m = (lo + hi) >> 1
-                    if placed[m].item.time < t - dur { lo = m + 1 } else { hi = m }
+        let stageTime: Double? = {
+            guard let co else { return nil }
+            let raw = co.playhead
+            guard raw.isFinite else { return nil }
+            let s = stageOffset + raw
+            lastRenderedStageTime = s
+            return s
+        }()
+
+        // 1a) In-flight carryover layers from the previous episode gliding off naturally after seamless auto-advance.
+        if let stageTime, !carryoverEntries.isEmpty {
+            var kept: [ActiveLayerEntry] = []
+            kept.reserveCapacity(carryoverEntries.count)
+            for entry in carryoverEntries {
+                let elapsed = stageTime - entry.stageStartTime
+                if elapsed >= 0, elapsed < entry.duration, entry.lane < rows {
+                    let spriteW = entry.layer.bounds.width
+                    let spriteH = entry.layer.bounds.height
+                    let travelW = max(entry.width, spriteW)
+                    let x = W - CGFloat(elapsed / entry.duration) * (W + travelW)
+                    let centerY = laneTop + laneHeight * 0.5 + CGFloat(entry.lane) * laneHeight
+                    entry.layer.position = CGPoint(x: x, y: centerY - spriteH * 0.5)
+                    kept.append(entry)
+                } else {
+                    entry.layer.contents = nil
+                    recycleLayer(entry.layer)
                 }
-                var i = lo
-                while i < placed.count {
-                    let idx = i
-                    let p = placed[idx]
-                    if p.item.time > t { break }
-                    i += 1
-                    let elapsed = t - p.item.time
-                    guard elapsed >= 0, elapsed < dur, p.lane < rows else { continue }
+            }
+            carryoverEntries = kept
+        }
 
-                    let merged = p.item.count > 1
-                    let bold = merged || p.item.likes >= 50
-                    let colorKey: UInt32 = blockColor ? 0xFFFFFF : (idx < colorKeys.count ? colorKeys[idx] : 0xFFFFFF)
-                    let uiColor: UIColor = blockColor ? .white : (idx < parsedColors.count ? parsedColors[idx] : .white)
+        // 1b) Active episode danmaku comments
+        var seenIDs = Set<String>()
+        if let stageTime, !placed.isEmpty {
+            let dur = duration
+            var lo = 0, hi = placed.count
+            while lo < hi {
+                let m = (lo + hi) >> 1
+                if placed[m].stageTime < stageTime - dur { lo = m + 1 } else { hi = m }
+            }
+            var i = lo
+            while i < placed.count {
+                let idx = i
+                let p = placed[idx]
+                if p.stageTime > stageTime { break }
+                i += 1
+                let elapsed = stageTime - p.stageTime
+                guard elapsed >= 0, elapsed < dur, p.lane < rows else { continue }
 
-                    let layer: CALayer
-                    let spriteW: CGFloat
-                    let spriteH: CGFloat
-                    if let existing = activeLayers[idx] {
-                        layer = existing
-                        spriteW = existing.bounds.width
-                        spriteH = existing.bounds.height
-                    } else {
-                        let sprite = spriteFor(text: p.text, badge: p.badge, bold: bold, colorKey: colorKey, color: uiColor, scale: scale)
-                        layer = borrowLayer()
-                        layer.contentsScale = scale
-                        layer.contents = sprite.image
-                        layer.bounds = CGRect(origin: .zero, size: sprite.size)
-                        layer.isHidden = false
-                        activeLayers[idx] = layer
-                        spriteW = sprite.size.width
-                        spriteH = sprite.size.height
-                    }
+                let merged = p.item.count > 1
+                let bold = merged || p.item.likes >= 50
+                let colorKey: UInt32 = blockColor ? 0xFFFFFF : (idx < colorKeys.count ? colorKeys[idx] : 0xFFFFFF)
+                let uiColor: UIColor = blockColor ? .white : (idx < parsedColors.count ? parsedColors[idx] : .white)
 
-                    let travelW = max(p.width, spriteW)
-                    let x = W - CGFloat(elapsed / dur) * (W + travelW)
-                    let centerY = laneTop + laneHeight * 0.5 + CGFloat(p.lane) * laneHeight
-                    layer.position = CGPoint(x: x, y: centerY - spriteH * 0.5)
-                    seenIndices.insert(idx)
+                let entryID = p.id
+                let layer: CALayer
+                let spriteW: CGFloat
+                let spriteH: CGFloat
+                if let existing = activeLayers[entryID] {
+                    layer = existing.layer
+                    spriteW = layer.bounds.width
+                    spriteH = layer.bounds.height
+                } else {
+                    let sprite = spriteFor(text: p.text, badge: p.badge, bold: bold, colorKey: colorKey, color: uiColor, scale: scale)
+                    layer = borrowLayer()
+                    layer.contentsScale = scale
+                    layer.contents = sprite.image
+                    layer.bounds = CGRect(origin: .zero, size: sprite.size)
+                    layer.isHidden = false
+                    spriteW = sprite.size.width
+                    spriteH = sprite.size.height
+                    activeLayers[entryID] = ActiveLayerEntry(
+                        layer: layer,
+                        stageStartTime: p.stageTime,
+                        lane: p.lane,
+                        width: max(p.width, spriteW),
+                        duration: dur
+                    )
                 }
+
+                let travelW = max(p.width, spriteW)
+                let x = W - CGFloat(elapsed / dur) * (W + travelW)
+                let centerY = laneTop + laneHeight * 0.5 + CGFloat(p.lane) * laneHeight
+                layer.position = CGPoint(x: x, y: centerY - spriteH * 0.5)
+                seenIDs.insert(entryID)
             }
         }
 
         // Recycle any comment layers that have scrolled off-screen or outside current time window (e.g. after seek).
-        if activeLayers.count != seenIndices.count {
-            let stale = activeLayers.keys.filter { !seenIndices.contains($0) }
-            for idx in stale {
-                if let layer = activeLayers.removeValue(forKey: idx) {
-                    recycleLayer(layer)
+        if activeLayers.count != seenIDs.count {
+            let stale = activeLayers.keys.filter { !seenIDs.contains($0) }
+            for entryID in stale {
+                if let entry = activeLayers.removeValue(forKey: entryID) {
+                    recycleLayer(entry.layer)
                 }
             }
         }
@@ -1022,11 +1308,23 @@ private final class DanmakuStageView: UIView {
     private func recycleAllActiveLayers() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for (_, layer) in activeLayers {
-            layer.contents = nil
-            recycleLayer(layer)
+        for (_, entry) in activeLayers {
+            entry.layer.contents = nil
+            recycleLayer(entry.layer)
         }
         activeLayers.removeAll(keepingCapacity: true)
+        CATransaction.commit()
+    }
+
+    private func recycleAllCarryoverLayers() {
+        guard !carryoverEntries.isEmpty else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for entry in carryoverEntries {
+            entry.layer.contents = nil
+            recycleLayer(entry.layer)
+        }
+        carryoverEntries.removeAll(keepingCapacity: true)
         CATransaction.commit()
     }
 
@@ -1169,6 +1467,8 @@ enum PluginDanmaku {
     }
 
     nonisolated(unsafe) private static var playPayloads: [String: PlayPayload] = [:]
+    nonisolated(unsafe) private static var fetchedCache: [String: (Date, HGDanmakuResult)] = [:]
+    nonisolated(unsafe) private static var pendingFetches: [String: Task<HGDanmakuResult, Never>] = [:]
     nonisolated private static let payloadLock = NSLock()
 
     private static func cacheKey(_ pluginID: String, _ seriesId: String, _ vid: String) -> String {
@@ -1258,7 +1558,48 @@ enum PluginDanmaku {
         }
     }
 
+    static func prefetch(pluginID: String, seriesId: String, vid: String, context: Context = .init()) {
+        guard !pluginID.isEmpty, !vid.isEmpty, !seriesId.isEmpty else { return }
+        let key = cacheKey(pluginID, seriesId, vid)
+        payloadLock.lock()
+        let freshHit = fetchedCache[key].map { Date().timeIntervalSince($0.0) < ($0.1.error.isEmpty ? 300 : 15) } ?? false
+        let alreadyPending = pendingFetches[key] != nil
+        payloadLock.unlock()
+        guard !freshHit, !alreadyPending else { return }
+        Task.detached(priority: .utility) {
+            _ = await fetch(pluginID: pluginID, seriesId: seriesId, vid: vid, context: context)
+        }
+    }
+
     static func fetch(pluginID: String, seriesId: String, vid: String, context: Context = .init()) async -> HGDanmakuResult {
+        let key = cacheKey(pluginID, seriesId, vid)
+        payloadLock.lock()
+        if let (at, hit) = fetchedCache[key], Date().timeIntervalSince(at) < (hit.error.isEmpty ? 300 : 15) {
+            payloadLock.unlock()
+            return hit
+        }
+        if let existing = pendingFetches[key] {
+            payloadLock.unlock()
+            return await existing.value
+        }
+        let task = Task<HGDanmakuResult, Never> {
+            await fetchUncached(pluginID: pluginID, seriesId: seriesId, vid: vid, context: context)
+        }
+        pendingFetches[key] = task
+        payloadLock.unlock()
+
+        let result = await task.value
+        payloadLock.lock()
+        if pendingFetches[key] == task { pendingFetches[key] = nil }
+        fetchedCache[key] = (Date(), result)
+        if fetchedCache.count > 64, let oldest = fetchedCache.min(by: { $0.value.0 < $1.value.0 })?.key {
+            fetchedCache[oldest] = nil
+        }
+        payloadLock.unlock()
+        return result
+    }
+
+    private static func fetchUncached(pluginID: String, seriesId: String, vid: String, context: Context = .init()) async -> HGDanmakuResult {
         let inst = try? await PluginRuntime.instance(pluginID)
         let supported = PluginRuntime.supportsDanmaku(pluginID) || inst?.exported.contains("danmaku") == true
         guard supported else {

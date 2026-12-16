@@ -1089,6 +1089,21 @@ private fun LazyListScope.subscriptionListItems(
         }
     }
 
+    item("sub_auto_refresh_card") {
+        val settings = IdjApp.instance.settings
+        Box(Modifier.fillMaxWidth().padding(bottom = 10.dp).dsCard(16.dp)) {
+            SwitchRow(
+                title = "自动更新订阅源",
+                icon = Icons.Outlined.Sync,
+                sub = "启动或回到前台时每 6 小时静默刷新一次",
+                on = settings.autoRefreshSubscriptions,
+            ) { on ->
+                settings.updateAutoRefreshSubscriptions(on)
+                report(if (on) "已开启订阅源每 6 小时自动更新" else "已关闭订阅源自动更新", null)
+            }
+        }
+    }
+
     item("sub_l1_controls") {
         Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             GlassSearchField(subListSearch, onSubListSearchChange, placeholder = "搜索订阅名称", minHeight = 40.dp)

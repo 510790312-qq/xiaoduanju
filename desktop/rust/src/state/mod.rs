@@ -18,7 +18,7 @@ use crate::proxy::{JarProxyHandler, ProxyServer};
 use crate::security::is_blocked_private_host;
 use crate::settings_patch::apply_settings_patch;
 use crate::sync::base::delete_base;
-use crate::sync::flow::run_webdav_sync;
+use crate::sync::flow::{run_webdav_pull, run_webdav_push, run_webdav_sync, run_webdav_test};
 use crate::sync::music::canonical_track_key;
 use crate::telegram::mtproto::TgMtprotoManager;
 use crate::updater::{
@@ -144,6 +144,7 @@ impl CoreEngine {
             })
         };
         let proxy = rt.block_on(ProxyServer::start_with_logs(Some(proxy_log_sink.clone())))?;
+        proxy.set_hls_ad_filter(store.state.settings.hls_ad_filter);
         let tg = TgMtprotoManager::new(store.data_dir.clone(), proxy.port, Some(proxy_log_sink.clone()));
         proxy.set_tg_handler(tg.clone());
         tg.maybe_auto_restore(&rt);
@@ -297,6 +298,23 @@ impl CoreEngine {
             "proxy.clear_cache" => {
                 self.proxy.clear_prefetch_caches();
                 Ok(json!(true))
+            }
+            "proxy.clear_image_cache" => {
+                let (removed_items, removed_bytes) = self.proxy.clear_image_cache();
+                self.proxy.clear_prefetch_caches();
+                self.push_log(
+                    "proxy",
+                    "OK",
+                    &format!(
+                        "已清空图片与代理缓存（{} 张 / {} KB）",
+                        removed_items,
+                        removed_bytes / 1024
+                    ),
+                );
+                Ok(json!({
+                    "removedItems": removed_items,
+                    "removedBytes": removed_bytes,
+                }))
             }
             "proxy.last_error" => {
                 let target = str_p("url");
@@ -543,6 +561,9 @@ impl CoreEngine {
                     next.proxy_url = cfg.url;
                     let _ = self.proxy.reload_client();
                 }
+                if p.get("hlsAdFilter").is_some() {
+                    self.proxy.set_hls_ad_filter(next.hls_ad_filter);
+                }
                 let mut s = self.store.write();
                 let webdav_cleared = s.state.settings.webdav.is_some() && next.webdav.is_none();
                 s.state.settings = next.clone();
@@ -566,6 +587,7 @@ impl CoreEngine {
                     "history": history,
                     "favorites": favorites,
                     "musicFavorites": s.state.music_favorites,
+                    "musicLocalPlaylists": s.state.music_local_playlists,
                     "accountProfiles": s.state.account_profiles,
                     "proxyStatus": crate::net_proxy::proxy_status_json(),
                     "settings": s.state.settings,
@@ -684,27 +706,62 @@ impl CoreEngine {
                     .await
             }
             "plugin.refresh_subscriptions" => {
-                // Catalog refresh only: never installs new plugins or sites.
-                let urls: Vec<String> = self
-                    .store
-                    .read()
-                    .state
-                    .subscriptions
-                    .iter()
-                    .map(|x| x.url.clone())
-                    .collect();
-                let mut refreshed = 0usize;
-                let mut plugin_count = 0usize;
-                for u in urls {
-                    if let Ok(res) = self.install_from_url(&u, false).await {
-                        refreshed += 1;
-                        plugin_count += res
-                            .pointer("/subscription/pluginCount")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0) as usize;
-                    }
+                let single = str_p("url");
+                let install_all = p.get("installAll").and_then(|v| v.as_bool()).unwrap_or(false);
+                self.refresh_subscriptions_concurrent(
+                    if single.is_empty() {
+                        None
+                    } else {
+                        Some(single.as_str())
+                    },
+                    install_all,
+                )
+                .await
+            }
+            "plugin.install_subscription_entry" => {
+                let url_str = str_p("url");
+                if url_str.is_empty() {
+                    return Err(("E_PARSE".into(), "插件下载地址不能为空".into()));
                 }
-                Ok(json!({ "refreshed": refreshed, "pluginCount": plugin_count }))
+                self.install_single_plugin_url(&url_str).await
+            }
+            "plugin.install_subscription_all" => {
+                let url_str = str_p("url");
+                if url_str.is_empty() {
+                    return Err(("E_PARSE".into(), "订阅地址不能为空".into()));
+                }
+                self.refresh_subscriptions_concurrent(Some(url_str.as_str()), true)
+                    .await
+            }
+            "plugin.remove_failed_subscriptions" => {
+                let mut s = self.store.write();
+                let before = s.state.subscriptions.len();
+                s.state.subscriptions.retain(|x| x.last_error.is_none());
+                let removed = before.saturating_sub(s.state.subscriptions.len());
+                s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+                Ok(json!({
+                    "removedCount": removed,
+                    "subscriptions": s.state.subscriptions,
+                }))
+            }
+            "plugin.check_updates" => self.check_plugin_updates().await,
+            "plugin.reload_runtime" => {
+                self.proxy.clear_prefetch_caches();
+                let _ = self.proxy.reload_client();
+                let plugin_count = {
+                    let mut s = self.store.write();
+                    for pl in &mut s.state.plugins {
+                        pl.last_error = None;
+                    }
+                    let _ = s.save();
+                    s.state.plugins.len()
+                };
+                self.push_log(
+                    "core",
+                    "OK",
+                    &format!("插件运行时与本地代理客户端已重载（共 {} 个插件）", plugin_count),
+                );
+                Ok(json!({ "ok": true, "pluginCount": plugin_count }))
             }
             "plugin.remove_subscription" => {
                 let url_str = str_p("url");
@@ -865,22 +922,26 @@ impl CoreEngine {
             "plugin.detail" => {
                 let pid = str_p("pluginId");
                 let id = str_p("id");
+                let page = p.get("page").and_then(|v| v.as_i64()).unwrap_or(1).max(1) as i32;
+                let cursor = p.get("cursor").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
                 // The clicked list item's fields: direct-play XBPQ
                 // sites have no detail page, so without these the
                 // detail comes back coverless with a generic title.
+                // They double as the live-plugin fallback title/cover.
                 let hint = DetailHint {
                     title: str_p("title"),
                     cover: str_p("cover"),
                     remarks: str_p("remarks"),
                 };
-                self.run_detail(&pid, &id, &hint).await
+                self.run_detail(&pid, &id, page, cursor, &hint).await
             }
             "plugin.play" => {
                 let pid = str_p("pluginId");
                 let id = str_p("id");
                 let ep_id = str_p("episodeId");
                 let line = str_p("line");
-                self.run_play(&pid, &id, &ep_id, &line).await
+                let skip_danmaku = p.get("skipDanmaku").and_then(|v| v.as_bool()).unwrap_or(false);
+                self.run_play(&pid, &id, &ep_id, &line, skip_danmaku).await
             }
             "plugin.danmaku" => {
                 let pid = str_p("pluginId");
@@ -1307,8 +1368,19 @@ impl CoreEngine {
             "music.search" => {
                 let query = str_p("query");
                 let pid = str_p("pluginId");
-                self.search_music(&query, if pid.is_empty() { None } else { Some(pid.as_str()) })
-                    .await
+                let page = p.get("page").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
+                let limit = p
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(50)
+                    .clamp(10, 100) as usize;
+                self.search_music(
+                    &query,
+                    if pid.is_empty() { None } else { Some(pid.as_str()) },
+                    page,
+                    limit,
+                )
+                .await
             }
             "music.resolve" => {
                 let plugin_id = str_p("pluginId");
@@ -1389,6 +1461,48 @@ impl CoreEngine {
                     "favorited": !existed,
                     "musicFavorites": s.state.music_favorites
                 }))
+            }
+            "music.local_playlists" => Ok(self.music_local_playlists()),
+            "music.create_playlist" => {
+                let name = str_p("name");
+                let initial_track: Option<MusicTrack> = match p.get("track") {
+                    Some(v) if !v.is_null() => Some(
+                        serde_json::from_value(v.clone()).map_err(|e| ("E_PARSE".into(), e.to_string()))?,
+                    ),
+                    _ => None,
+                };
+                self.music_create_playlist(&name, initial_track)
+            }
+            "music.rename_playlist" => {
+                let id = str_p("id");
+                let name = str_p("name");
+                self.music_rename_playlist(&id, &name)
+            }
+            "music.delete_playlist" => {
+                let id = str_p("id");
+                self.music_delete_playlist(&id)
+            }
+            "music.clone_playlist" => {
+                let name = str_p("name");
+                let tracks: Vec<MusicTrack> = match p.get("tracks") {
+                    Some(v) if !v.is_null() => {
+                        serde_json::from_value(v.clone()).map_err(|e| ("E_PARSE".into(), e.to_string()))?
+                    }
+                    _ => Vec::new(),
+                };
+                self.music_clone_playlist(&name, tracks)
+            }
+            "music.add_track_to_playlist" => {
+                let playlist_id = str_p("playlistId");
+                let track: MusicTrack =
+                    serde_json::from_value(p.get("track").cloned().unwrap_or(Value::Null))
+                        .map_err(|e| ("E_PARSE".into(), e.to_string()))?;
+                self.music_add_track_to_playlist(&playlist_id, track)
+            }
+            "music.remove_track_from_playlist" => {
+                let playlist_id = str_p("playlistId");
+                let track_id = str_p("trackId");
+                self.music_remove_track_from_playlist(&playlist_id, &track_id)
             }
 
             // -------- Optional MacCMS / M3U / TVBox --------
@@ -1651,7 +1765,47 @@ impl CoreEngine {
                 self.push_log("sync", "OK", &format!("导入 .idjbackup 成功：{}", res));
                 Ok(res)
             }
-            "webdav.sync" => {
+            "sync.webdav_test" => {
+                let cfg: WebDavConfig = match p.get("config") {
+                    Some(v) if !v.is_null() => {
+                        serde_json::from_value(v.clone()).map_err(|e| ("E_PARSE".into(), e.to_string()))?
+                    }
+                    _ => self
+                        .store
+                        .read()
+                        .state
+                        .settings
+                        .webdav
+                        .clone()
+                        .ok_or(("E_CONFIG".into(), "请先填写 WebDAV 地址与凭据".into()))?,
+                };
+                if cfg.url.trim().is_empty() {
+                    return Err(("E_CONFIG".into(), "请先填写 WebDAV 服务器地址".into()));
+                }
+                let started = std::time::Instant::now();
+                let status = run_webdav_test(&cfg)
+                    .await
+                    .map_err(|e| (e.code().to_string(), e.to_string()))?;
+                let save = p.get("save").and_then(|v| v.as_bool()).unwrap_or(false);
+                if save {
+                    let mut s = self.store.write();
+                    let prev_last = s.state.settings.webdav.as_ref().and_then(|w| w.last_sync_ms);
+                    let mut saved_cfg = cfg;
+                    if saved_cfg.last_sync_ms.is_none() {
+                        saved_cfg.last_sync_ms = prev_last;
+                    }
+                    s.state.settings.webdav = Some(saved_cfg);
+                    s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+                }
+                let elapsed = started.elapsed().as_millis() as u64;
+                self.push_log(
+                    "sync",
+                    "OK",
+                    &format!("WebDAV 连通性测试成功 (HTTP {}, {}ms)", status, elapsed),
+                );
+                Ok(json!({ "ok": true, "status": status, "elapsedMs": elapsed }))
+            }
+            "webdav.sync" | "sync.webdav_sync" => {
                 let cfg: WebDavConfig = match p.get("config") {
                     Some(v) if !v.is_null() => {
                         serde_json::from_value(v.clone()).map_err(|e| ("E_PARSE".into(), e.to_string()))?
@@ -1676,8 +1830,72 @@ impl CoreEngine {
                     s.state.settings.webdav = Some(updated_cfg);
                     s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
                 }
-                self.push_log("sync", "OK", "WebDAV 三方合并同步完成");
+                self.push_log("sync", "OK", "WebDAV 三方合并双向同步完成");
                 Ok(json!({ "syncedAtMs": now, "pulled": pulled }))
+            }
+            "sync.webdav_push" => {
+                let cfg: WebDavConfig = match p.get("config") {
+                    Some(v) if !v.is_null() => {
+                        serde_json::from_value(v.clone()).map_err(|e| ("E_PARSE".into(), e.to_string()))?
+                    }
+                    _ => self
+                        .store
+                        .read()
+                        .state
+                        .settings
+                        .webdav
+                        .clone()
+                        .ok_or(("E_CONFIG".into(), "请先配置 WebDAV 地址与凭据".into()))?,
+                };
+                let pushed = run_webdav_push(&self.store, &cfg)
+                    .await
+                    .map_err(|e| (e.code().to_string(), e.to_string()))?;
+                let now = chrono::Utc::now().timestamp_millis();
+                {
+                    let mut s = self.store.write();
+                    let mut updated_cfg = cfg;
+                    updated_cfg.last_sync_ms = Some(now);
+                    s.state.settings.webdav = Some(updated_cfg);
+                    s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+                }
+                self.push_log("sync", "OK", "WebDAV 仅上传完成");
+                Ok(json!({ "syncedAtMs": now, "pushed": pushed }))
+            }
+            "sync.webdav_pull" => {
+                let cfg: WebDavConfig = match p.get("config") {
+                    Some(v) if !v.is_null() => {
+                        serde_json::from_value(v.clone()).map_err(|e| ("E_PARSE".into(), e.to_string()))?
+                    }
+                    _ => self
+                        .store
+                        .read()
+                        .state
+                        .settings
+                        .webdav
+                        .clone()
+                        .ok_or(("E_CONFIG".into(), "请先配置 WebDAV 地址与凭据".into()))?,
+                };
+                let pulled = run_webdav_pull(&self.store, &cfg)
+                    .await
+                    .map_err(|e| (e.code().to_string(), e.to_string()))?;
+                let now = chrono::Utc::now().timestamp_millis();
+                {
+                    let mut s = self.store.write();
+                    let mut updated_cfg = cfg;
+                    updated_cfg.last_sync_ms = Some(now);
+                    s.state.settings.webdav = Some(updated_cfg);
+                    s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+                }
+                self.push_log("sync", "OK", "WebDAV 仅拉取（云端优先）完成");
+                Ok(json!({ "syncedAtMs": now, "pulled": pulled }))
+            }
+            "sync.webdav_clear" => {
+                let mut s = self.store.write();
+                s.state.settings.webdav = None;
+                s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
+                delete_base(&s.data_dir).map_err(|e| ("E_IO".into(), e))?;
+                self.push_log("sync", "OK", "已清除 WebDAV 配置与本地同步基线");
+                Ok(json!({ "cleared": true }))
             }
             other if other.starts_with("tg.") => self.dispatch_telegram(other, p).await,
             _ => Err(("E_UNSUPPORTED".into(), format!("未知接口：{}", method))),

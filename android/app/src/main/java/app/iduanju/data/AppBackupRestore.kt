@@ -751,6 +751,20 @@ private fun AppBackup.mergePortable(ctx: Context, app: IdjApp, portable: JSONObj
             val list = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
             st.setPinnedSearchSourcesBulk(list)
         }
+        hp.optJSONArray("bottomTabOrder")?.let { arr ->
+            val incOrder = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+            st.replaceBottomTabOrderFromSync(incOrder)
+        }
+        hp.optJSONObject("bottomTabLabels")?.let { obj ->
+            val map = LinkedHashMap<String, String>()
+            val iter = obj.keys()
+            while (iter.hasNext()) {
+                val k = iter.next()
+                val v = obj.optString(k).trim()
+                if (k.isNotBlank() && v.isNotBlank()) map[k] = v
+            }
+            st.replaceBottomTabLabelsFromSync(map)
+        }
         if (hp.has("showChannelsTab")) st.updateShowChannelsTab(hp.optBoolean("showChannelsTab", true))
         if (hp.has("showMangaTab")) st.updateShowMangaTab(hp.optBoolean("showMangaTab", true))
         if (hp.has("showNovelTab")) st.updateShowNovelTab(hp.optBoolean("showNovelTab", true))

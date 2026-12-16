@@ -422,12 +422,17 @@ struct EpisodeFeed18<Stage: View>: View {
     let onSettledCheck: () -> Void
     @ViewBuilder let stage: (Int) -> Stage
 
+    private final class ScrollStateBox {
+        var lastOffsetY: CGFloat = 0
+        var userScrollActive = false
+        var isDeceleratingOrInteracting = false
+        var programmaticScrollUntil: Date = .distantPast
+        var syncedPageHeight: CGFloat = 0
+    }
+
     @State private var position: ScrollPosition
-    @State private var lastOffsetY: CGFloat = 0
     @State private var alignedOnce = false
-    @State private var programmaticScrollUntil: Date = .distantPast
-    @State private var userScrollActive = false
-    @State private var syncedPageHeight: CGFloat = 0
+    @State private var box = ScrollStateBox()
 
     init(
         count: Int,
@@ -473,74 +478,82 @@ struct EpisodeFeed18<Stage: View>: View {
         .scrollIndicators(.hidden)
         .scrollPosition($position, anchor: .top)
         .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }) { _, y in
-            lastOffsetY = y
+            box.lastOffsetY = y
             if alignedOnce || !feedSettled {
                 feed.y = y
             }
         }
         .onScrollPhaseChange { oldPhase, phase in
             let activelyDragging = phase == .interacting || phase == .decelerating
+            box.isDeceleratingOrInteracting = activelyDragging
             if oldPhase == .interacting || phase == .interacting || oldPhase == .decelerating || phase == .decelerating {
-                userScrollActive = true
+                box.userScrollActive = true
             }
             // Only mark unsettled during genuine user drag/deceleration so a cancelled programmatic `scrollTo`
             // animation can never strand `feedSettled = false` and push `videoLayer` off-screen into black.
             let settled = !activelyDragging
-            feedSettled = settled
+            if feedSettled != settled { feedSettled = settled }
             if phase == .idle {
                 if let landed = EpisodeFeedSyncMath.shouldSelectOnSettle(
                     alignedOnce: alignedOnce,
-                    userInitiatedScroll: userScrollActive,
+                    userInitiatedScroll: box.userScrollActive,
                     now: Date(),
-                    programmaticScrollUntil: programmaticScrollUntil,
+                    programmaticScrollUntil: box.programmaticScrollUntil,
                     pageHeight: pageH,
-                    syncedPageHeight: syncedPageHeight,
+                    syncedPageHeight: box.syncedPageHeight,
                     count: count,
-                    lastOffsetY: lastOffsetY,
+                    lastOffsetY: box.lastOffsetY,
                     current: current
                 ) {
                     onSelect(landed)
                 }
-                userScrollActive = false
+                box.userScrollActive = false
                 onSettledCheck()
             }
         }
         .onChange(of: isScrollDisabled) { _, disabled in
             if disabled {
-                userScrollActive = false
-                feedSettled = true
+                box.userScrollActive = false
+                box.isDeceleratingOrInteracting = false
+                if !feedSettled { feedSettled = true }
             }
         }
         .onChange(of: position.viewID(type: Int.self)) { _, newID in
-            guard alignedOnce, userScrollActive, abs(pageH - syncedPageHeight) <= 1,
-                  Date() >= programmaticScrollUntil, !feedSettled, let newID, newID != current else { return }
+            guard alignedOnce, box.userScrollActive, abs(pageH - box.syncedPageHeight) <= 1,
+                  Date() >= box.programmaticScrollUntil, !feedSettled, let newID, newID != current else { return }
             onSelect(newID)
         }
         .task(id: syncKey) {
             guard let target = current, count > 0, pageSize.height > 1 else { return }
-            userScrollActive = false
-            syncedPageHeight = pageH
+            let heightChanged = abs(pageH - box.syncedPageHeight) > 1
+            if alignedOnce && !heightChanged && box.isDeceleratingOrInteracting {
+                // Do not fight active user deceleration with premature `position.scrollTo`;
+                // native paging settles smoothly and `onScrollPhaseChange(.idle)` reconciles if needed.
+                return
+            }
+            box.userScrollActive = false
+            box.syncedPageHeight = pageH
             let expectedY = CGFloat(target) * pageH
             feed.y = expectedY
-            if abs(lastOffsetY - expectedY) > 2 || position.viewID(type: Int.self) != target {
-                programmaticScrollUntil = Date().addingTimeInterval(0.45)
+            if abs(box.lastOffsetY - expectedY) > 2 || position.viewID(type: Int.self) != target {
+                box.programmaticScrollUntil = Date().addingTimeInterval(0.45)
                 position.scrollTo(y: expectedY)
                 for delayMs in [16, 60, 140] {
                     try? await Task.sleep(for: .milliseconds(delayMs))
-                    guard !Task.isCancelled else { return }
-                    if abs(lastOffsetY - expectedY) > 2 {
-                        programmaticScrollUntil = Date().addingTimeInterval(0.35)
+                    guard !Task.isCancelled, !box.isDeceleratingOrInteracting else { return }
+                    if abs(box.lastOffsetY - expectedY) > 2 {
+                        box.programmaticScrollUntil = Date().addingTimeInterval(0.35)
                         position.scrollTo(y: expectedY)
                     } else {
                         break
                     }
                 }
             }
-            if !Task.isCancelled {
+            if !Task.isCancelled && !box.isDeceleratingOrInteracting {
                 feed.y = expectedY
-                syncedPageHeight = pageH
-                alignedOnce = true
-                feedSettled = true
+                box.syncedPageHeight = pageH
+                if !alignedOnce { alignedOnce = true }
+                if !feedSettled { feedSettled = true }
             }
         }
         .accessibilityIdentifier("player.feed")

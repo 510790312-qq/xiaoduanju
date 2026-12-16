@@ -1078,8 +1078,7 @@ struct NovelWebDetailView: View {
                     .accessibilityIdentifier("detail.read")
                     .padding(.horizontal, 20)
                     .padding(.top, 16)
-                    .compatOnFrame(in: .named("novelDetail")) { f in
-                        let out = f.maxY < 100
+                    .compatOnFrameMaxYBelow(100, in: .named("novelDetail")) { out in
                         if actionsOut != out { actionsOut = out }
                     }
 
@@ -1211,7 +1210,7 @@ struct NovelWebDetailView: View {
         .compatOnScrolled(threshold: 210) { value in
             if pinned != value { pinned = value }
         }
-        .compatOnScrollY { y in
+        .compatOnScrollStep(18) { y in
             if y > scrollTrack.turn + 36 { scrollTrack.turn = y; if !barCompact { barCompact = true } }
             else if y < scrollTrack.turn - 36 { scrollTrack.turn = y; if barCompact { barCompact = false } }
         }

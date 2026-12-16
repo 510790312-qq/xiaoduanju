@@ -728,6 +728,37 @@ class MusicStore(private val ctx: Context) {
         save(PLAYLISTS_KEY, next)
     }
 
+    fun renamePlaylist(id: String, name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        val next = playlists.map { pl ->
+            if (pl.id == id) pl.copy(name = clean) else pl
+        }
+        playlists = next
+        save(PLAYLISTS_KEY, next)
+    }
+
+    fun removeTrack(trackId: String, playlistId: String) {
+        val next = playlists.map { pl ->
+            if (pl.id != playlistId) pl
+            else {
+                val updated = pl.tracks.filterNot { it.id == trackId }
+                val nextCover = if (pl.coverURL.isNotBlank() && updated.any { it.coverURL == pl.coverURL }) {
+                    pl.coverURL
+                } else {
+                    updated.firstOrNull { it.coverURL.isNotBlank() }?.coverURL.orEmpty()
+                }
+                pl.copy(
+                    tracks = updated,
+                    subtitle = "${updated.size} 首歌曲",
+                    coverURL = nextCover,
+                )
+            }
+        }
+        playlists = next
+        save(PLAYLISTS_KEY, next)
+    }
+
     fun deletePlaylist(id: String) {
         val now = System.currentTimeMillis()
         val next = playlists.filterNot { it.id == id }

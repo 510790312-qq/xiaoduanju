@@ -412,13 +412,31 @@ enum MusicFreeRuntime {
         )
     }
 
-    static func search(cfg: MusicFreePluginConfig, query: String, page: Int = 1, limit: Int = 18) async -> [MusicTrack] {
-        guard cfg.supports("search") else { return [] }
-        guard let qJSON = encodeJSON(query) else { return [] }
-        guard let raw = try? await runJS(script: cfg.script, invokeExpr: "globalThis.__mfSearch(\(qJSON), \(page))", timeout: 15),
-              let dict = raw as? [String: Any],
-              let list = dict["data"] as? [[String: Any]] else { return [] }
-        return list.prefix(limit).compactMap { toTrack($0, cfg: cfg) }
+    static func searchPage(cfg: MusicFreePluginConfig, query: String, page: Int = 1, limit: Int = 50) async -> (tracks: [MusicTrack], hasMore: Bool) {
+        guard cfg.supports("search") else { return ([], false) }
+        guard let qJSON = encodeJSON(query) else { return ([], false) }
+        let effectivePage = max(1, page)
+        let effectiveLimit = max(1, limit)
+        guard let raw = try? await runJS(script: cfg.script, invokeExpr: "globalThis.__mfSearch(\(qJSON), \(effectivePage))", timeout: 15) else {
+            return ([], false)
+        }
+        let list: [[String: Any]]
+        let isEnd: Bool
+        if let dict = raw as? [String: Any] {
+            list = (dict["data"] as? [[String: Any]]) ?? []
+            isEnd = (dict["isEnd"] as? Bool) ?? false
+        } else if let arr = raw as? [[String: Any]] {
+            list = arr
+            isEnd = arr.isEmpty
+        } else {
+            return ([], false)
+        }
+        let tracks = list.prefix(effectiveLimit).compactMap { toTrack($0, cfg: cfg) }
+        return (tracks, !isEnd && !tracks.isEmpty)
+    }
+
+    static func search(cfg: MusicFreePluginConfig, query: String, page: Int = 1, limit: Int = 50) async -> [MusicTrack] {
+        await searchPage(cfg: cfg, query: query, page: page, limit: limit).tracks
     }
 
     static func fetchCharts(cfg: MusicFreePluginConfig, maxBoards: Int = 4) async -> [MusicChart] {
@@ -1332,10 +1350,11 @@ enum MusicFreeRuntime {
   };
   g.__mfSearch = async (query, page) => {
     const p = g.__mfResolvePlugin();
-    if (typeof p.search !== 'function') return { data: [] };
+    if (typeof p.search !== 'function') return { data: [], isEnd: true };
     const r = await p.search(query, page || 1, 'music');
-    if (Array.isArray(r)) return { data: r };
-    return { data: Array.isArray(r && r.data) ? r.data : [] };
+    if (Array.isArray(r)) return { data: r, isEnd: r.length === 0 };
+    const list = Array.isArray(r && r.data) ? r.data : [];
+    return { data: list, isEnd: Boolean(r && r.isEnd) };
   };
   g.__mfCharts = async (maxBoards) => {
     const p = g.__mfResolvePlugin();

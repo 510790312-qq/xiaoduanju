@@ -233,7 +233,9 @@ private fun DanmakuLayer(session: PlayerSession, ui: PlayerUi, dims: PlayerDimen
     val rawTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
     var top by remember { mutableStateOf(0.dp) }
     if (rawTop > top) top = rawTop
-    if (inPip || session.channelList || !(preview || (ui.danmaku && ep != null && session.danmakuCapable))) return
+    var everCapable by remember(session.seriesId) { mutableStateOf(false) }
+    if (session.danmakuCapable) everCapable = true
+    if (inPip || session.channelList || !(preview || (ui.danmaku && ep != null && (session.danmakuCapable || everCapable)))) return
     DanmakuOverlay(
         player = session.player,
         seriesId = session.seriesId,
@@ -244,6 +246,9 @@ private fun DanmakuLayer(session: PlayerSession, ui: PlayerUi, dims: PlayerDimen
         externalUrl = session.danmakuUrl,
         externalLan = session.stream?.lan ?: true,
         playing = session.playing,
+        transitionSeq = session.transitionSeq,
+        lastTransitionSeamless = session.lastTransitionSeamless,
+        previousEpisodeDurationSec = session.previousEpisodeDurationSec,
     ) { android.util.Log.i("IDJ", "danmaku: $it") }
 }
 

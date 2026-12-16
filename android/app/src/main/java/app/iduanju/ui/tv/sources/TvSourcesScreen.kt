@@ -48,9 +48,9 @@ import androidx.compose.ui.platform.LocalContext
 
 private const val ASIDE_WIDTH_DP = 240
 private const val VERSION_PREFIX = "v"
-private val KIND_ORDER = listOf("短剧", "长视频", "采集站", "小说", "漫画", "音乐")
+private val KIND_ORDER = listOf("短剧", "长视频", "直播", "采集站", "小说", "漫画", "音乐")
 
-private val KIND_ICONS = mapOf("短剧" to TvIcon.Bolt, "长视频" to TvIcon.Movie, "采集站" to TvIcon.Dns, "video" to TvIcon.Movie, "shortdrama" to TvIcon.Bolt, "novel" to TvIcon.File, "comic" to TvIcon.File, "music" to TvIcon.Play)
+private val KIND_ICONS = mapOf("短剧" to TvIcon.Bolt, "长视频" to TvIcon.Movie, "直播" to TvIcon.LiveTv, "采集站" to TvIcon.Dns, "video" to TvIcon.Movie, "shortdrama" to TvIcon.Bolt, "live" to TvIcon.LiveTv, "novel" to TvIcon.File, "comic" to TvIcon.File, "music" to TvIcon.Play)
 
 /** 片源管理（原型 sources.js）：健康概览、按类型分组的开关（整组全开 / 全停）、从网址添加、播放设置。 */
 @Composable
@@ -189,14 +189,14 @@ private fun openSubscriptionPicker(
     val adultUnlocked = IdjApp.instance.cms.adultUnlocked
     val installedIds = store.plugins.associateBy { it.id }
     val visibleEntries = sub.plugins.filter { it.adult != true || adultUnlocked }
-    val videoEntries = visibleEntries.filter { it.type == null || it.type == "shortdrama" || it.type == "video" }
+    val videoEntries = visibleEntries.filter { it.type?.let(PluginStore::isPlayableVideoType) ?: true }
 
     val options = buildList {
         if (videoEntries.isNotEmpty()) {
             add(
                 TvMenuOption(
                     key = "install-all-video",
-                    label = "一键安装常用影视/短剧源（${videoEntries.size} 个）",
+                    label = "一键安装常用影视/短剧/直播源（${videoEntries.size} 个）",
                     detail = "跳过未解锁的隐藏片源，失败项不影响其余安装",
                 ) {
                     scope.launch {
@@ -295,7 +295,7 @@ private fun SourcesAside(plugins: List<PluginStore.Installed>, updates: Int, sub
 private fun pluginGroups(plugins: List<PluginStore.Installed>): List<Pair<String, List<PluginStore.Installed>>> =
     plugins.groupBy { kindLabel(it) }.entries.sortedBy { (kind, _) -> KIND_ORDER.indexOf(kind).takeIf { it >= 0 } ?: KIND_ORDER.size }.map { it.key to it.value }
 
-private fun kindLabel(p: PluginStore.Installed): String = when (p.type) { "video" -> "长视频"; "shortdrama" -> "短剧"; "comic" -> "漫画"; "novel" -> "小说"; "music" -> "音乐"; else -> p.type }
+private fun kindLabel(p: PluginStore.Installed): String = when (p.type) { "video" -> "长视频"; "shortdrama" -> "短剧"; "live" -> "直播"; "comic" -> "漫画"; "novel" -> "小说"; "music" -> "音乐"; else -> p.type }
 
 /** 按类型分组：标题 + 全开 / 全停，组内每行可聚焦，OK 切换且焦点不动。 */
 @Composable
@@ -366,7 +366,7 @@ private fun AdultSection(
                 title = "显示成人片源",
                 onClick = {
                     if (adult) {
-                        cms.adultUnlocked = false
+                        cms.adultUnlocked = false; IdjApp.instance.settings.adultUnlocked = false
                         toast.show("已隐藏成人片源")
                     } else {
                         host.confirm(
@@ -374,7 +374,7 @@ private fun AdultSection(
                             message = "请确认你已年满 18 周岁。开启后将显示已安装与订阅中的 18+ 片源，随时可在此关闭。",
                             confirmLabel = "确认已满 18 岁",
                         ) {
-                            cms.adultUnlocked = true
+                            cms.adultUnlocked = true; IdjApp.instance.settings.adultUnlocked = true
                             toast.show("已开启成人片源")
                         }
                     }

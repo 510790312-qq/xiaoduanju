@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Icon
@@ -80,6 +82,8 @@ enum class TvIcon(val vector: ImageVector) {
     Sync(Icons.Filled.Sync),
     Key(Icons.Filled.Key),
     Restore(Icons.Filled.SettingsBackupRestore),
+    LiveTv(Icons.Filled.LiveTv),
+    SkipPrevious(Icons.Filled.SkipPrevious),
 }
 
 private val DefaultIconSize = 16.dp

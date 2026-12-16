@@ -56,6 +56,11 @@ extension PlaybackCoordinator {
         sleepTimerTask = nil
         sleepMode = mode
         onSleepTriggered = onTriggered
+        if mode == -1 {
+            clearQueuedNextItem()
+        } else if autoNext, let cur = current, readyIndex == cur {
+            tryEnqueuePreparedNext(after: cur)
+        }
         guard mode > 0 else { return }
         sleepTimerTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .seconds(mode * 60)) } catch { return }
@@ -91,17 +96,206 @@ extension PlaybackCoordinator {
 
     /// True when the latest episode change came from automatic next-episode advance (keeps playback chrome hidden).
 
+    func clearQueuedNextItem() {
+        queuedNextIndex = nil
+        queuedNextSource = nil
+        queuedNextContainer = .unknown
+        engine.clearQueuedNext()
+    }
+
+    private func canEnqueueNext(after i: Int) -> Bool {
+        !isLive && replay == nil && autoNext && sleepMode != -1 && wantsPlayback && episodes.indices.contains(i + 1)
+    }
+
+    func tryEnqueuePreparedNext(after i: Int, token: UUID? = nil) {
+        if let token, activation != token { return }
+        guard canEnqueueNext(after: i), readyIndex == i else {
+            clearQueuedNextItem()
+            return
+        }
+        let target = i + 1
+        guard let src = prepared[target] else { return }
+        guard engine.supports(src) else { return }
+        let nextContainer: MediaContainer = {
+            switch src {
+            case .file(let u), .direct(let u):
+                let c = MediaContainer.from(url: u)
+                return c == .unknown ? .mp4 : c
+            case .stream(_, let s):
+                return URL(string: s).map { MediaContainer.of($0, stream: chosen[target]) } ?? .unknown
+            case .remote(let u, _):
+                let known = MediaContainer.of(u, stream: chosen[target])
+                return known != .unknown ? known : (probed[u.absoluteString] ?? .unknown)
+            }
+        }()
+        // Only queue into the active engine if the same engine would be chosen for `i + 1`.
+        guard chooseEngine(target, src, nextContainer)?.kind == engine.kind else { return }
+        let title = detail?.title ?? series.title
+        if engine.enqueueNext(src, stream: chosen[target], index: target, title: title) {
+            queuedNextIndex = target
+            queuedNextSource = src
+            queuedNextContainer = nextContainer
+        }
+    }
+
     func select(_ index: Int?, autoAdvance: Bool = false) {
         guard let index, index != current, episodes.indices.contains(index) else { return }
+        let prevIndex = current
+        let prevDur: Double = {
+            if duration > 0 { return duration }
+            if let prevIndex, episodes.indices.contains(prevIndex) { return Double(episodes[prevIndex].duration) }
+            return 0
+        }()
+        previousEpisodeDuration = max(0, prevDur)
         if replay != nil {
             replay = nil
             if let i = current { streams[i] = nil; chosen[i] = nil; prepared[i] = nil }
         }
         lastAdvanceWasAuto = autoAdvance
+        lastTransitionKind = prevIndex == nil ? .initial : (autoAdvance ? .seamlessAuto : .manual)
+        transitionSequence &+= 1
+        // Fast path: manual swipe directly to an already-queued `i + 1` in AVQueuePlayer / MPV playlist.
+        if !autoAdvance, let prevIndex, index == prevIndex + 1,
+           queuedNextIndex == index, engine.advanceToQueuedNext(expectedIndex: index) {
+            completeQueuedAdvance(to: index, autoAdvance: false, prevDuration: prevDur)
+            return
+        }
+        clearQueuedNextItem()
         current = index
         wantsPlayback = true
         transportPaused = false
         activate(index)
+    }
+
+    private func completeQueuedAdvance(to nextIndex: Int, autoAdvance: Bool, prevDuration: Double) {
+        guard episodes.indices.contains(nextIndex), observer != nil else { return }
+        save(force: true)
+        let token = UUID()
+        activation = token
+        seekTask?.cancel()
+        seekTask = nil
+        seekTaskID = nil
+        pendingSeekTarget = nil
+        watchdog?.cancel()
+        let nextSrc = queuedNextSource ?? prepared[nextIndex]
+        let nextContainer = queuedNextContainer
+        queuedNextIndex = nil
+        queuedNextSource = nil
+        queuedNextContainer = .unknown
+        previousEpisodeDuration = max(0, prevDuration)
+        lastAdvanceWasAuto = autoAdvance
+        lastTransitionKind = autoAdvance ? .seamlessAuto : .manual
+        openedSource = nextSrc
+        openedContainer = nextContainer
+        openedAt = Date()
+        startPosition = 0
+        steady = 0
+        blackScreenSeconds = 0
+        surfaceRecoveryAttempted = false
+        nextPrepared = false
+        seekHold = nil
+        clockAnchor = nil
+        earlyEnd = nil
+        finaleEnded = false
+        errors[nextIndex] = nil
+        verifyTargets[nextIndex] = nil
+        current = nextIndex
+        readyIndex = nextIndex
+        hasFirstFrame = true
+        waitingForMedia = false
+        wantsPlayback = true
+        transportPaused = false
+        clock.update { $0 = PlaybackSample(time: 0, duration: isLive ? 0 : Double(episodes[nextIndex].duration)) }
+        audioOptions = []; subtitleOptions = []; audioSelected = nil; subtitleSelected = nil
+        externalSubtitles.attach(chosen[nextIndex]?.subtitles ?? [], lan: chosen[nextIndex]?.lan)
+        if let nextSrc {
+            thumbnails.attach(Self.thumbnailAsset(nextSrc, stream: chosen[nextIndex]))
+            bindEngineLifecycleCallbacks(for: nextIndex, src: nextSrc, container: nextContainer, engine: engine, token: token)
+        }
+        for k in tasks.keys where k != nextIndex && k != nextIndex + 1 {
+            tasks.removeValue(forKey: k)?.cancel()
+        }
+        for (k, tok) in prefetchTokens where k != nextIndex && k != nextIndex + 1 {
+            LocalHLSProxy.shared.release(tok); prefetchTokens[k] = nil; prepared[k] = nil
+        }
+        for k in prepared.keys where abs(k - nextIndex) > 2 {
+            prepared[k] = nil
+            streams[k] = nil
+            chosen[k] = nil
+            resolvedAt[k] = nil
+        }
+        for k in firstFrames.keys where abs(k - nextIndex) > 2 {
+            firstFrames[k] = nil
+        }
+        if engine.isPaused && wantsPlayback && !interrupted {
+            play()
+        } else {
+            engine.setRate(effectiveRate)
+        }
+        if !autoAdvance {
+            // Manual swipe via queued advance keeps `readyIndex` live without reloading.
+            startTimer()
+        }
+        scheduleShortDramaPrefetch(after: nextIndex, token: token)
+        if Catalog.effectiveSource(for: series.source) == .hongguo {
+            let next = episodes.indices.filter { $0 > nextIndex && $0 <= nextIndex + 3 }.map { episodes[$0].vid }
+            Task { await HongguoClient.shared.prefetch(vids: next) }
+        }
+        publishNowPlaying()
+    }
+
+    private func handleSeamlessAutoAdvance(to nextIndex: Int) {
+        guard readyIndex != nil, episodes.indices.contains(nextIndex), nextIndex == (current ?? -1) + 1, observer != nil else { return }
+        let prevIndex = current ?? (nextIndex - 1)
+        let prevDur = max(0, duration > 0 ? duration : (episodes.indices.contains(prevIndex) ? Double(episodes[prevIndex].duration) : 0))
+        transitionSequence &+= 1
+        completeQueuedAdvance(to: nextIndex, autoAdvance: true, prevDuration: prevDur)
+    }
+
+    private func bindEngineLifecycleCallbacks(for i: Int, src: Source, container: MediaContainer, engine next: PlayerEngine, token: UUID) {
+        next.onFailed = { [weak self, weak next] err in
+            guard let self, let next, self.activation == token, self.engine === next else { return }
+            self.playbackFailed(i, src: src, container: container, engine: next.kind, error: err)
+        }
+        next.onSeamlessAdvance = { [weak self, weak next] nextIndex in
+            guard let self, let next, self.activation == token, self.engine === next, self.current == i else { return }
+            self.handleSeamlessAutoAdvance(to: nextIndex)
+        }
+        next.onEnded = { [weak self, weak next] in
+            guard let self, let next, self.activation == token, self.engine === next, self.current == i else { return }
+            if self.reopenAfterEarlyEnd(i, next) { return }
+            if self.replay != nil {
+                self.notice = "回看结束，已返回直播"
+                self.backToLive()
+                return
+            }
+            if self.isLive {
+                // A live source that "ends" dropped its connection: reconnect twice, then treat it as dead.
+                var a = self.attempts[i] ?? Attempts()
+                if a.failures < 2 {
+                    a.failures += 1
+                    self.attempts[i] = a
+                    self.activate(i)
+                } else {
+                    self.playbackFailed(i, src: src, container: container, engine: next.kind, error: URLError(.networkConnectionLost))
+                }
+                return
+            }
+            if self.sleepMode == -1 {
+                self.sleepMode = 0
+                self.setPaused(true)
+                self.onSleepTriggered?("本集已播完，定时暂停")
+                return
+            }
+            if self.wantsPlayback, i + 1 < self.episodes.count, self.autoNext {
+                self.select(i + 1, autoAdvance: true)
+            } else if self.wantsPlayback, i + 1 >= self.episodes.count, self.autoNextDrama, !self.series.source.isLongVideo, self.sourceResolver == nil {
+                self.setPaused(true)
+                self.finaleEnded = true
+            } else {
+                self.setPaused(true)
+            }
+        }
     }
 
     /// Last frame of the episode being left, shown over the (cleared) video surface until the next one is
@@ -131,29 +325,26 @@ extension PlaybackCoordinator {
         if (attempts[i]?.failures ?? 0) == 0 { openedAt = Date() }
         seekHold = nil
         clockAnchor = nil
-        if let r = readyIndex, heldFrame == nil, let img = Self.snapshot(engine.surface) { heldFrame = (img, r) }
+        clearQueuedNextItem()
         readyIndex = nil
         openedSource = nil
         openedContainer = .unknown
         finaleEnded = false
         if pipActive { continuePiP = true }
-        // A source/renderer reload can deactivate the shared session independently of this flag.
-        // The next play must acquire it again rather than trust the previous episode's value.
-        audioSessionActive = false
-        let releasingOtherProxy = prefetchTokens.contains { $0.key != i }
+        let releasingOtherProxy = prefetchTokens.contains { isLive ? $0.key != i : ($0.key != i && $0.key != i + 1) }
         if engine.kind == .mpv, releasingOtherProxy {
-            // Stop MPV before releasing the previous episode's loopback proxy token so FFmpeg's readahead/reconnect
+            // Stop MPV before releasing a stale loopback proxy token so FFmpeg's readahead/reconnect
             // loop never hits a dead 127.0.0.1 token and emits a spurious END_FILE error during episode swipe.
             engine.stop()
         } else {
             engine.pause()
         }
         clock.update { $0 = PlaybackSample(duration: isLive ? 0 : Double(episodes[i].duration)) }
-        for k in tasks.keys where k != i && k != i + 1 {
+        for k in tasks.keys where isLive ? k != i : (k != i && k != i + 1) {
             tasks.removeValue(forKey: k)?.cancel()
         }
-        for (k, tok) in prefetchTokens where k != i {
-            // Only the playing episode pre-buffers; others drop their proxy route + cache.
+        for (k, tok) in prefetchTokens where isLive ? k != i : (k != i && k != i + 1) {
+            // Keep current and immediate next episode proxy routes alive for gapless handover; drop older routes.
             LocalHLSProxy.shared.release(tok); prefetchTokens[k] = nil; prepared[k] = nil
         }
         telemetry.prebuffer = nil
@@ -213,7 +404,7 @@ extension PlaybackCoordinator {
                 var start: Double?
                 if !channelList, let p = LibraryStore.shared.progress(for: series), p.episodeIndex == i, p.seconds > 3,
                    p.duration <= 0 || p.seconds < p.duration - 5 { start = p.seconds }
-                if let c = carryPosition, c.index == i, c.seconds > 0.05 { start = c.seconds }
+                if !isLive, let c = carryPosition, c.index == i, c.seconds > 0.05 { start = c.seconds }
                 carryPosition = nil
                 startPosition = start ?? 0
                 // Resuming: buffer from the resume point, not from the start of the file.
@@ -221,45 +412,7 @@ extension PlaybackCoordinator {
                     LocalHLSProxy.shared.setPosition(tok, start)
                 }
                 let title = detail?.title ?? series.title
-                next.onFailed = { [weak self, weak next] err in
-                    guard let self, let next, self.activation == token, self.engine === next else { return }
-                    self.playbackFailed(i, src: src, container: container, engine: next.kind, error: err)
-                }
-                next.onEnded = { [weak self, weak next] in
-                    guard let self, let next, self.activation == token, self.engine === next, self.current == i else { return }
-                    if self.reopenAfterEarlyEnd(i, next) { return }
-                    if self.replay != nil {
-                        self.notice = "回看结束，已返回直播"
-                        self.backToLive()
-                        return
-                    }
-                    if self.isLive {
-                        // A live source that "ends" dropped its connection: reconnect twice, then treat it as dead.
-                        var a = self.attempts[i] ?? Attempts()
-                        if a.failures < 2 {
-                            a.failures += 1
-                            self.attempts[i] = a
-                            self.activate(i)
-                        } else {
-                            self.playbackFailed(i, src: src, container: container, engine: next.kind, error: URLError(.networkConnectionLost))
-                        }
-                        return
-                    }
-                    if self.sleepMode == -1 {
-                        self.sleepMode = 0
-                        self.setPaused(true)
-                        self.onSleepTriggered?("本集已播完，定时暂停")
-                        return
-                    }
-                    if self.wantsPlayback, i + 1 < self.episodes.count, self.autoNext {
-                        self.select(i + 1, autoAdvance: true)
-                    } else if self.wantsPlayback, i + 1 >= self.episodes.count, self.autoNextDrama, !self.series.source.isLongVideo, self.sourceResolver == nil {
-                        self.setPaused(true)
-                        self.finaleEnded = true
-                    } else {
-                        self.setPaused(true)
-                    }
-                }
+                bindEngineLifecycleCallbacks(for: i, src: src, container: container, engine: next, token: token)
                 // Tell the core what a nameless address carries (the panel keeps comparing the untouched `chosen`).
                 var opened = chosen[i]
                 if case .remote(let u, _) = src, MediaContainer.of(u, stream: opened) == .unknown, let mime = container.mime { opened?.format = mime }
@@ -429,17 +582,20 @@ extension PlaybackCoordinator {
         return true
     }
 
-    /// Pre-downloads and decrypts the immediate next short-drama episode to local disk so episode transitions
-    /// open from `.file(...)` immediately without network stall, avoiding duplicate proxy downloads.
+    /// Pre-downloads and decrypts the immediate next short-drama episode to local disk, prefetches its danmaku,
+    /// and pre-queues it into the active playback engine for gapless auto-advance.
     func scheduleShortDramaPrefetch(after i: Int, token: UUID) {
         mediaPrefetchTask?.cancel()
+        guard !isLive else { return }
         mediaPrefetchTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            let target = i + 1
+            guard self.episodes.indices.contains(target) else { return }
+            // Prefetch next episode's danmaku in parallel so seamless advance has comments immediately ready.
+            self.prefetchDanmaku(for: target)
             if !self.series.source.isLongVideo, self.sourceResolver == nil {
                 try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled, self.activation == token else { return }
-                let target = i + 1
-                guard self.episodes.indices.contains(target) else { return }
                 if self.chosen[target] == nil {
                     let ep = self.episodes[target]
                     let preferredId = SitePrefs.preferredStream[self.series.id]
@@ -450,7 +606,10 @@ extension PlaybackCoordinator {
                         self.streams[target] = r.streams
                         self.chosen[target] = best
                         self.resolvedAt[target] = Date()
-                        if let dm = r.danmaku, !dm.isEmpty { self.danmakuURL[target] = dm }
+                        if let dm = r.danmaku, !dm.isEmpty {
+                            self.danmakuURL[target] = dm
+                            self.prefetchDanmaku(for: target)
+                        }
                     }
                 }
                 guard !Task.isCancelled, self.activation == token, let stream = self.chosen[target] else { return }
@@ -462,16 +621,55 @@ extension PlaybackCoordinator {
                             LocalHLSProxy.shared.release(oldTok)
                         }
                         self.prepared[target] = .file(local)
+                        self.tryEnqueuePreparedNext(after: i, token: token)
                         if self.firstFrames[target] == nil, let frame = await Self.extractFirstFrame(from: local) {
                             guard !Task.isCancelled, self.activation == token else { return }
                             self.firstFrames[target] = frame
                         }
                     }
                 } else {
-                    _ = try? await self.prepare(target)
+                    if (try? await self.prepare(target)) != nil {
+                        guard !Task.isCancelled, self.activation == token else { return }
+                        self.tryEnqueuePreparedNext(after: i, token: token)
+                    }
                 }
-            } else if self.episodes.indices.contains(i + 1) {
-                _ = try? await self.prepare(i + 1)
+            } else {
+                if (try? await self.prepare(target)) != nil {
+                    guard !Task.isCancelled, self.activation == token else { return }
+                    self.tryEnqueuePreparedNext(after: i, token: token)
+                }
+            }
+        }
+    }
+
+    private func prefetchDanmaku(for target: Int) {
+        guard DanmakuSettings.shared.enabled, episodes.indices.contains(target) else { return }
+        let ep = episodes[target]
+        let vid = ep.vid
+        let sid = series.seriesId
+        if let dmSource = danmakuURL[target], !dmSource.isEmpty {
+            if let pid = series.source.pluginID, !pid.isEmpty, dmSource.hasPrefix("idj-danmaku://") {
+                Task.detached(priority: .utility) {
+                    _ = await PluginDanmaku.fetchPlayPayload(token: dmSource, pluginID: pid)
+                }
+            }
+            return
+        }
+        if let pid = series.source.pluginID, !pid.isEmpty, PluginDanmaku.isCapable(pluginID: pid, seriesId: sid, vid: vid) {
+            let lineName = lines.indices.contains(lineIndex) ? lines[lineIndex].name : ""
+            let ctx = PluginDanmaku.Context(
+                seriesTitle: detail?.title ?? series.title,
+                episodeTitle: ep.title,
+                epNumber: ep.ep,
+                line: ep.page ?? lineName,
+                streamURL: chosen[target]?.url ?? ""
+            )
+            PluginDanmaku.prefetch(pluginID: pid, seriesId: sid, vid: vid, context: ctx)
+            return
+        }
+        if series.source == .hongguo, !vid.isEmpty, sid.allSatisfy(\.isNumber) {
+            Task.detached(priority: .utility) {
+                await HGDanmakuClient.shared.prefetch(seriesId: sid, vid: vid)
             }
         }
     }
@@ -542,9 +740,12 @@ extension PlaybackCoordinator {
     func switchEngine(to next: PlayerEngine) {
         if next !== engine {
             engine.onFailed = nil; engine.onEnded = nil
+            engine.onSeamlessAdvance = nil
             engine.onPlaybackRequested = nil
+            engine.clearQueuedNext()
             engine.stop()
             engine = next
+            audioSessionActive = false
         }
         engine.fill = fill
         bindTransportRequests(engine)
@@ -651,6 +852,7 @@ extension PlaybackCoordinator {
 
     func fail(_ i: Int, error: Error?, stalled: Bool, lockedDecoderMismatch: Bool = false) {
         activation = UUID()   // whatever is still opening does not matter any more
+        clearQueuedNextItem()
         readyIndex = nil
         hasFirstFrame = false
         waitingForMedia = false
@@ -827,7 +1029,7 @@ extension PlaybackCoordinator {
                    let f = EpisodePlaybackLoader.cachedFile(vid: ep.vid, stream: s) {
                     return .file(f)
                 }
-                let budget = bypass ? 0 : BufferSettings.budget(for: series.source)
+                let budget = (bypass || (self?.isLive == true)) ? 0 : BufferSettings.budget(for: series.source)
                 if budget > 0, let proxied = await self?.prebuffered(s, budget: budget, index: i) { return proxied }
                 if !bypass, s.kind == .hls || s.kind == .hlsAES {
                     // Route HLS (clear & AES-128) through the loopback HTTP proxy so AVPlayer plays a standard
@@ -931,6 +1133,7 @@ extension PlaybackCoordinator {
     func choose(_ s: HGStream, for i: Int, automatic: Bool = false) {
         guard chosen[i] != s else { return }
         if !automatic { attempts[i] = nil }
+        if queuedNextIndex == i { clearQueuedNextItem() }
         if let tok = prefetchTokens.removeValue(forKey: i) { LocalHLSProxy.shared.release(tok) }
         tasks.removeValue(forKey: i)?.cancel()
         chosen[i] = s; prepared[i] = nil

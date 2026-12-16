@@ -75,17 +75,59 @@ class PluginMusic(private val pluginId: String) {
     private fun parseTracks(raw: Any?, limit: Int = 200): List<MusicTrack> =
         PluginOut.objs(raw, limit).mapNotNull(::parseTrack).distinctBy { it.id }
 
-    fun search(query: String, limit: Int = 20): List<MusicTrack> {
-        if (!plugins.hasCapability(pluginId, "search")) return emptyList()
-        val raw = runCatching {
-            inst().call("search", JSONObject().put("keyword", query).put("page", 1).put("limit", limit), 15.0)
-        }.getOrNull() ?: return emptyList()
-        return when (raw) {
-            is JSONObject -> parseTracks(raw.opt("items"), limit)
-            is JSONArray -> parseTracks(raw, limit)
-            else -> emptyList()
+    companion object {
+        internal fun extractSearchTrackArray(raw: Any?): Any? {
+            if (raw is JSONArray) return raw
+            val o = raw as? JSONObject ?: return null
+            for (k in listOf("items", "songs", "list", "data")) {
+                val v = o.opt(k)
+                if (v is JSONArray) return v
+                if (v is JSONObject) {
+                    for (sub in listOf("items", "songs", "list", "data")) {
+                        val sv = v.opt(sub)
+                        if (sv is JSONArray) return sv
+                    }
+                }
+            }
+            return null
+        }
+
+        internal fun parseSearchHasMore(raw: Any?, parsedCount: Int, limit: Int): Boolean {
+            if (parsedCount <= 0) return false
+            val o = raw as? JSONObject
+            if (o != null) {
+                if (o.has("hasMore") && !o.isNull("hasMore")) {
+                    return o.optBoolean("hasMore", false)
+                }
+                if (o.has("isEnd") && !o.isNull("isEnd")) {
+                    return !o.optBoolean("isEnd", true)
+                }
+            }
+            return parsedCount >= minOf(limit.coerceAtLeast(1), 15)
         }
     }
+
+    fun searchPage(query: String, page: Int = 1, limit: Int = 50): Pair<List<MusicTrack>, Boolean> {
+        if (!plugins.hasCapability(pluginId, "search")) return emptyList<MusicTrack>() to false
+        val safePage = page.coerceAtLeast(1)
+        val safeLimit = limit.coerceAtLeast(1)
+        val raw = runCatching {
+            inst().call(
+                "search",
+                JSONObject()
+                    .put("keyword", query)
+                    .put("page", safePage)
+                    .put("limit", safeLimit),
+                15.0,
+            )
+        }.getOrNull() ?: return emptyList<MusicTrack>() to false
+        val tracks = parseTracks(extractSearchTrackArray(raw), safeLimit)
+        val hasMore = parseSearchHasMore(raw, tracks.size, safeLimit)
+        return tracks to hasMore
+    }
+
+    fun search(query: String, limit: Int = 50): List<MusicTrack> =
+        searchPage(query, page = 1, limit = limit).first
 
     fun charts(limit: Int = 10): List<MusicChart> {
         if (!plugins.hasCapability(pluginId, "charts")) return emptyList()

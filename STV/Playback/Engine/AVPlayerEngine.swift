@@ -9,6 +9,7 @@ import UIKit
     let kind = PlayerEngineKind.avplayer
     var onFailed: ((Error?) -> Void)?
     var onEnded: (() -> Void)?
+    var onSeamlessAdvance: ((Int) -> Void)?
     var onPlaybackRequested: ((Bool) -> Void)?
     private let transport = PlayerTransportObserver()
 
@@ -17,8 +18,9 @@ import UIKit
         var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
     }
 
-    let player: AVPlayer = {
-        let p = AVPlayer()
+    let player: AVQueuePlayer = {
+        let p = AVQueuePlayer()
+        p.actionAtItemEnd = .pause
         p.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         // Never start early into a stutter; keep filling the forward buffer while paused/stalled.
         p.automaticallyWaitsToMinimizeStalling = true
@@ -29,6 +31,8 @@ import UIKit
     private let view = Surface()
     var surface: UIView { view }
     private var statusObservation: NSKeyValueObservation?
+    private var queuedStatusObservation: NSKeyValueObservation?
+    private var currentItemObservation: NSKeyValueObservation?
     private var readyObservation: NSKeyValueObservation?
     private var readyContinuation: CheckedContinuation<Void, Never>?
     private var endObserver: NSObjectProtocol?
@@ -36,6 +40,11 @@ import UIKit
     private weak var pipController: AVPictureInPictureController?
     private var isPiPActive = false
     private var generation = 0
+    private var queuedItem: AVPlayerItem?
+    private var queuedIndex: Int?
+    private var queuedExpectsVideo = true
+    private var queuedIsHLS = false
+    private var ignoreCurrentItemChange = false
     private var audioGroup: AVMediaSelectionGroup?
     private var legibleGroup: AVMediaSelectionGroup?
     private(set) var audioTracks: [MediaTrack] = []
@@ -63,6 +72,12 @@ import UIKit
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.recoverVideoSurface() }
         }
+        currentItemObservation = player.observe(\.currentItem, options: [.new]) { [weak self] queuePlayer, _ in
+            let nextItem = queuePlayer.currentItem
+            Task { @MainActor [weak self] in
+                self?.handleCurrentItemChanged(nextItem)
+            }
+        }
     }
 
     deinit {
@@ -72,16 +87,8 @@ import UIKit
 
     func supports(_ src: PlaybackCoordinator.Source) -> Bool { true }
 
-    func load(_ src: PlaybackCoordinator.Source, stream: HGStream?, start: Double?, title: String) async throws {
-        generation += 1
-        let gen = generation
-        transport.acceptingRequests = false
-        transport.expectPaused(true)
-        transport.suppress(for: 0.5)
-        statusObservation = nil
-        cancelReadyWait()
-        player.currentItem?.cancelPendingSeeks()
-        guard let item = PlaybackCoordinator.makeItem(src, stream: stream) else { throw URLError(.badURL) }
+    private func buildPreparedItem(_ src: PlaybackCoordinator.Source, stream: HGStream?, title: String) -> (item: AVPlayerItem, expectsVideo: Bool, isHLS: Bool, isLocalFile: Bool)? {
+        guard let item = PlaybackCoordinator.makeItem(src, stream: stream) else { return nil }
         if case .file = src {
             item.preferredForwardBufferDuration = 0
         } else if prefersLowLatency {
@@ -97,18 +104,14 @@ import UIKit
             }
         }()
         let detectedContainer = itemURL.map { MediaContainer.of($0, stream: stream) } ?? MediaContainer.from(mime: stream?.format)
-        expectsVideo = detectedContainer != .audio
-        isHLSItem = detectedContainer == .hls || stream?.kind == .hls || stream?.kind == .hlsAES || (itemURL?.path.lowercased().hasSuffix(".m3u8") == true)
-        let resumeStart = start ?? 0
+        let itemExpectsVideo = detectedContainer != .audio
+        let itemIsHLS = detectedContainer == .hls || stream?.kind == .hls || stream?.kind == .hlsAES || (itemURL?.path.lowercased().hasSuffix(".m3u8") == true)
         let isLocalFile: Bool = { if case .file = src { return true }; return false }()
-        // Only bypass buffering prediction when starting a network stream fresh at 0; local files and
-        // `start > 0` resumes prime `readyToPlay` first so audio and video timebases start locked together.
-        loadedStart = resumeStart
-        awaitingFirstPlay = !isLocalFile && resumeStart <= 0
-        player.volume = 1.0
         item.nowPlayingInfo = [MPMediaItemPropertyTitle: title]
-        audioGroup = nil; legibleGroup = nil; audioTracks = []; subtitleTracks = []; selectedAudio = nil; selectedSubtitle = nil
-        player.replaceCurrentItem(with: item)
+        return (item, itemExpectsVideo, itemIsHLS, isLocalFile)
+    }
+
+    private func attachItemObservers(_ item: AVPlayerItem, gen: Int) {
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             Task { @MainActor in
                 guard let self, self.generation == gen, item.status == .failed else { return }
@@ -124,9 +127,127 @@ import UIKit
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.generation == gen else { return }
+                if let q = self.queuedItem, (self.player.currentItem === q || self.player.items().contains(q)) {
+                    if self.player.currentItem === q {
+                        self.promoteQueuedItem(q, notify: true)
+                    }
+                    return
+                }
                 self.onEnded?()
             }
         }
+    }
+
+    private func handleCurrentItemChanged(_ nextItem: AVPlayerItem?) {
+        guard !ignoreCurrentItemChange else { return }
+        guard let nextItem, let q = queuedItem, nextItem === q else { return }
+        promoteQueuedItem(q, notify: true)
+    }
+
+    private func promoteQueuedItem(_ item: AVPlayerItem, notify: Bool) {
+        guard let q = queuedItem, q === item, let nextIndex = queuedIndex else { return }
+        queuedItem = nil
+        queuedIndex = nil
+        queuedStatusObservation = nil
+        player.actionAtItemEnd = .pause
+        generation += 1
+        let gen = generation
+        expectsVideo = queuedExpectsVideo
+        isHLSItem = queuedIsHLS
+        loadedStart = 0
+        awaitingFirstPlay = false
+        audioGroup = nil; legibleGroup = nil; audioTracks = []; subtitleTracks = []; selectedAudio = nil; selectedSubtitle = nil
+        attachItemObservers(item, gen: gen)
+        Task { [weak self] in await self?.refreshTracks(item) }
+        if notify {
+            onSeamlessAdvance?(nextIndex)
+        }
+    }
+
+    @discardableResult
+    func enqueueNext(_ src: PlaybackCoordinator.Source, stream: HGStream?, index: Int, title: String) -> Bool {
+        guard let currentItem = player.currentItem else { return false }
+        if queuedIndex == index, let q = queuedItem, player.items().contains(q), q.status != .failed {
+            player.actionAtItemEnd = .advance
+            return true
+        }
+        clearQueuedNext()
+        guard let built = buildPreparedItem(src, stream: stream, title: title) else { return false }
+        guard player.canInsert(built.item, after: currentItem) else { return false }
+        player.insert(built.item, after: currentItem)
+        queuedItem = built.item
+        queuedIndex = index
+        queuedExpectsVideo = built.expectsVideo
+        queuedIsHLS = built.isHLS
+        player.actionAtItemEnd = .advance
+        queuedStatusObservation = built.item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            Task { @MainActor in
+                guard let self, self.queuedItem === item, item.status == .failed else { return }
+                self.clearQueuedNext()
+            }
+        }
+        return true
+    }
+
+    func clearQueuedNext() {
+        queuedStatusObservation = nil
+        let cur = player.currentItem
+        if let q = queuedItem, q !== cur {
+            player.remove(q)
+        }
+        for item in player.items() where item !== cur {
+            player.remove(item)
+        }
+        queuedItem = nil
+        queuedIndex = nil
+        player.actionAtItemEnd = .pause
+    }
+
+    @discardableResult
+    func advanceToQueuedNext(expectedIndex: Int) -> Bool {
+        guard let q = queuedItem, queuedIndex == expectedIndex, q.status != .failed, player.items().contains(q) else {
+            return false
+        }
+        ignoreCurrentItemChange = true
+        player.advanceToNextItem()
+        ignoreCurrentItemChange = false
+        guard player.currentItem === q else {
+            clearQueuedNext()
+            return false
+        }
+        promoteQueuedItem(q, notify: false)
+        return true
+    }
+
+    func load(_ src: PlaybackCoordinator.Source, stream: HGStream?, start: Double?, title: String) async throws {
+        generation += 1
+        let gen = generation
+        transport.acceptingRequests = false
+        transport.expectPaused(true)
+        transport.suppress(for: 0.5)
+        statusObservation = nil
+        cancelReadyWait()
+        ignoreCurrentItemChange = true
+        clearQueuedNext()
+        player.currentItem?.cancelPendingSeeks()
+        guard let built = buildPreparedItem(src, stream: stream, title: title) else {
+            ignoreCurrentItemChange = false
+            throw URLError(.badURL)
+        }
+        let item = built.item
+        expectsVideo = built.expectsVideo
+        isHLSItem = built.isHLS
+        let resumeStart = start ?? 0
+        let isLocalFile = built.isLocalFile
+        // Only bypass buffering prediction when starting a network stream fresh at 0; local files and
+        // `start > 0` resumes prime `readyToPlay` first so audio and video timebases start locked together.
+        loadedStart = resumeStart
+        awaitingFirstPlay = !isLocalFile && resumeStart <= 0
+        player.volume = 1.0
+        audioGroup = nil; legibleGroup = nil; audioTracks = []; subtitleTracks = []; selectedAudio = nil; selectedSubtitle = nil
+        player.replaceCurrentItem(with: item)
+        ignoreCurrentItemChange = false
+        attachItemObservers(item, gen: gen)
         if resumeStart > 0 {
             await waitForReady(item, gen: gen, timeout: 4.0)
             guard generation == gen else { throw CancellationError() }
@@ -237,9 +358,12 @@ import UIKit
         cancelReadyWait()
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
+        ignoreCurrentItemChange = true
+        clearQueuedNext()
         player.currentItem?.cancelPendingSeeks()
         player.pause()
-        player.replaceCurrentItem(with: nil)
+        player.removeAllItems()
+        ignoreCurrentItemChange = false
     }
 
     var currentTime: Double { player.currentTime().seconds.isFinite ? player.currentTime().seconds : 0 }

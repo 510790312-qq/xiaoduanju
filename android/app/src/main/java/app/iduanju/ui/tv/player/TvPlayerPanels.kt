@@ -59,6 +59,29 @@ internal class TvPlayerPanels(private val host: TvOverlayHost, private val sessi
 
     fun episodes() {
         val detail = session.detail ?: return
+        if (session.live) {
+            val options = session.episodes.mapIndexed { idx, ep ->
+                TvMenuOption(
+                    key = "ch:$idx:${ep.vid}",
+                    label = ep.title.ifBlank { "频道 ${ep.ep}" },
+                    detail = ep.page?.takeIf { it.isNotBlank() },
+                    isSelected = idx == session.epIndex,
+                ) {
+                    session.select(idx)
+                }
+            }.ifEmpty { return }
+            open(TvOverlaySpec(
+                title = "频道 · 共${options.size}个",
+                subtitle = detail.title,
+                variant = TvOverlayVariant.Side,
+                autofocusKey = CHANNEL_MENU_FOCUS_KEY,
+                animateTransitions = false,
+                returnFocusKey = "player:episodes",
+            ) {
+                TvPlayerMenu(CHANNEL_MENU_FOCUS_KEY, options)
+            })
+            return
+        }
         val current = session.episode?.ep ?: 0
         val lines = tvEpisodeLines(detail)
         val state = mutableStateOf(defaultPickerState(detail, current, session.line?.id))
@@ -74,6 +97,7 @@ internal class TvPlayerPanels(private val host: TvOverlayHost, private val sessi
     }
 
     fun speed() {
+        if (session.live) return
         val options = PLAYER_SPEEDS.map { speed ->
             TvMenuOption("speed:$speed", speedText(speed), isSelected = speed == session.speed) { session.applySpeed(speed) }
         }
@@ -87,7 +111,9 @@ internal class TvPlayerPanels(private val host: TvOverlayHost, private val sessi
 
     fun quality() {
         open(TvOverlaySpec(
-            "画质与线路", "切换后保持集数与进度", autofocusKey = QUALITY_MENU_FOCUS_KEY,
+            title = if (session.live) "线路" else "画质与线路",
+            subtitle = if (session.live) "切换直播信号线路" else "切换后保持集数与进度",
+            autofocusKey = QUALITY_MENU_FOCUS_KEY,
             animateTransitions = false, returnFocusKey = "player:quality",
         ) {
             androidx.compose.runtime.LaunchedEffect(session.seriesId, session.episode?.ep) {
@@ -99,18 +125,19 @@ internal class TvPlayerPanels(private val host: TvOverlayHost, private val sessi
 
     private fun qualityOptions(): List<TvMenuOption> {
         val qualities = session.streams.distinctBy { it.streamId }.map { s ->
-            TvMenuOption("quality:${s.streamId}", s.quality ?: "自动", detail = s.quality, isSelected = s.streamId == session.stream?.streamId) {
+            val label = if (session.live) session.liveLineName(s) else (s.quality ?: "自动")
+            TvMenuOption("quality:${s.streamId}", label, detail = s.quality?.takeIf { it != label }, isSelected = s.streamId == session.stream?.streamId) {
                 session.streams.firstOrNull { it.streamId == s.streamId }?.let(session::selectStream)
             }
         }
         val lines = session.lines.filter { it.episodes.isNotEmpty() }.distinctBy { it.id }.map { line ->
             val selected = line.id == session.line?.id
-            TvMenuOption("line:${line.id}", line.name, detail = if (selected) "当前线路" else "${line.episodes.size} 集", isSelected = selected) {
+            TvMenuOption("line:${line.id}", line.name, detail = if (selected) "当前线路" else if (session.live) "${line.episodes.size} 个频道" else "${line.episodes.size} 集", isSelected = selected) {
                 session.lines.indexOfFirst { it.id == line.id && it.episodes.isNotEmpty() }
                     .takeIf { it >= 0 }?.let(session::selectLine)
             }
         }
-        return (qualities + lines).ifEmpty { listOf(TvMenuOption("quality:none", "自动", isSelected = true) {}) }
+        return (qualities + lines).ifEmpty { listOf(TvMenuOption("quality:none", if (session.live) "默认线路" else "自动", isSelected = true) {}) }
     }
 
     fun danmaku(isEnabled: () -> Boolean, onToggleEnabled: () -> Unit, onToast: (String) -> Unit) {

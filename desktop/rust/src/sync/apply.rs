@@ -14,7 +14,7 @@ use crate::library::LibraryStore;
 use crate::models::{AppSettings, HomeFolderConfig, MacCmsSite, PluginSubscription};
 use crate::telegram::models::TgChannel;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 const DEFAULT_FOLDER_ICON: &str = "folder";
 
@@ -119,6 +119,23 @@ fn home_aliases(value: Option<&Value>) -> HashMap<String, String> {
         .collect()
 }
 
+fn trim_as_is(s: &str) -> String {
+    s.trim().to_string()
+}
+
+fn bottom_tab_labels(value: Option<&Value>) -> BTreeMap<String, String> {
+    let Some(obj) = value.and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    obj.iter()
+        .filter_map(|(k, v)| {
+            let nk = k.trim();
+            let nv = v.as_str()?.trim();
+            (!nk.is_empty() && !nv.is_empty()).then(|| (nk.to_string(), nv.to_string()))
+        })
+        .collect()
+}
+
 /// 赋值语义：缺失的值回到默认（开关关闭、列表清空）。
 fn set_setting(settings: &mut AppSettings, key: &str, value: Option<&Value>) {
     let flag = value.and_then(Value::as_bool).unwrap_or(false);
@@ -129,6 +146,8 @@ fn set_setting(settings: &mut AppSettings, key: &str, value: Option<&Value>) {
         "homeOrder" => settings.home_source_order = string_list(value, keep_as_is),
         "homeHidden" => settings.hidden_home_sources = string_list(value, keep_as_is),
         "homeAliases" => settings.home_aliases = home_aliases(value),
+        "bottomTabOrder" => settings.bottom_tab_order = string_list(value, trim_as_is),
+        "bottomTabLabels" => settings.bottom_tab_labels = bottom_tab_labels(value),
         "pinnedSearchSources" => settings.pinned_search_sources = string_list(value, strip_search_prefix),
         _ => {}
     }
@@ -261,6 +280,8 @@ fn upsert_subscription(list: &mut Vec<PluginSubscription>, url: &str, f: &Fields
             cms_count: 0,
             plugins: Vec::new(),
             cms: Vec::new(),
+            entries: Vec::new(),
+            last_error: None,
         }),
     }
 }

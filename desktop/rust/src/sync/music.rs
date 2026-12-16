@@ -3,9 +3,9 @@
 //! 收藏导出成 iOS `MusicTrackItem` / Android `toPortableTrackJson` 的字段集；
 //! 导入兼容便携格式和旧版桌面直接序列化的 `MusicTrack`。
 
-use crate::models::MusicTrack;
+use crate::models::{MusicPlaylist, MusicTrack};
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const MS_PER_SECOND: f64 = 1000.0;
 /// iOS `MusicSourceKind` 的取值；其他平台名一律归为 `plugin`。
@@ -378,4 +378,258 @@ pub fn overlay_by_id(remote: Option<&Vec<Value>>, local: Vec<Value>, id_key: &st
             .cloned(),
     );
     out
+}
+
+/// 桌面自建歌单 → iOS/Android 便携 `MusicPlaylistItem` 格式。
+/// 必填字段：`id`, `name`, `subtitle`, `createdAtMs`, `tracks`（另可选 `coverURL`）。
+pub fn playlist_to_portable(pl: &MusicPlaylist) -> Value {
+    playlist_to_portable_preserving(pl, None)
+}
+
+fn playlist_to_portable_preserving(pl: &MusicPlaylist, remote_base: Option<&Value>) -> Value {
+    let remote_tracks_by_key: HashMap<String, Value> = remote_base
+        .and_then(|v| v.get("tracks"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|raw| {
+                    let converted = if is_portable_track(raw) {
+                        raw.clone()
+                    } else {
+                        track_to_portable(&track_from_portable(raw)?)
+                    };
+                    let key = track_from_portable(&converted)
+                        .map(|t| canonical_track_key(&t))
+                        .or_else(|| converted.get("id").and_then(Value::as_str).map(str::to_string))?;
+                    Some((key, converted))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut seen_keys = HashSet::new();
+    let mut tracks: Vec<Value> = Vec::with_capacity(pl.tracks.len());
+    for t in &pl.tracks {
+        let key = canonical_track_key(t);
+        if !seen_keys.insert(key.clone()) {
+            continue;
+        }
+        if let Some(remote_item) = remote_tracks_by_key.get(&key) {
+            tracks.push(remote_item.clone());
+        } else {
+            tracks.push(track_to_portable(t));
+        }
+    }
+
+    let created_at_ms = if pl.created_at_ms > 0 {
+        pl.created_at_ms
+    } else {
+        remote_base
+            .and_then(|v| v.get("createdAtMs"))
+            .and_then(Value::as_i64)
+            .filter(|&ts| ts > 0)
+            .unwrap_or(1)
+    };
+    let subtitle = if pl.subtitle.trim().is_empty() {
+        format!("自建歌单 · {} 首", tracks.len())
+    } else {
+        pl.subtitle.clone()
+    };
+    let cover = if !pl.cover.trim().is_empty() {
+        pl.cover.trim().to_string()
+    } else {
+        pl.tracks
+            .iter()
+            .find(|t| !t.cover.trim().is_empty())
+            .map(|t| t.cover.trim().to_string())
+            .unwrap_or_default()
+    };
+
+    let mut merged: Map<String, Value> = remote_base
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    merged.insert("id".into(), json!(pl.id));
+    merged.insert("name".into(), json!(pl.name));
+    merged.insert("subtitle".into(), json!(subtitle));
+    merged.insert("createdAtMs".into(), json!(created_at_ms));
+    if !cover.is_empty() {
+        merged.insert("coverURL".into(), json!(cover));
+    } else {
+        merged.remove("coverURL");
+    }
+    merged.insert("tracks".into(), Value::Array(tracks));
+    Value::Object(merged)
+}
+
+/// 便携 `MusicPlaylistItem`（或旧版桌面 `MusicPlaylist`）→ 桌面本机歌单。
+pub fn playlist_from_portable(item: &Value) -> Option<MusicPlaylist> {
+    let id = text(item, &["id"])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())?;
+    let name = text(item, &["name"])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())?;
+    let created_at_ms = item
+        .get("createdAtMs")
+        .or_else(|| item.get("created_at_ms"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let mut tracks: Vec<MusicTrack> = Vec::new();
+    let mut seen_keys = HashSet::new();
+    if let Some(arr) = item.get("tracks").and_then(Value::as_array) {
+        for raw in arr {
+            if let Some(t) = track_from_portable(raw) {
+                if t.id.trim().is_empty() {
+                    continue;
+                }
+                let key = canonical_track_key(&t);
+                if seen_keys.insert(key) {
+                    tracks.push(t);
+                }
+            }
+        }
+    }
+    let track_count = tracks.len();
+    let cover = text(item, &["coverURL", "cover"])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            tracks
+                .iter()
+                .find(|t| !t.cover.trim().is_empty())
+                .map(|t| t.cover.trim().to_string())
+        })
+        .unwrap_or_default();
+    let subtitle = text(item, &["subtitle"])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("自建歌单 · {} 首", track_count));
+    Some(MusicPlaylist {
+        id,
+        plugin_id: "local".into(),
+        plugin_name: "本机歌单".into(),
+        name,
+        subtitle,
+        cover,
+        track_count,
+        play_count_text: String::new(),
+        is_subscribed: false,
+        created_at_ms,
+        tracks,
+    })
+}
+
+/// 导出本机歌单为便携数组：本机歌单按 id 覆盖远端同 id 歌单（保留远端额外字段与曲目扩展字段），
+/// 过滤掉 `deleted` 墓碑中已删除的歌单，未删除的远端独有歌单规范化后原样保留。
+pub fn export_playlists(
+    remote: Option<&Vec<Value>>,
+    local: &[MusicPlaylist],
+    deleted: &BTreeMap<String, i64>,
+) -> Vec<Value> {
+    let remote = remote.map(Vec::as_slice).unwrap_or_default();
+    let remote_by_id: HashMap<String, &Value> = remote
+        .iter()
+        .filter_map(|v| {
+            let id = v.get("id").and_then(Value::as_str)?.trim();
+            (!id.is_empty()).then(|| (id.to_string(), v))
+        })
+        .collect();
+
+    let is_tombstoned = |id: &str, created_at_ms: i64| -> bool {
+        deleted
+            .get(id)
+            .copied()
+            .is_some_and(|del_ts| del_ts > 0 && created_at_ms <= del_ts)
+    };
+
+    let mut out = Vec::new();
+    let mut emitted_ids = HashSet::new();
+    for pl in local {
+        let id = pl.id.trim();
+        if id.is_empty() || is_tombstoned(id, pl.created_at_ms) || !emitted_ids.insert(id.to_string()) {
+            continue;
+        }
+        out.push(playlist_to_portable_preserving(pl, remote_by_id.get(id).copied()));
+    }
+
+    for raw in remote {
+        let Some(id) = raw
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if emitted_ids.contains(id) {
+            continue;
+        }
+        let created_at_ms = raw.get("createdAtMs").and_then(Value::as_i64).unwrap_or(0);
+        if is_tombstoned(id, created_at_ms) {
+            continue;
+        }
+        emitted_ids.insert(id.to_string());
+        if let Some(parsed) = playlist_from_portable(raw) {
+            out.push(playlist_to_portable_preserving(&parsed, Some(raw)));
+        }
+    }
+    out
+}
+
+/// 清理桌面本机歌单中的重复 id 与歌单内重复曲目，同步修复 `track_count` / `plugin_id`。
+pub fn dedup_local_music_playlists(list: &mut Vec<MusicPlaylist>) -> bool {
+    let mut out: Vec<MusicPlaylist> = Vec::with_capacity(list.len());
+    let mut id_to_idx: HashMap<String, usize> = HashMap::new();
+    let mut changed = false;
+
+    for mut pl in list.drain(..) {
+        if pl.id.trim().is_empty() || pl.name.trim().is_empty() {
+            changed = true;
+            continue;
+        }
+        if pl.plugin_id != "local" {
+            pl.plugin_id = "local".into();
+            changed = true;
+        }
+        if pl.plugin_name.trim().is_empty() {
+            pl.plugin_name = "本机歌单".into();
+            changed = true;
+        }
+        if dedup_local_music_favorites(&mut pl.tracks) {
+            changed = true;
+        }
+        if pl.track_count != pl.tracks.len() {
+            pl.track_count = pl.tracks.len();
+            changed = true;
+        }
+        if pl.cover.trim().is_empty() {
+            if let Some(c) = pl
+                .tracks
+                .iter()
+                .find(|t| !t.cover.trim().is_empty())
+                .map(|t| t.cover.trim().to_string())
+            {
+                pl.cover = c;
+                changed = true;
+            }
+        }
+        if let Some(&idx) = id_to_idx.get(&pl.id) {
+            changed = true;
+            let existing = &mut out[idx];
+            let mut seen: HashSet<String> = existing.tracks.iter().map(canonical_track_key).collect();
+            for t in pl.tracks {
+                if seen.insert(canonical_track_key(&t)) {
+                    existing.tracks.push(t);
+                }
+            }
+            existing.track_count = existing.tracks.len();
+            existing.subtitle = format!("自建歌单 · {} 首", existing.track_count);
+        } else {
+            id_to_idx.insert(pl.id.clone(), out.len());
+            out.push(pl);
+        }
+    }
+    *list = out;
+    changed
 }

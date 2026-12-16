@@ -10,6 +10,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../core/app_controller.dart';
 import '../core/models.dart';
 import '../core/search_grouper.dart';
+import '../core/season_parser.dart';
 import '../theme/doodle_kit.dart';
 import '../theme/idj_theme.dart';
 import '../theme/motion_kit.dart';
@@ -48,7 +49,9 @@ class _MediaPosterCardState extends State<MediaPosterCard> {
     final meta = it.displayMeta;
     final reduced = IdjMotion.isReducedMotion(context);
     final hoverScale = (!reduced && _hovered) ? 1.03 : 1.0;
-    return MouseRegion(
+    final posterCacheWidth = (240 * MediaQuery.devicePixelRatioOf(context)).round();
+    return RepaintBoundary(
+      child: MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
@@ -80,7 +83,9 @@ class _MediaPosterCardState extends State<MediaPosterCard> {
                       if (it.cover.isNotEmpty)
                         Image.network(
                           it.cover,
+                          cacheWidth: posterCacheWidth,
                           fit: BoxFit.cover,
+                          gaplessPlayback: true,
                           errorBuilder: (_, _, _) => Container(
                             color: c.surface,
                             alignment: Alignment.center,
@@ -213,6 +218,7 @@ class _MediaPosterCardState extends State<MediaPosterCard> {
           ],
         ),
       ),
+    ),
     );
   }
 }

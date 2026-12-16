@@ -126,6 +126,7 @@ class _MusicScreenState extends State<MusicScreen> {
   int _lastSearchTrigger = 0;
   int _lastAlbumTrigger = 0;
 
+  String? _openedLocalPlaylistId;
   String? _openedCollectionTitle;
   String? _openedCollectionSubtitle;
   String? _openedCollectionCover;
@@ -180,19 +181,348 @@ class _MusicScreenState extends State<MusicScreen> {
     );
   }
 
+  Future<void> _showCreateLocalPlaylistDialog({MusicTrack? initialTrack}) async {
+    final c = context.idj;
+    final nameCtrl = TextEditingController();
+    final createdName = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: c.elevated,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: c.hairline),
+        ),
+        title: Text(
+          initialTrack != null ? '新建歌单并加入歌曲' : '新建本机歌单',
+          style: TextStyle(color: c.text, fontSize: 16, fontWeight: FontWeight.w800),
+        ),
+        content: SizedBox(
+          width: 360,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (initialTrack != null) ...[
+                Text(
+                  '将加入：${initialTrack.title} - ${initialTrack.artist}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: c.secondary, fontSize: 12),
+                ),
+                const SizedBox(height: 10),
+              ],
+              YMTextField(
+                controller: nameCtrl,
+                placeholder: '输入歌单名称…',
+                leadingIcon: Icons.queue_music_rounded,
+                onSubmitted: (v) {
+                  if (v.trim().isNotEmpty) Navigator.of(ctx).pop(v.trim());
+                },
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text('取消', style: TextStyle(color: c.secondary)),
+          ),
+          TextButton(
+            onPressed: () {
+              final trimmed = nameCtrl.text.trim();
+              if (trimmed.isNotEmpty) Navigator.of(ctx).pop(trimmed);
+            },
+            child: Text(
+              initialTrack != null ? '创建并加入' : '创建',
+              style: TextStyle(color: c.accent, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+    nameCtrl.dispose();
+    if (createdName != null && createdName.isNotEmpty && mounted) {
+      await widget.ctrl.createLocalMusicPlaylist(createdName, initialTrack: initialTrack);
+    }
+  }
+
+  Future<void> _showRenameLocalPlaylistDialog(MusicPlaylist pl) async {
+    final c = context.idj;
+    final nameCtrl = TextEditingController(text: pl.name);
+    final nextName = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: c.elevated,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: c.hairline),
+        ),
+        title: Text(
+          '重命名本机歌单',
+          style: TextStyle(color: c.text, fontSize: 16, fontWeight: FontWeight.w800),
+        ),
+        content: SizedBox(
+          width: 360,
+          child: YMTextField(
+            controller: nameCtrl,
+            placeholder: '输入新的歌单名称…',
+            leadingIcon: Icons.edit_outlined,
+            onSubmitted: (v) {
+              if (v.trim().isNotEmpty) Navigator.of(ctx).pop(v.trim());
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text('取消', style: TextStyle(color: c.secondary)),
+          ),
+          TextButton(
+            onPressed: () {
+              final trimmed = nameCtrl.text.trim();
+              if (trimmed.isNotEmpty) Navigator.of(ctx).pop(trimmed);
+            },
+            child: Text('保存', style: TextStyle(color: c.accent, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+    nameCtrl.dispose();
+    if (nextName != null && nextName.isNotEmpty && nextName != pl.name && mounted) {
+      final ok = await widget.ctrl.renameLocalMusicPlaylist(pl.id, nextName);
+      if (ok && mounted && _openedLocalPlaylistId == pl.id) {
+        setState(() => _openedCollectionTitle = nextName);
+      }
+    }
+  }
+
+  Future<void> _confirmDeleteLocalPlaylist(MusicPlaylist pl) async {
+    final c = context.idj;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: c.elevated,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: c.hairline),
+        ),
+        title: Text(
+          '删除本机歌单',
+          style: TextStyle(color: c.text, fontSize: 16, fontWeight: FontWeight.w800),
+        ),
+        content: Text(
+          '确定删除「${pl.name}」（共 ${pl.tracks.length} 首歌曲）吗？此操作无法撤销，并会同步移除云端记录。',
+          style: TextStyle(color: c.secondary, fontSize: 13.5, height: 1.45),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text('取消', style: TextStyle(color: c.secondary)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text('确认删除', style: TextStyle(color: c.danger, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      final ok = await widget.ctrl.deleteLocalMusicPlaylist(pl.id);
+      if (ok && mounted && _openedLocalPlaylistId == pl.id) {
+        _closeCollection();
+      }
+    }
+  }
+
+  Future<void> _showAddToLocalPlaylistDialog(MusicTrack track) async {
+    final c = context.idj;
+    final ctrl = widget.ctrl;
+    final quickNameCtrl = TextEditingController();
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: c.elevated,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: c.hairline),
+        ),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              '收藏到本机歌单',
+              style: TextStyle(color: c.text, fontSize: 16, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              '${track.title}${track.artist.isNotEmpty ? " · ${track.artist}" : ""}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: c.secondary, fontSize: 12, fontWeight: FontWeight.w500),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 390,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: YMTextField(
+                      controller: quickNameCtrl,
+                      placeholder: '新建歌单名称并直接加入…',
+                      leadingIcon: Icons.add_rounded,
+                      onSubmitted: (v) async {
+                        final trimmed = v.trim();
+                        if (trimmed.isEmpty) return;
+                        Navigator.of(ctx).pop();
+                        await ctrl.createLocalMusicPlaylist(trimmed, initialTrack: track);
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  YMControlSurface(
+                    radius: 12,
+                    focused: true,
+                    height: 38,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    onTap: () async {
+                      final trimmed = quickNameCtrl.text.trim();
+                      if (trimmed.isEmpty) {
+                        ctrl.showToast('请输入新歌单名称');
+                        return;
+                      }
+                      Navigator.of(ctx).pop();
+                      await ctrl.createLocalMusicPlaylist(trimmed, initialTrack: track);
+                    },
+                    child: Center(
+                      child: Text(
+                        '新建并加入',
+                        style: TextStyle(color: c.accent, fontSize: 12.5, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Divider(color: c.hairline, height: 1),
+              const SizedBox(height: 10),
+              if (ctrl.musicLocalPlaylists.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  child: Center(
+                    child: Text(
+                      '暂无本机歌单，在上方输入名称即可新建并加入',
+                      style: TextStyle(color: c.secondary, fontSize: 12.5),
+                    ),
+                  ),
+                )
+              else
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 280),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: ctrl.musicLocalPlaylists.length,
+                    separatorBuilder: (_, _) => Divider(color: c.hairline, height: 1),
+                    itemBuilder: (_, i) {
+                      final pl = ctrl.musicLocalPlaylists[i];
+                      final alreadyIn = pl.tracks.any((t) => t.canonicalKey == track.canonicalKey || t.uid == track.uid);
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () async {
+                          Navigator.of(ctx).pop();
+                          await ctrl.addTrackToLocalPlaylist(pl.id, track);
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                          child: Row(
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(8),
+                                child: pl.cover.isNotEmpty
+                                    ? Image.network(
+                                        pl.cover,
+                                        width: 38,
+                                        height: 38,
+                                        fit: BoxFit.cover,
+                                        errorBuilder: (_, _, _) => Container(
+                                          width: 38,
+                                          height: 38,
+                                          color: _CodaPalette.card(c),
+                                          child: Icon(Icons.queue_music_rounded, color: c.secondary, size: 18),
+                                        ),
+                                      )
+                                    : Container(
+                                        width: 38,
+                                        height: 38,
+                                        color: _CodaPalette.card(c),
+                                        child: Icon(Icons.queue_music_rounded, color: c.accent, size: 18),
+                                      ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      pl.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(color: c.text, fontSize: 13.5, fontWeight: FontWeight.w600),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '${pl.tracks.length} 首歌曲',
+                                      style: TextStyle(color: c.secondary, fontSize: 11.5),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Icon(
+                                alreadyIn ? Icons.check_circle_rounded : Icons.add_circle_outline_rounded,
+                                color: alreadyIn ? c.accent : c.secondary,
+                                size: 19,
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text('关闭', style: TextStyle(color: c.secondary)),
+          ),
+        ],
+      ),
+    );
+    quickNameCtrl.dispose();
+  }
+
   Future<void> _openPlaylist(MusicPlaylist pl) async {
     if (_subTab == 3) _subTab = 0;
     _collectionFilterCtrl.clear();
+    final isLocal = pl.isLocal;
     setState(() {
       _showingSearch = false;
       _collectionFilter = '';
+      _openedLocalPlaylistId = isLocal ? pl.id : null;
       _openedCollectionTitle = pl.name;
       _openedCollectionSubtitle = pl.subtitle;
       _openedCollectionCover = pl.cover;
-      _openedCollectionTracks = pl.tracks.isNotEmpty ? pl.tracks : null;
-      _loadingCollection = pl.tracks.isEmpty;
+      _openedCollectionTracks = (isLocal || pl.tracks.isNotEmpty) ? pl.tracks : null;
+      _loadingCollection = !isLocal && pl.tracks.isEmpty;
     });
-    if (pl.tracks.isEmpty) {
+    if (!isLocal && pl.tracks.isEmpty) {
       final fetched = await widget.ctrl.fetchPlaylistTracks(pl);
       if (!mounted) return;
       setState(() {
@@ -210,6 +540,7 @@ class _MusicScreenState extends State<MusicScreen> {
     setState(() {
       _showingSearch = false;
       _collectionFilter = '';
+      _openedLocalPlaylistId = null;
       _openedCollectionTitle = album;
       _openedCollectionSubtitle = track.artist.trim().isNotEmpty ? '专辑 · ${track.artist}' : '专辑曲目列表';
       _openedCollectionCover = track.cover;
@@ -230,6 +561,7 @@ class _MusicScreenState extends State<MusicScreen> {
     setState(() {
       _showingSearch = false;
       _collectionFilter = '';
+      _openedLocalPlaylistId = null;
       _openedCollectionTitle = title;
       _openedCollectionSubtitle = subtitle;
       _openedCollectionCover = cover;
@@ -242,6 +574,7 @@ class _MusicScreenState extends State<MusicScreen> {
     _collectionFilterCtrl.clear();
     setState(() {
       _collectionFilter = '';
+      _openedLocalPlaylistId = null;
       _openedCollectionTitle = null;
       _openedCollectionTracks = null;
       _loadingCollection = false;
@@ -251,6 +584,7 @@ class _MusicScreenState extends State<MusicScreen> {
   void _selectSubTab(int idx) {
     setState(() {
       _showingSearch = false;
+      _openedLocalPlaylistId = null;
       _openedCollectionTitle = null;
       _subTab = idx;
     });
@@ -516,32 +850,63 @@ class _MusicScreenState extends State<MusicScreen> {
   }
 
   Widget _buildCodaSearchBox(IdjColors c, AppController ctrl, {double width = 280}) {
+    void submitSearch(String raw) {
+      final q = raw.trim();
+      if (q.isEmpty) return;
+      setState(() {
+        _showingSearch = true;
+        _openedCollectionTitle = null;
+      });
+      ctrl.searchMusic(q);
+    }
+
     return SizedBox(
       width: width,
       height: 36,
       child: TextField(
         controller: _searchCtrl,
-        onSubmitted: (q) {
-          if (q.trim().isEmpty) return;
-          setState(() {
-            _showingSearch = true;
-            _openedCollectionTitle = null;
-          });
-          ctrl.searchMusic(q);
-        },
+        onChanged: (_) => setState(() {}),
+        onSubmitted: submitSearch,
         style: TextStyle(color: c.text, fontSize: 13),
         decoration: InputDecoration(
           hintText: '搜索歌曲、歌手或专辑',
           hintStyle: TextStyle(color: c.tertiary, fontSize: 12.5),
           prefixIcon: Icon(Icons.search_rounded, size: 17, color: c.secondary),
           suffixIcon: _searchCtrl.text.isNotEmpty
-              ? IconButton(
-                  padding: EdgeInsets.zero,
-                  icon: Icon(Icons.close_rounded, size: 15, color: c.secondary),
-                  onPressed: () {
-                    _searchCtrl.clear();
-                    setState(() => _showingSearch = false);
-                  },
+              ? Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                      icon: Icon(Icons.close_rounded, size: 15, color: c.secondary),
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        ctrl.clearMusicSearch();
+                        setState(() => _showingSearch = false);
+                      },
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(right: 5),
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: () => submitSearch(_searchCtrl.text),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: _CodaPalette.accent(c),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: const Text(
+                              '搜索',
+                              style: TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 )
               : null,
           filled: true,
@@ -749,6 +1114,7 @@ class _MusicScreenState extends State<MusicScreen> {
                                     onTap: () => ctrl.playMusicTrack(t, queue: recTracks),
                                     onPlayNext: () => ctrl.playTrackNextInQueue(t),
                                     onOpenAlbum: t.album.trim().isNotEmpty ? () => _openAlbumForTrack(t) : null,
+                                    onAddToPlaylist: () => _showAddToLocalPlaylistDialog(t),
                                     onToggleFav: () => ctrl.toggleMusicFavorite(t),
                                   );
                                 }).toList(),
@@ -1035,7 +1401,7 @@ class _MusicScreenState extends State<MusicScreen> {
                       if (seen.add('${pl.pluginId}:${pl.id}')) merged.add(pl);
                     }
                   }
-                  for (final pl in [...ctrl.musicPlaylists, ...ctrl.musicCloudPlaylists]) {
+                  for (final pl in [...ctrl.musicLocalPlaylists, ...ctrl.musicPlaylists, ...ctrl.musicCloudPlaylists]) {
                     if ((pl.name.toLowerCase().contains(q) || pl.subtitle.toLowerCase().contains(q)) &&
                         seen.add('${pl.pluginId}:${pl.id}')) {
                       merged.add(pl);
@@ -1299,8 +1665,89 @@ class _MusicScreenState extends State<MusicScreen> {
                 onTap: () => ctrl.playMusicTrack(t, queue: ctrl.musicFavorites),
                 onPlayNext: () => ctrl.playTrackNextInQueue(t),
                 onOpenAlbum: t.album.trim().isNotEmpty ? () => _openAlbumForTrack(t) : null,
+                onAddToPlaylist: () => _showAddToLocalPlaylistDialog(t),
                 onToggleFav: () => ctrl.toggleMusicFavorite(t),
               )),
+        const SizedBox(height: 28),
+        _codaSectionHeader(
+          c,
+          '本机歌单 (${ctrl.musicLocalPlaylists.length})',
+          note: '跨端同步至 WebDAV',
+          trailing: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: () => _showCreateLocalPlaylistDialog(),
+              child: Container(
+                height: 30,
+                padding: const EdgeInsets.symmetric(horizontal: 13),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: _CodaPalette.accent(c).withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: _CodaPalette.accent(c).withValues(alpha: 0.35)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.add_rounded, color: _CodaPalette.accent(c), size: 15),
+                    const SizedBox(width: 4),
+                    Text(
+                      '新建歌单',
+                      style: TextStyle(
+                        color: _CodaPalette.accent(c),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        if (ctrl.musicLocalPlaylists.isEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+            decoration: BoxDecoration(
+              color: _CodaPalette.card(c),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: _CodaPalette.hairline(c)),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.queue_music_rounded, color: c.tertiary, size: 22),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    '暂无本机歌单。点击右上角「新建歌单」，或在任意歌曲 / 在线歌单上加入或克隆到本机歌单。',
+                    style: TextStyle(color: c.secondary, fontSize: 13),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: ctrl.musicLocalPlaylists.length,
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 5,
+              crossAxisSpacing: 16,
+              mainAxisSpacing: 20,
+              childAspectRatio: 0.77,
+            ),
+            itemBuilder: (_, i) {
+              final pl = ctrl.musicLocalPlaylists[i];
+              return _PlaylistTile(
+                playlist: pl,
+                onTap: () => _openPlaylist(pl),
+                onRename: () => _showRenameLocalPlaylistDialog(pl),
+                onDelete: () => _confirmDeleteLocalPlaylist(pl),
+              );
+            },
+          ),
         const SizedBox(height: 28),
         _codaSectionHeader(
           c,
@@ -1706,6 +2153,8 @@ class _MusicScreenState extends State<MusicScreen> {
                               prof.avatarUrl,
                               width: 44,
                               height: 44,
+                              cacheWidth: (44 * MediaQuery.devicePixelRatioOf(context)).round(),
+                              cacheHeight: (44 * MediaQuery.devicePixelRatioOf(context)).round(),
                               fit: BoxFit.cover,
                               gaplessPlayback: true,
                               errorBuilder: (_, _, _) => _UserInitialAvatar(
@@ -2067,7 +2516,7 @@ class _MusicScreenState extends State<MusicScreen> {
             ),
             const SizedBox(width: 12),
             Text(
-              '搜索结果 · ${ctrl.musicResults.length} 首${ctrl.musicSearchPlaylists.isNotEmpty ? " · ${ctrl.musicSearchPlaylists.length} 个歌单" : ""}',
+              '搜索结果 · ${ctrl.musicResults.length} 首${ctrl.musicSearchPlaylists.isNotEmpty ? " · ${ctrl.musicSearchPlaylists.length} 个歌单" : ""}${ctrl.musicSearchHasMore ? " · 可加载更多" : ""}',
               style: TextStyle(color: c.text, fontSize: 16, fontWeight: FontWeight.w800),
             ),
           ],
@@ -2096,40 +2545,186 @@ class _MusicScreenState extends State<MusicScreen> {
         Expanded(
           child: ctrl.searchingMusic
               ? const YMMusicTrackListSkeleton()
-              : ctrl.musicResults.isEmpty && ctrl.musicSearchPlaylists.isEmpty
-                  ? Center(child: Text('未找到匹配歌曲或歌单', style: TextStyle(color: c.secondary, fontSize: 14)))
-                  : ctrl.musicResults.isEmpty
-                      ? Center(child: Text('未找到匹配单曲，可直接点击上方相关歌单收听', style: TextStyle(color: c.secondary, fontSize: 13)))
-                      : ListView.builder(
-                      padding: const EdgeInsets.only(bottom: 96),
-                      itemCount: ctrl.musicResults.length,
-                      itemBuilder: (_, i) {
-                        final t = ctrl.musicResults[i];
-                        return _MusicTrackRowTile(
-                          track: t,
-                          index: i + 1,
-                          active: ctrl.currentTrack?.uid == t.uid,
-                          favorited: ctrl.isMusicFavorited(t),
-                          selected: _selectedTrackUid == t.uid,
-                          isPlaying: ctrl.currentTrack?.uid == t.uid && ctrl.musicPlaying,
-                          onSelect: () => _selectTrack(t),
-                          onPlay: () => _playOrToggleTrack(t, ctrl.musicResults),
-                          onTap: () => ctrl.playMusicTrack(t, queue: ctrl.musicResults),
-                          onPlayNext: () => ctrl.playTrackNextInQueue(t),
-                          onOpenAlbum: t.album.trim().isNotEmpty ? () => _openAlbumForTrack(t) : null,
-                          onToggleFav: () => ctrl.toggleMusicFavorite(t),
-                          onSecondaryTap: (pos) =>
-                              _showSearchTrackMenu(pos, t, ctrl),
-                        );
-                      },
-                    ),
+              : ctrl.hasCompletedMusicSearch &&
+                      ctrl.musicResults.isEmpty &&
+                      ctrl.musicSearchPlaylists.isEmpty
+                  ? Center(
+                      child: Container(
+                        constraints: const BoxConstraints(maxWidth: 420),
+                        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 28),
+                        decoration: BoxDecoration(
+                          color: _CodaPalette.fill(c),
+                          borderRadius: BorderRadius.circular(22),
+                          border: Border.all(color: _CodaPalette.hairline(c), width: 0.8),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 54,
+                              height: 54,
+                              decoration: BoxDecoration(
+                                color: _CodaPalette.accent(c).withValues(alpha: 0.14),
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(
+                                ctrl.musicSearchQueriedSources == 0
+                                    ? Icons.extension_off_rounded
+                                    : Icons.search_off_rounded,
+                                size: 26,
+                                color: ctrl.musicSearchQueriedSources == 0
+                                    ? _CodaPalette.accent(c)
+                                    : c.secondary,
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            Text(
+                              ctrl.musicSearchQueriedSources == 0
+                                  ? '暂无可搜索的音乐源'
+                                  : '未找到「${ctrl.musicSearchQuery}」相关结果',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: c.text, fontSize: 16, fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              ctrl.musicSearchQueriedSources == 0
+                                  ? '请先在「音源与账号」安装或启用支持搜索的音乐插件、MusicFree 音源或个人 NAS'
+                                  : '已查询 ${ctrl.musicSearchQueriedSources} 个音源，换个关键词、歌手名或精简字词试试',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: c.secondary, fontSize: 13, height: 1.5),
+                            ),
+                            const SizedBox(height: 18),
+                            MouseRegion(
+                              cursor: SystemMouseCursors.click,
+                              child: GestureDetector(
+                                onTap: () {
+                                  if (ctrl.musicSearchQueriedSources == 0) {
+                                    _selectSubTab(4);
+                                  } else {
+                                    _searchCtrl.clear();
+                                    ctrl.clearMusicSearch();
+                                    setState(() => _showingSearch = false);
+                                  }
+                                },
+                                child: Container(
+                                  height: 36,
+                                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                                  decoration: BoxDecoration(
+                                    color: _CodaPalette.accent(c),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: Text(
+                                    ctrl.musicSearchQueriedSources == 0 ? '前往管理音源' : '清空搜索',
+                                    style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w700),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : ctrl.musicResults.isEmpty && ctrl.musicSearchPlaylists.isEmpty
+                      ? Center(child: Text('输入关键词并回车开始聚合搜索', style: TextStyle(color: c.secondary, fontSize: 14)))
+                      : ctrl.musicResults.isEmpty
+                          ? Center(child: Text('未找到匹配单曲，可直接点击上方相关歌单收听', style: TextStyle(color: c.secondary, fontSize: 13)))
+                          : ListView.builder(
+                              padding: const EdgeInsets.only(bottom: 96),
+                              itemCount: ctrl.musicResults.length + 1,
+                              itemBuilder: (_, i) {
+                                if (i == ctrl.musicResults.length) {
+                                  return Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 18),
+                                    child: Center(
+                                      child: ctrl.loadingMoreMusicSearch
+                                          ? Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                SizedBox(
+                                                  width: 16,
+                                                  height: 16,
+                                                  child: CircularProgressIndicator(
+                                                    strokeWidth: 2,
+                                                    color: _CodaPalette.accent(c),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 8),
+                                                Text(
+                                                  '正在加载第 ${ctrl.musicSearchPage + 1} 页…',
+                                                  style: TextStyle(color: c.secondary, fontSize: 13),
+                                                ),
+                                              ],
+                                            )
+                                          : ctrl.musicSearchHasMore
+                                              ? MouseRegion(
+                                                  cursor: SystemMouseCursors.click,
+                                                  child: GestureDetector(
+                                                    onTap: () => ctrl.loadMoreMusicSearch(),
+                                                    child: Container(
+                                                      height: 36,
+                                                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                                                      decoration: BoxDecoration(
+                                                        color: _CodaPalette.fill(c),
+                                                        borderRadius: BorderRadius.circular(999),
+                                                        border: Border.all(color: _CodaPalette.hairline(c)),
+                                                      ),
+                                                      child: Row(
+                                                        mainAxisSize: MainAxisSize.min,
+                                                        children: [
+                                                          Icon(Icons.expand_more_rounded, size: 18, color: _CodaPalette.accent(c)),
+                                                          const SizedBox(width: 4),
+                                                          Text(
+                                                            '加载更多',
+                                                            style: TextStyle(color: c.text, fontSize: 13, fontWeight: FontWeight.w600),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ),
+                                                )
+                                              : Text(
+                                                  '已显示全部 ${ctrl.musicResults.length} 首搜索结果',
+                                                  style: TextStyle(color: c.tertiary, fontSize: 12),
+                                                ),
+                                    ),
+                                  );
+                                }
+                                final t = ctrl.musicResults[i];
+                                return _MusicTrackRowTile(
+                                  track: t,
+                                  index: i + 1,
+                                  active: ctrl.currentTrack?.uid == t.uid,
+                                  favorited: ctrl.isMusicFavorited(t),
+                                  selected: _selectedTrackUid == t.uid,
+                                  isPlaying: ctrl.currentTrack?.uid == t.uid && ctrl.musicPlaying,
+                                  onSelect: () => _selectTrack(t),
+                                  onPlay: () => _playOrToggleTrack(t, ctrl.musicResults),
+                                  onTap: () => ctrl.playMusicTrack(t, queue: ctrl.musicResults),
+                                  onPlayNext: () => ctrl.playTrackNextInQueue(t),
+                                  onOpenAlbum: t.album.trim().isNotEmpty ? () => _openAlbumForTrack(t) : null,
+                                  onAddToPlaylist: () => _showAddToLocalPlaylistDialog(t),
+                                  onToggleFav: () => ctrl.toggleMusicFavorite(t),
+                                  onSecondaryTap: (pos) =>
+                                      _showSearchTrackMenu(pos, t, ctrl),
+                                );
+                              },
+                            ),
         ),
       ],
     );
   }
 
   Widget _buildCollectionView(IdjColors c, AppController ctrl) {
-    final allTracks = _openedCollectionTracks ?? const <MusicTrack>[];
+    final localPl = _openedLocalPlaylistId == null
+        ? null
+        : ctrl.musicLocalPlaylists.where((p) => p.id == _openedLocalPlaylistId).firstOrNull;
+    final effectiveTitle = localPl?.name ?? _openedCollectionTitle ?? '';
+    final effectiveSubtitle = localPl != null
+        ? '本机歌单 · ${localPl.tracks.length} 首'
+        : _openedCollectionSubtitle;
+    final effectiveCover = localPl != null ? localPl.cover : _openedCollectionCover;
+    final allTracks = localPl?.tracks ?? (_openedCollectionTracks ?? const <MusicTrack>[]);
     final q = _collectionFilter.trim().toLowerCase();
     final tracks = q.isEmpty
         ? allTracks
@@ -2201,11 +2796,13 @@ class _MusicScreenState extends State<MusicScreen> {
           children: [
             ClipRRect(
               borderRadius: BorderRadius.circular(18),
-              child: _openedCollectionCover != null && _openedCollectionCover!.isNotEmpty
+              child: effectiveCover != null && effectiveCover.isNotEmpty
                   ? Image.network(
-                      _openedCollectionCover!,
+                      effectiveCover,
                       width: 152,
                       height: 152,
+                      cacheWidth: (152 * MediaQuery.devicePixelRatioOf(context)).round(),
+                      cacheHeight: (152 * MediaQuery.devicePixelRatioOf(context)).round(),
                       fit: BoxFit.cover,
                       gaplessPlayback: true,
                       errorBuilder: (_, _, _) => Container(
@@ -2230,17 +2827,19 @@ class _MusicScreenState extends State<MusicScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    _openedCollectionTitle ?? '',
+                    effectiveTitle,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: c.text, fontSize: 24, fontWeight: FontWeight.w800),
                   ),
-                  if (_openedCollectionSubtitle != null) ...[
+                  if (effectiveSubtitle != null) ...[
                     const SizedBox(height: 6),
-                    Text(_openedCollectionSubtitle!, style: TextStyle(color: c.secondary, fontSize: 13)),
+                    Text(effectiveSubtitle, style: TextStyle(color: c.secondary, fontSize: 13)),
                   ],
                   const SizedBox(height: 16),
-                  Row(
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
                     children: [
                       if (tracks.isNotEmpty) ...[
                         MouseRegion(
@@ -2260,14 +2859,13 @@ class _MusicScreenState extends State<MusicScreen> {
                                 children: [
                                   Icon(Icons.play_arrow_rounded, color: _CodaPalette.onPrimaryCTA(c), size: 20),
                                   const SizedBox(width: 5),
-                                  Text('播放 (${tracks.length})',
+                                  Text('播放全部 (${tracks.length})',
                                       style: TextStyle(color: _CodaPalette.onPrimaryCTA(c), fontSize: 14, fontWeight: FontWeight.w700)),
                                 ],
                               ),
                             ),
                           ),
                         ),
-                        const SizedBox(width: 10),
                         MouseRegion(
                           cursor: SystemMouseCursors.click,
                           child: GestureDetector(
@@ -2295,6 +2893,86 @@ class _MusicScreenState extends State<MusicScreen> {
                           ),
                         ),
                       ],
+                      if (localPl != null) ...[
+                        MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            onTap: () => _showRenameLocalPlaylistDialog(localPl),
+                            child: Container(
+                              height: 44,
+                              padding: const EdgeInsets.symmetric(horizontal: 16),
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: _CodaPalette.fill(c),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.edit_outlined, color: c.text, size: 16),
+                                  const SizedBox(width: 6),
+                                  Text('重命名', style: TextStyle(color: c.text, fontSize: 13.5, fontWeight: FontWeight.w600)),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            onTap: () => _confirmDeleteLocalPlaylist(localPl),
+                            child: Container(
+                              height: 44,
+                              padding: const EdgeInsets.symmetric(horizontal: 16),
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: c.danger.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(color: c.danger.withValues(alpha: 0.35)),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.delete_outline_rounded, color: c.danger, size: 16),
+                                  const SizedBox(width: 6),
+                                  Text('删除歌单', style: TextStyle(color: c.danger, fontSize: 13.5, fontWeight: FontWeight.w600)),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ] else if (allTracks.isNotEmpty)
+                        MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            onTap: () => ctrl.cloneMusicPlaylistToLocal(effectiveTitle, allTracks),
+                            child: Container(
+                              height: 44,
+                              padding: const EdgeInsets.symmetric(horizontal: 18),
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: _CodaPalette.accent(c).withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(color: _CodaPalette.accent(c).withValues(alpha: 0.35)),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.library_add_rounded, color: _CodaPalette.accent(c), size: 17),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    '克隆到本机歌单',
+                                    style: TextStyle(
+                                      color: _CodaPalette.accent(c),
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                 ],
@@ -2327,6 +3005,10 @@ class _MusicScreenState extends State<MusicScreen> {
                           onTap: () => ctrl.playMusicTrack(t, queue: tracks),
                           onPlayNext: () => ctrl.playTrackNextInQueue(t),
                           onOpenAlbum: t.album.trim().isNotEmpty ? () => _openAlbumForTrack(t) : null,
+                          onAddToPlaylist: () => _showAddToLocalPlaylistDialog(t),
+                          onRemoveFromPlaylist: localPl != null
+                              ? () => ctrl.removeTrackFromLocalPlaylist(localPl.id, t.id)
+                              : null,
                           onToggleFav: () => ctrl.toggleMusicFavorite(t),
                         );
                       },
@@ -2462,6 +3144,7 @@ class _CodaDesktopFeaturedCardState extends State<_CodaDesktopFeaturedCard> {
                       height: 218,
                       child: Image.network(
                         widget.coverUrl,
+                        cacheWidth: (380 * MediaQuery.devicePixelRatioOf(context)).round(),
                         fit: BoxFit.cover,
                         gaplessPlayback: true,
                         errorBuilder: (_, _, _) => const SizedBox.shrink(),
@@ -2631,8 +3314,15 @@ class _CodaDesktopFeaturedCardState extends State<_CodaDesktopFeaturedCard> {
 class _PlaylistTile extends StatefulWidget {
   final MusicPlaylist playlist;
   final VoidCallback onTap;
+  final VoidCallback? onRename;
+  final VoidCallback? onDelete;
 
-  const _PlaylistTile({required this.playlist, required this.onTap});
+  const _PlaylistTile({
+    required this.playlist,
+    required this.onTap,
+    this.onRename,
+    this.onDelete,
+  });
 
   @override
   State<_PlaylistTile> createState() => _PlaylistTileState();
@@ -2677,6 +3367,7 @@ class _PlaylistTileState extends State<_PlaylistTile> {
                         if (pl.cover.isNotEmpty)
                           Image.network(
                             pl.cover,
+                            cacheWidth: (220 * MediaQuery.devicePixelRatioOf(context)).round(),
                             fit: BoxFit.cover,
                             gaplessPlayback: true,
                             errorBuilder: (_, _, _) => Container(color: _CodaPalette.card(c)),
@@ -2703,8 +3394,49 @@ class _PlaylistTileState extends State<_PlaylistTile> {
                             ),
                           ),
                         ),
-                        // Top-right Coda PlayCountBadge
-                        if (pl.playCountText.isNotEmpty)
+                        // Top-right local playlist actions or PlayCountBadge
+                        if (widget.onRename != null || widget.onDelete != null)
+                          Positioned(
+                            top: 6,
+                            right: 6,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.52),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (widget.onRename != null)
+                                    Tooltip(
+                                      message: '重命名',
+                                      child: GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: widget.onRename,
+                                        child: const Padding(
+                                          padding: EdgeInsets.all(4),
+                                          child: Icon(Icons.edit_outlined, color: Colors.white, size: 13),
+                                        ),
+                                      ),
+                                    ),
+                                  if (widget.onDelete != null)
+                                    Tooltip(
+                                      message: '删除歌单',
+                                      child: GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: widget.onDelete,
+                                        child: const Padding(
+                                          padding: EdgeInsets.all(4),
+                                          child: Icon(Icons.delete_outline_rounded, color: Color(0xFFFCA5A5), size: 13),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          )
+                        else if (pl.playCountText.isNotEmpty)
                           Positioned(
                             top: 8,
                             right: 8,
@@ -2724,6 +3456,22 @@ class _PlaylistTileState extends State<_PlaylistTile> {
                                     style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w600),
                                   ),
                                 ],
+                              ),
+                            ),
+                          ),
+                        if (pl.isLocal)
+                          Positioned(
+                            right: 8,
+                            bottom: 8,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.48),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                '${pl.tracks.length} 首',
+                                style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w600),
                               ),
                             ),
                           ),
@@ -2807,6 +3555,8 @@ class _ChartCard extends StatelessWidget {
                             cover,
                             width: 108,
                             height: 108,
+                            cacheWidth: (108 * MediaQuery.devicePixelRatioOf(context)).round(),
+                            cacheHeight: (108 * MediaQuery.devicePixelRatioOf(context)).round(),
                             fit: BoxFit.cover,
                             gaplessPlayback: true,
                             errorBuilder: (_, _, _) => _ChartFallbackCover(title: chart.name),
@@ -2914,6 +3664,8 @@ class _MusicTrackRowTile extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback? onPlayNext;
   final VoidCallback? onOpenAlbum;
+  final VoidCallback? onAddToPlaylist;
+  final VoidCallback? onRemoveFromPlaylist;
   final VoidCallback onToggleFav;
   final void Function(Offset globalPosition)? onSecondaryTap;
 
@@ -2931,6 +3683,8 @@ class _MusicTrackRowTile extends StatelessWidget {
     required this.onTap,
     this.onPlayNext,
     this.onOpenAlbum,
+    this.onAddToPlaylist,
+    this.onRemoveFromPlaylist,
     required this.onToggleFav,
     this.onSecondaryTap,
   });
@@ -2981,6 +3735,8 @@ class _MusicTrackRowTile extends StatelessWidget {
                         track.cover,
                         width: artSide,
                         height: artSide,
+                        cacheWidth: (artSide * MediaQuery.devicePixelRatioOf(context)).round(),
+                        cacheHeight: (artSide * MediaQuery.devicePixelRatioOf(context)).round(),
                         fit: BoxFit.cover,
                         gaplessPlayback: true,
                         errorBuilder: (_, _, _) => Container(
@@ -3044,6 +3800,20 @@ class _MusicTrackRowTile extends StatelessWidget {
                   tooltip: '下一首播放',
                   onPressed: onPlayNext,
                   icon: Icon(Icons.playlist_play_rounded, color: c.secondary, size: 19),
+                ),
+              if (onAddToPlaylist != null)
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: '收藏到本机歌单',
+                  onPressed: onAddToPlaylist,
+                  icon: Icon(Icons.playlist_add_rounded, color: c.secondary, size: 18),
+                ),
+              if (onRemoveFromPlaylist != null)
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: '从此歌单移除',
+                  onPressed: onRemoveFromPlaylist,
+                  icon: Icon(Icons.remove_circle_outline_rounded, color: c.danger, size: 17),
                 ),
               IconButton(
                 visualDensity: VisualDensity.compact,

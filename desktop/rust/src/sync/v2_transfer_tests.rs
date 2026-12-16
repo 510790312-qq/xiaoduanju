@@ -343,6 +343,7 @@ fn paths_derive_v2_root_from_configured_file() {
         username: "u".into(),
         password: "p".into(),
         remote_path: path.into(),
+        auto_sync: false,
         last_sync_ms: None,
     };
     let paths = V2Paths::new(&cfg("iDuanJu/sync.idjbackup"));

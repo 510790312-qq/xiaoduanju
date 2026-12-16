@@ -213,6 +213,27 @@ extension _PluginsScreenWorkbenchExt on _PluginsScreenState {
                 ),
                 const Spacer(),
                 if (activeMode == 0 && ctrl.plugins.isNotEmpty) ...[
+                  if (ctrl.pluginUpdates.isNotEmpty) ...[
+                    YMAsyncButton(
+                      label: ctrl.updatingAllPlugins ? '更新中…' : '一键更新全部 (${ctrl.pluginUpdates.length})',
+                      icon: Icons.system_update_alt_rounded,
+                      filled: true,
+                      loading: ctrl.updatingAllPlugins,
+                      height: 32,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      onPressed: ctrl.updateAllPlugins,
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  YMAsyncButton(
+                    label: ctrl.checkingPluginUpdates ? '检查中…' : '检查更新',
+                    icon: Icons.update_rounded,
+                    loading: ctrl.checkingPluginUpdates,
+                    height: 32,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    onPressed: () => ctrl.checkPluginUpdates(),
+                  ),
+                  const SizedBox(width: 8),
                   YMAsyncButton(
                     label: _batchMode ? '完成批量' : '批量管理',
                     icon: _batchMode ? Icons.check_rounded : Icons.checklist_rounded,
@@ -472,6 +493,7 @@ extension _PluginsScreenWorkbenchExt on _PluginsScreenState {
       if (_pluginFilter == 'enabled' && !p.enabled) return false;
       if (_pluginFilter == 'disabled' && p.enabled) return false;
       if (_pluginFilter == 'broken' && (p.lastError ?? '').trim().isEmpty) return false;
+      if (_pluginFilter == 'updatable' && !ctrl.pluginUpdates.containsKey(p.id)) return false;
       if (_pluginFilter == 'login' && !p.allowsLogin) return false;
       if (_pluginFilter == 'adult' && !p.adult) return false;
       if (q.isNotEmpty) {
@@ -508,6 +530,7 @@ extension _PluginsScreenWorkbenchExt on _PluginsScreenState {
 
     final anyCollapsed = activeBuckets.any((k) => _isBucketCollapsed(k, grouped[k]!.length));
     final brokenCount = ctrl.plugins.where((p) => (p.lastError ?? '').trim().isNotEmpty).length;
+    final updatableCount = ctrl.plugins.where((p) => ctrl.pluginUpdates.containsKey(p.id)).length;
     final loginCount = ctrl.plugins.where((p) => p.allowsLogin).length;
     final adultCount = ctrl.plugins.where((p) => p.adult).length;
     final disabledCount = ctrl.plugins.where((p) => !p.enabled).length;
@@ -566,6 +589,16 @@ extension _PluginsScreenWorkbenchExt on _PluginsScreenState {
                         label: '已停用 $disabledCount',
                         active: _pluginFilter == 'disabled',
                         onTap: () => _rebuild(() => _pluginFilter = 'disabled'),
+                      ),
+                    ],
+                    if (updatableCount > 0) ...[
+                      const SizedBox(width: 6),
+                      _buildFilterChip(
+                        c,
+                        label: '可更新 ($updatableCount)',
+                        active: _pluginFilter == 'updatable',
+                        accent: c.accent,
+                        onTap: () => _rebuild(() => _pluginFilter = 'updatable'),
                       ),
                     ],
                     if (brokenCount > 0) ...[
@@ -841,6 +874,7 @@ extension _PluginsScreenWorkbenchExt on _PluginsScreenState {
     final hiddenByAdult = pl.adult && !ctrl.settings.showAdult;
     final hasError = (pl.lastError ?? '').trim().isNotEmpty;
     final prof = ctrl.accountProfiles[pl.id];
+    final pendingUpdate = ctrl.pluginUpdates[pl.id];
     final selected = _selectedIds.contains(pl.id);
     final dotColor = hasError ? c.danger : (pl.enabled && !hiddenByAdult ? c.ok : c.tertiary);
 
@@ -931,6 +965,10 @@ extension _PluginsScreenWorkbenchExt on _PluginsScreenState {
                             _buildMiniTag(c, '需登录', color: c.secondary),
                           ],
                           if (hasError) ...[const SizedBox(width: 6), _buildMiniTag(c, '异常', color: c.danger)],
+                          if (pendingUpdate != null) ...[
+                            const SizedBox(width: 6),
+                            _buildMiniTag(c, '可更新 v${pendingUpdate.latestVersion}', color: c.accent),
+                          ],
                           if (pl.adult) ...[
                             const SizedBox(width: 6),
                             _buildMiniTag(c, hiddenByAdult ? '18+ 已隐藏' : '18+', color: c.danger),
@@ -955,6 +993,17 @@ extension _PluginsScreenWorkbenchExt on _PluginsScreenState {
                   ),
                 ),
                 if (!_batchMode) ...[
+                  if (pendingUpdate != null) ...[
+                    const SizedBox(width: 8),
+                    YMAsyncButton(
+                      label: '更新',
+                      icon: Icons.upgrade_rounded,
+                      focused: true,
+                      height: 28,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      onPressed: () => ctrl.updateSinglePlugin(pendingUpdate),
+                    ),
+                  ],
                   const SizedBox(width: 8),
                   YMAsyncIconButton(
                     icon: Icons.play_arrow_rounded,

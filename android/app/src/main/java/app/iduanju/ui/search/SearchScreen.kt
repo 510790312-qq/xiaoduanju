@@ -178,11 +178,14 @@ fun SearchScreen(
     var verify by vm.verify
     var searchGen by vm.gen
 
-    // Reactive multi-source list: enabled video/shortdrama plugins + enabled CMS sites (zero built-in third-party sources)
+    // Reactive multi-source list: enabled video/shortdrama/searchable-live plugins + enabled CMS sites (zero built-in third-party sources)
     val sources by remember { derivedStateOf {
         val adult = ia.cms.adultUnlocked
         val st = ia.settings
-        ia.plugins.visible(adult).filter { it.type == "video" || it.type == "shortdrama" }
+        ia.plugins.visible(adult).filter {
+            app.iduanju.plugin.PluginStore.isVodType(it.type) ||
+                (it.type == "live" && ia.plugins.hasCapability(it.id, "search"))
+        }
             .map { "plugin:" + it.id to st.displayLabel("plugin:" + it.id, it.name) } +
             if (st.enableCMS) ia.cms.visibleSites.map { "cms:" + it.key to st.displayLabel("cms:" + it.key, it.name) } else emptyList()
     } }
@@ -240,6 +243,7 @@ fun SearchScreen(
         hotErr = null
         val candidates = ia.plugins.videoPlugins(ia.cms.adultUnlocked)
         val firstPlugin = candidates.firstOrNull { !it.adult && ia.plugins.hasCapability(it.id, "peopleRank") }
+            ?: candidates.firstOrNull { !it.adult && app.iduanju.plugin.PluginStore.isVodType(it.type) }
             ?: candidates.firstOrNull { !it.adult }
             ?: candidates.firstOrNull()
         if (firstPlugin == null) {

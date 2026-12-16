@@ -395,17 +395,33 @@ object MusicFreeRuntime {
         ProbeResult(platform, version, author, srcUrl, caps, searchTypes.ifEmpty { listOf("music") })
     }
 
-    suspend fun search(cfg: MusicFreePluginConfig, query: String, page: Int = 1, limit: Int = 18): List<MusicTrack> =
-        withContext(Dispatchers.IO) {
-            if (!cfg.supports("search")) return@withContext emptyList()
-            val raw = runCatching { runJS(cfg.script, "globalThis.__mfSearch(${JSONObject.quote(query)}, $page)", timeoutSec = 15) }.getOrNull()
-            val arr = (raw as? JSONObject)?.optJSONArray("data") ?: return@withContext emptyList()
-            val out = mutableListOf<MusicTrack>()
-            for (i in 0 until minOf(arr.length(), limit)) {
-                arr.optJSONObject(i)?.let { toTrack(it, cfg) }?.let(out::add)
-            }
-            out
+    suspend fun searchPage(
+        cfg: MusicFreePluginConfig,
+        query: String,
+        page: Int = 1,
+        limit: Int = 50,
+    ): Pair<List<MusicTrack>, Boolean> = withContext(Dispatchers.IO) {
+        if (!cfg.supports("search")) return@withContext emptyList<MusicTrack>() to false
+        val safePage = page.coerceAtLeast(1)
+        val safeLimit = limit.coerceAtLeast(1)
+        val raw = runCatching {
+            runJS(cfg.script, "globalThis.__mfSearch(${JSONObject.quote(query)}, $safePage)", timeoutSec = 15)
+        }.getOrNull() as? JSONObject ?: return@withContext emptyList<MusicTrack>() to false
+        val arr = raw.optJSONArray("data") ?: return@withContext emptyList<MusicTrack>() to false
+        val out = mutableListOf<MusicTrack>()
+        for (i in 0 until minOf(arr.length(), safeLimit)) {
+            arr.optJSONObject(i)?.let { toTrack(it, cfg) }?.let(out::add)
         }
+        val hasMore = when {
+            out.isEmpty() -> false
+            raw.optBoolean("hasExplicitIsEnd", false) -> !raw.optBoolean("isEnd", true)
+            else -> out.size >= minOf(safeLimit, 15)
+        }
+        out to hasMore
+    }
+
+    suspend fun search(cfg: MusicFreePluginConfig, query: String, page: Int = 1, limit: Int = 50): List<MusicTrack> =
+        searchPage(cfg, query, page, limit).first
 
     suspend fun fetchCharts(cfg: MusicFreePluginConfig, maxBoards: Int = 4): List<MusicChart> = withContext(Dispatchers.IO) {
         if (!cfg.supports("topLists")) return@withContext emptyList()
@@ -1288,10 +1304,15 @@ object MusicFreeRuntime {
   };
   g.__mfSearch = async (query, page) => {
     const p = g.__mfResolvePlugin();
-    if (typeof p.search !== 'function') return { data: [] };
+    if (typeof p.search !== 'function') return { data: [], isEnd: true, hasExplicitIsEnd: true };
     const r = await p.search(query, page || 1, 'music');
-    if (Array.isArray(r)) return { data: r };
-    return { data: Array.isArray(r && r.data) ? r.data : [] };
+    if (Array.isArray(r)) return { data: r, isEnd: false, hasExplicitIsEnd: false };
+    const data = Array.isArray(r && r.data) ? r.data
+      : (Array.isArray(r && r.items) ? r.items
+        : (Array.isArray(r && r.songs) ? r.songs
+          : (Array.isArray(r && r.list) ? r.list : [])));
+    const hasExplicitIsEnd = !!(r && typeof r.isEnd === 'boolean');
+    return { data, isEnd: Boolean(r && r.isEnd), hasExplicitIsEnd };
   };
   g.__mfCharts = async (maxBoards) => {
     const p = g.__mfResolvePlugin();

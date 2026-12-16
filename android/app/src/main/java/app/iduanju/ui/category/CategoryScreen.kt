@@ -352,11 +352,9 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
     } }
     val cols = LocalLayoutMetrics.current.posterCols
     val full: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
-    val pageColor = c.bg
-    val gridBackdrop = rememberGlassBackdrop(pageColor)
 
     DSPage(glow = !scrolled) {
-        LazyVerticalGrid(GridCells.Fixed(cols), Modifier.fillMaxSize().statusBarsPadding().then(if (filterMode) Modifier.glassBackdropSource(gridBackdrop) else Modifier), state = grid,
+        LazyVerticalGrid(GridCells.Fixed(cols), Modifier.fillMaxSize().statusBarsPadding(), state = grid,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = rootBottomInset() + 12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
             item("tabs", full, "tabs") {
@@ -478,7 +476,7 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
             .background(remember(c.bg) { Brush.verticalGradient(0f to c.bg, 0.42f to c.bg, 1f to c.bg.copy(alpha = 0f)) }))
         AnimatedVisibility(collapsed, Modifier.statusBarsPadding().padding(horizontal = 12.dp).padding(top = 2.dp),
             enter = slideInVertically(DS.panel()) { -it } + fadeIn(Motion.fade()), exit = slideOutVertically(DS.panel()) { -it } + fadeOut(Motion.fade())) {
-            StickyStrip(picks.map { it.second }, gridBackdrop) { filterSheetChanged = false; filterSheetOpen = true }
+            StickyStrip(picks.map { it.second }) { filterSheetChanged = false; filterSheetOpen = true }
         }
         if (filterSheetOpen && filterMode) {
             // 复用顶部同一份 FilterPanel（主分类滑块/子分类原样式/已选/重置全一致）。
@@ -620,12 +618,12 @@ private fun FilterPanel(p: HGPanel, selected: Map<String, String>, picks: List<P
 }
 
 @Composable
-private fun StickyStrip(names: List<String>, backdrop: GlassBackdropState, onExpand: () -> Unit) {
+private fun StickyStrip(names: List<String>, onExpand: () -> Unit) {
     val c = IdjThemeColors
     // 整条可点（全部剧集文字、空白、展开按钮都唤出筛选弹层），展开只是视觉按钮，
     // 不再嵌套第二个 clickable。文字 weight(1f) 占满剩余宽度并省略号截断，
     // 展开按钮因此真正靠右对齐（以前 weight(1f, fill=false) 与 Spacer 平分宽度）。
-    Row(Modifier.fillMaxWidth().glassSurface(RoundedCornerShape(23.dp), backdrop = backdrop, shadowRadius = 15.dp)
+    Row(Modifier.fillMaxWidth().ymControlSurface(RoundedCornerShape(23.dp), floating = true)
         .testTag("filter.strip").pressClick(0.99f, label = "展开筛选", onClick = onExpand)
         .heightIn(min = 46.dp).padding(start = 14.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {

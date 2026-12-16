@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -57,6 +59,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -64,6 +67,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -105,6 +109,253 @@ private fun cleanChartCaption(raw: String): String {
 
 // ==================== 1. 推荐 (DiscoverTab: Coda Featured + 3-Row Track Matrix + Mood Scenes + Shelves) ====================
 
+private fun LazyListScope.codaSearchResultsSection(
+    keyPrefix: String,
+    pad: Dp,
+    isWideLayout: Boolean,
+    searching: Boolean,
+    searchActiveQuery: String,
+    hasCompletedSearch: Boolean,
+    searchQueriedSources: Int,
+    searchSourceFilter: String?,
+    onSelectSearchSourceFilter: (String?) -> Unit,
+    searchPage: Int,
+    searchHasMore: Boolean,
+    loadingMoreSearch: Boolean,
+    onLoadMoreSearch: () -> Unit,
+    searchResults: List<MusicTrack>,
+    searchPlaylists: List<MusicPlaylist>,
+    onClearSearch: () -> Unit,
+    onOpenPlugins: () -> Unit,
+    onOpenPlaylist: (MusicPlaylist) -> Unit,
+    onPlayTrack: (MusicTrack, List<MusicTrack>) -> Unit,
+) {
+    if (searching && searchResults.isEmpty() && searchPlaylists.isEmpty()) {
+        item("${keyPrefix}_searching") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = pad, vertical = 48.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                CircularProgressIndicator(Modifier.size(26.dp), color = CodaTheme.accent, strokeWidth = 2.5.dp)
+                Text(
+                    text = if (searchActiveQuery.isNotBlank()) "正在聚合搜索「$searchActiveQuery」…" else "正在聚合搜索…",
+                    fontSize = 14.sp,
+                    color = CodaTheme.secondary,
+                )
+                Text(
+                    text = "取消",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = CodaTheme.accent,
+                    modifier = Modifier.clickable(onClick = onClearSearch),
+                )
+            }
+        }
+        return
+    }
+
+    if (hasCompletedSearch && !searching && searchResults.isEmpty() && searchPlaylists.isEmpty()) {
+        item("${keyPrefix}_empty") {
+            Box(Modifier.padding(horizontal = pad)) {
+                if (searchQueriedSources == 0) {
+                    CodaLibraryEmptyCard(
+                        icon = Icons.Rounded.Extension,
+                        tint = CodaTheme.accent,
+                        title = "暂无可搜索的音乐源",
+                        subtitle = "请先安装或启用支持搜索的音乐插件 / MusicFree 音源，或添加个人 NAS 曲库后再试",
+                        primaryLabel = "管理音乐插件",
+                        onPrimary = onOpenPlugins,
+                        secondaryLabel = "清空搜索",
+                        onSecondary = onClearSearch,
+                    )
+                } else {
+                    CodaLibraryEmptyCard(
+                        icon = Icons.Rounded.Search,
+                        tint = CodaTheme.secondary,
+                        title = if (searchActiveQuery.isNotBlank()) "未找到「$searchActiveQuery」相关结果" else "未找到相关结果",
+                        subtitle = "已查询 $searchQueriedSources 个音源，换个关键词、歌手名或精简字词试试",
+                        primaryLabel = "清空搜索",
+                        onPrimary = onClearSearch,
+                        secondaryLabel = null,
+                        onSecondary = null,
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    if (searchPlaylists.isNotEmpty()) {
+        item("${keyPrefix}_playlists") {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                CodaSectionHeader(
+                    title = "相关歌单",
+                    subtitle = "在线找到 ${searchPlaylists.size} 个歌单",
+                    modifier = Modifier.padding(horizontal = pad),
+                    trailing = if (searchResults.isEmpty()) {
+                        {
+                            Text(
+                                "清空",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = CodaTheme.accent,
+                                modifier = Modifier.clickable(onClick = onClearSearch),
+                            )
+                        }
+                    } else null,
+                )
+                val cardSide = if (isWideLayout) 154.dp else 136.dp
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = pad),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    items(searchPlaylists, key = { "${keyPrefix}_pl_${it.id}" }) { pl ->
+                        CodaPlaylistCoverCard(pl = pl, side = cardSide, onClick = { onOpenPlaylist(pl) })
+                    }
+                }
+            }
+        }
+    }
+
+    if (searchResults.isNotEmpty()) {
+        val sourceCounts = LinkedHashMap<String, Int>()
+        searchResults.forEach { t ->
+            val label = t.sourceDisplayLabel
+            sourceCounts[label] = (sourceCounts[label] ?: 0) + 1
+        }
+        val activeFilter = searchSourceFilter?.takeIf { sourceCounts.containsKey(it) }
+        val filteredResults = if (activeFilter == null) {
+            searchResults
+        } else {
+            searchResults.filter { it.sourceDisplayLabel == activeFilter }
+        }
+
+        item("${keyPrefix}_tracks_hdr") {
+            CodaSectionHeader(
+                title = "聚合搜索结果",
+                subtitle = if (activeFilter != null) {
+                    "已筛选 ${filteredResults.size} / ${searchResults.size} 首 · $activeFilter"
+                } else {
+                    "已加载 ${searchResults.size} 首" + if (searchHasMore) " · 可继续加载" else ""
+                },
+                modifier = Modifier.padding(horizontal = pad),
+                trailing = {
+                    Text(
+                        "清空",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = CodaTheme.accent,
+                        modifier = Modifier.clickable(onClick = onClearSearch),
+                    )
+                },
+            )
+        }
+
+        if (sourceCounts.size > 1) {
+            item("${keyPrefix}_source_filter") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = pad),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val allOn = activeFilter == null
+                    Box(
+                        modifier = Modifier
+                            .height(30.dp)
+                            .clip(CircleShape)
+                            .background(if (allOn) CodaTheme.accent.copy(alpha = 0.14f) else CodaTheme.fill)
+                            .clickable { onSelectSearchSourceFilter(null) }
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "全部 (${searchResults.size})",
+                            fontSize = 12.5.sp,
+                            fontWeight = if (allOn) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (allOn) CodaTheme.accent else CodaTheme.fg,
+                        )
+                    }
+                    sourceCounts.forEach { (label, cnt) ->
+                        val on = activeFilter == label
+                        Box(
+                            modifier = Modifier
+                                .height(30.dp)
+                                .clip(CircleShape)
+                                .background(if (on) CodaTheme.accent.copy(alpha = 0.14f) else CodaTheme.fill)
+                                .clickable { onSelectSearchSourceFilter(if (on) null else label) }
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "$label ($cnt)",
+                                fontSize = 12.5.sp,
+                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (on) CodaTheme.accent else CodaTheme.fg,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        items(filteredResults, key = { "${keyPrefix}_sr_${it.id}" }) { t ->
+            CodaTrackRow(
+                track = t,
+                onClick = { onPlayTrack(t, filteredResults) },
+                modifier = Modifier.padding(horizontal = pad),
+            )
+        }
+
+        item("${keyPrefix}_load_more") {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = pad, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (loadingMoreSearch) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(Modifier.size(16.dp), color = CodaTheme.accent, strokeWidth = 2.dp)
+                        Text("正在加载第 ${searchPage + 1} 页…", fontSize = 13.sp, color = CodaTheme.secondary)
+                    }
+                } else if (searchHasMore) {
+                    LaunchedEffect(searchActiveQuery, searchPage) {
+                        onLoadMoreSearch()
+                    }
+                    Row(
+                        modifier = Modifier
+                            .height(38.dp)
+                            .clip(CircleShape)
+                            .background(CodaTheme.fill)
+                            .border(0.6.dp, CodaTheme.divider, CircleShape)
+                            .clickable(onClick = onLoadMoreSearch)
+                            .padding(horizontal = 18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.ExpandMore, null, tint = CodaTheme.accent, modifier = Modifier.size(18.dp))
+                        Text("加载更多", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = CodaTheme.fg)
+                    }
+                } else {
+                    Text(
+                        "已显示全部 ${filteredResults.size} 首搜索结果",
+                        fontSize = 12.sp,
+                        color = CodaTheme.tertiary,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun DiscoverTab(
     pad: Dp,
@@ -119,6 +370,15 @@ internal fun DiscoverTab(
     onSearchSubmit: () -> Unit,
     onClearSearch: () -> Unit,
     searching: Boolean,
+    searchActiveQuery: String,
+    hasCompletedSearch: Boolean,
+    searchQueriedSources: Int,
+    searchSourceFilter: String?,
+    onSelectSearchSourceFilter: (String?) -> Unit,
+    searchPage: Int,
+    searchHasMore: Boolean,
+    loadingMoreSearch: Boolean,
+    onLoadMoreSearch: () -> Unit,
     searchResults: List<MusicTrack>,
     searchPlaylists: List<MusicPlaylist>,
     searchPlaceholder: String,
@@ -186,63 +446,29 @@ internal fun DiscoverTab(
                 }
             }
 
-            if (searchResults.isNotEmpty() || searchPlaylists.isNotEmpty()) {
-                if (searchPlaylists.isNotEmpty()) {
-                    item("search_playlists") {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            CodaSectionHeader(
-                                title = "相关歌单",
-                                subtitle = "在线找到 ${searchPlaylists.size} 个歌单",
-                                modifier = Modifier.padding(horizontal = pad),
-                                trailing = if (searchResults.isEmpty()) {
-                                    {
-                                        Text(
-                                            "清空",
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = CodaTheme.accent,
-                                            modifier = Modifier.clickable(onClick = onClearSearch),
-                                        )
-                                    }
-                                } else null,
-                            )
-                            val cardSide = if (isWideLayout) 154.dp else 136.dp
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = pad),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            ) {
-                                items(searchPlaylists, key = { it.id }) { pl ->
-                                    CodaPlaylistCoverCard(pl = pl, side = cardSide, onClick = { onOpenPlaylist(pl) })
-                                }
-                            }
-                        }
-                    }
-                }
-                if (searchResults.isNotEmpty()) {
-                    item("search_tracks_hdr") {
-                        CodaSectionHeader(
-                            title = "聚合搜索结果",
-                            subtitle = "共 ${searchResults.size} 首",
-                            modifier = Modifier.padding(horizontal = pad),
-                            trailing = {
-                                Text(
-                                    "清空",
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = CodaTheme.accent,
-                                    modifier = Modifier.clickable(onClick = onClearSearch),
-                                )
-                            },
-                        )
-                    }
-                    items(searchResults.take(30), key = { "sr-${it.id}" }) { t ->
-                        CodaTrackRow(
-                            track = t,
-                            onClick = { onPlayTrack(t, searchResults) },
-                            modifier = Modifier.padding(horizontal = pad),
-                        )
-                    }
-                }
+            val showSearchSection = searching || hasCompletedSearch || searchResults.isNotEmpty() || searchPlaylists.isNotEmpty()
+            if (showSearchSection) {
+                codaSearchResultsSection(
+                    keyPrefix = "disc",
+                    pad = pad,
+                    isWideLayout = isWideLayout,
+                    searching = searching,
+                    searchActiveQuery = searchActiveQuery,
+                    hasCompletedSearch = hasCompletedSearch,
+                    searchQueriedSources = searchQueriedSources,
+                    searchSourceFilter = searchSourceFilter,
+                    onSelectSearchSourceFilter = onSelectSearchSourceFilter,
+                    searchPage = searchPage,
+                    searchHasMore = searchHasMore,
+                    loadingMoreSearch = loadingMoreSearch,
+                    onLoadMoreSearch = onLoadMoreSearch,
+                    searchResults = searchResults,
+                    searchPlaylists = searchPlaylists,
+                    onClearSearch = onClearSearch,
+                    onOpenPlugins = onOpenPlugins,
+                    onOpenPlaylist = onOpenPlaylist,
+                    onPlayTrack = onPlayTrack,
+                )
             } else if (!hasPlugins) {
                 item("empty_sources") {
                     CodaEmptySourcesView(
@@ -674,6 +900,15 @@ internal fun ChartsTab(
     onSearchSubmit: () -> Unit,
     onClearSearch: () -> Unit,
     searching: Boolean,
+    searchActiveQuery: String,
+    hasCompletedSearch: Boolean,
+    searchQueriedSources: Int,
+    searchSourceFilter: String?,
+    onSelectSearchSourceFilter: (String?) -> Unit,
+    searchPage: Int,
+    searchHasMore: Boolean,
+    loadingMoreSearch: Boolean,
+    onLoadMoreSearch: () -> Unit,
     searchResults: List<MusicTrack>,
     searchPlaylists: List<MusicPlaylist>,
     searchPlaceholder: String,
@@ -729,44 +964,29 @@ internal fun ChartsTab(
                 }
             }
 
-            if (searchResults.isNotEmpty() || searchPlaylists.isNotEmpty()) {
-                if (searchPlaylists.isNotEmpty()) {
-                    item("ex_sr_pl") {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            CodaSectionHeader(
-                                title = "相关歌单",
-                                subtitle = "在线找到 ${searchPlaylists.size} 个歌单",
-                                modifier = Modifier.padding(horizontal = pad),
-                                trailing = if (searchResults.isEmpty()) {
-                                    {
-                                        Text("清空", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = CodaTheme.accent, modifier = Modifier.clickable(onClick = onClearSearch))
-                                    }
-                                } else null,
-                            )
-                            val cardSide = if (isWideLayout) 154.dp else 136.dp
-                            LazyRow(contentPadding = PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                items(searchPlaylists, key = { it.id }) { pl ->
-                                    CodaPlaylistCoverCard(pl = pl, side = cardSide, onClick = { onOpenPlaylist(pl) })
-                                }
-                            }
-                        }
-                    }
-                }
-                if (searchResults.isNotEmpty()) {
-                    item("ex_sr_tr_hdr") {
-                        CodaSectionHeader(
-                            title = "搜索结果",
-                            subtitle = "共 ${searchResults.size} 首",
-                            modifier = Modifier.padding(horizontal = pad),
-                            trailing = {
-                                Text("清空", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = CodaTheme.accent, modifier = Modifier.clickable(onClick = onClearSearch))
-                            },
-                        )
-                    }
-                    items(searchResults.take(30), key = { "ex-sr-${it.id}" }) { t ->
-                        CodaTrackRow(track = t, onClick = { onPlayTrack(t, searchResults) }, modifier = Modifier.padding(horizontal = pad))
-                    }
-                }
+            val showSearchSection = searching || hasCompletedSearch || searchResults.isNotEmpty() || searchPlaylists.isNotEmpty()
+            if (showSearchSection) {
+                codaSearchResultsSection(
+                    keyPrefix = "ex",
+                    pad = pad,
+                    isWideLayout = isWideLayout,
+                    searching = searching,
+                    searchActiveQuery = searchActiveQuery,
+                    hasCompletedSearch = hasCompletedSearch,
+                    searchQueriedSources = searchQueriedSources,
+                    searchSourceFilter = searchSourceFilter,
+                    onSelectSearchSourceFilter = onSelectSearchSourceFilter,
+                    searchPage = searchPage,
+                    searchHasMore = searchHasMore,
+                    loadingMoreSearch = loadingMoreSearch,
+                    onLoadMoreSearch = onLoadMoreSearch,
+                    searchResults = searchResults,
+                    searchPlaylists = searchPlaylists,
+                    onClearSearch = onClearSearch,
+                    onOpenPlugins = onOpenPlugins,
+                    onOpenPlaylist = onOpenPlaylist,
+                    onPlayTrack = onPlayTrack,
+                )
             } else {
                 if (platforms.size > 2) {
                     item("platform_filter") {
@@ -1287,6 +1507,7 @@ internal fun LibraryTab(
     onOpenSettings: () -> Unit,
 ) {
     val totalPlaylists = store.cloudPlaylists.size + store.playlists.size
+    var pendingDeletePlaylist by remember { mutableStateOf<MusicPlaylist?>(null) }
     val cloudLiked = store.cloudPlaylists.firstOrNull { it.playCountText == "红心" || it.name.contains("我喜欢") }
 
     GlassPullToRefresh(
@@ -1620,7 +1841,7 @@ internal fun LibraryTab(
                                                     pl = pl,
                                                     isLocal = true,
                                                     onClick = { onOpenPlaylist(pl) },
-                                                    onDelete = { store.deletePlaylist(pl.id) },
+                                                    onDelete = { pendingDeletePlaylist = pl },
                                                     modifier = Modifier.weight(1f),
                                                 )
                                             }
@@ -1686,6 +1907,33 @@ internal fun LibraryTab(
                 }
             }
         }
+    }
+
+    pendingDeletePlaylist?.let { targetPl ->
+        AlertDialog(
+            onDismissRequest = { pendingDeletePlaylist = null },
+            containerColor = CodaTheme.surface,
+            title = { Text("删除本机歌单", color = CodaTheme.fg, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "确定要删除「${targetPl.name}」（共 ${targetPl.tracks.size} 首歌曲）吗？删除后无法恢复。",
+                    color = CodaTheme.secondary,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    store.deletePlaylist(targetPl.id)
+                    pendingDeletePlaylist = null
+                }) {
+                    Text("删除", color = CodaTheme.heart, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeletePlaylist = null }) {
+                    Text("取消", color = CodaTheme.secondary)
+                }
+            },
+        )
     }
 }
 
@@ -2380,6 +2628,7 @@ internal fun CodaResponsiveTrackList(
     showRank: Boolean = false,
     dense: Boolean = false,
     onPlay: (MusicTrack) -> Unit,
+    onRemoveTrack: ((MusicTrack) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (twoCol) {
@@ -2393,6 +2642,7 @@ internal fun CodaResponsiveTrackList(
                             rank = rank,
                             dense = dense || true,
                             onClick = { onPlay(t) },
+                            onRemoveFromPlaylist = onRemoveTrack?.let { fn -> { fn(t) } },
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -2408,6 +2658,7 @@ internal fun CodaResponsiveTrackList(
                     rank = if (showRank) idx + 1 else null,
                     dense = dense,
                     onClick = { onPlay(t) },
+                    onRemoveFromPlaylist = onRemoveTrack?.let { fn -> { fn(t) } },
                 )
             }
         }
@@ -2429,6 +2680,7 @@ internal fun CodaTrackRow(
     rank: Int? = null,
     dense: Boolean = false,
     showDivider: Boolean = true,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
 ) {
     val player = IdjApp.instance.musicPlayer
     val store = IdjApp.instance.musicStore
@@ -2563,6 +2815,16 @@ internal fun CodaTrackRow(
                             player.showFullPlayer = true
                         },
                     )
+                    if (onRemoveFromPlaylist != null) {
+                        DropdownMenuItem(
+                            text = { Text("从歌单中移除", color = CodaTheme.heart) },
+                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = CodaTheme.heart, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                menuOpen = false
+                                onRemoveFromPlaylist()
+                            },
+                        )
+                    }
                 }
             }
         }

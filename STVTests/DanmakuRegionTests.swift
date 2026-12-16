@@ -108,6 +108,60 @@ final class DanmakuRegionTests: XCTestCase {
         XCTAssertEqual(tuple.items[0].mode, .top)
     }
 
+    func testContinuousVirtualDanmakuStageOffsetAndLaneTailCarryOver() {
+        // 1. Continuous offset prefers lastRenderedStageTime when active, falling back to currentOffset + prevDuration.
+        XCTAssertEqual(
+            DanmakuVirtualStageMath.nextStageOffset(currentOffset: 0, lastRenderedStageTime: 89.75, previousEpisodeDuration: 90.0),
+            89.75,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            DanmakuVirtualStageMath.nextStageOffset(currentOffset: 90.0, lastRenderedStageTime: 90.0, previousEpisodeDuration: 85.0),
+            175.0,
+            accuracy: 0.001
+        )
+
+        // 2. Trailing lane tails capture live in-flight comments from ep N and ignore already-finished ones.
+        let stageOffset = 90.0
+        let travelDur = 8.5
+        let screenW: CGFloat = 400
+        let liveEntries: [DanmakuVirtualStageMath.LiveEntry] = [
+            // Expired before handoff (70 + 8.5 < 90): ignored
+            .init(lane: 0, stageStartTime: 70.0, width: 120, duration: travelDur),
+            // Still entering lane 0 near the right edge at t=89.5 (started 0.5s before handoff!)
+            .init(lane: 0, stageStartTime: 89.5, width: 180, duration: travelDur),
+            // Earlier comment in lane 0 should not overwrite newer 89.5 tail
+            .init(lane: 0, stageStartTime: 84.0, width: 100, duration: travelDur),
+            // Lane 1 cleared the right edge long ago (started at 82.0; gap ~ 2.5s -> clear by 84.5)
+            .init(lane: 1, stageStartTime: 82.0, width: 100, duration: travelDur),
+        ]
+        let tails = DanmakuVirtualStageMath.trailingLaneTails(active: liveEntries, rows: 3, atStageTime: stageOffset)
+        XCTAssertEqual(tails.count, 3)
+        XCTAssertEqual(tails[0]?.startTime ?? -1, 89.5, accuracy: 0.001)
+        XCTAssertEqual(tails[1]?.startTime ?? -1, 82.0, accuracy: 0.001)
+        XCTAssertNil(tails[2])
+
+        // 3. Episode N+1 comment at local t=0.2s (stageTime=90.2s) must NOT collide with lane 0's tail at 89.5s.
+        let epNextItems = [
+            HGDanmaku(time: 0.2, text: "下一集无缝衔接弹幕", likes: 10),
+            HGDanmaku(time: 5.0, text: "后续弹幕", likes: 5),
+        ]
+        let placed = DanmakuLayout.layout(
+            epNextItems,
+            rows: 3,
+            screen: screenW,
+            font: 16,
+            duration: travelDur,
+            likesPriority: true,
+            timeOffset: stageOffset,
+            initialLaneTails: tails
+        )
+        XCTAssertEqual(placed.count, 2)
+        XCTAssertEqual(placed[0].stageTime, 90.2, accuracy: 0.001)
+        XCTAssertNotEqual(placed[0].lane, 0, "Lane 0 is still blocked by ep N's trailing comment at 89.5s")
+        XCTAssertEqual(placed[1].stageTime, 95.0, accuracy: 0.001)
+    }
+
     @MainActor
     func testHomeSourceOrderingPreservesCustomAndAppendsNewSources() {
         let gate = SourceGate.shared

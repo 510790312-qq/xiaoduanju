@@ -9,28 +9,45 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Tv
 import kotlinx.coroutines.launch
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material3.Icon
 import java.util.Locale
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.iduanju.IdjApp
+import app.iduanju.data.BottomTabPrefs
 import app.iduanju.ui.LocalNavigate
+import app.iduanju.ui.components.ButtonTone
 import app.iduanju.ui.components.DS
+import app.iduanju.ui.components.GlassButton
+import app.iduanju.ui.components.GlassDialog
 import app.iduanju.ui.components.GlassSlider
 import app.iduanju.ui.components.GlassTextField
 import app.iduanju.ui.components.Motion
+import app.iduanju.ui.components.pressClick
+import app.iduanju.ui.components.rowClick
 import app.iduanju.ui.player.DanmakuPrefs
 import app.iduanju.ui.player.PlayerPrefs
 import app.iduanju.ui.theme.IdjThemeColors
@@ -64,6 +81,9 @@ fun SourcesScreen(onBack: () -> Unit) {
     var tvboxResidueBytes by remember { mutableLongStateOf(0L) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { tvboxResidueBytes = ia.tvbox.jarSandboxBytes() }
+    var renamingBottomTabKey by remember { mutableStateOf<String?>(null) }
+    val visibleBottomTabs = ia.settings.orderedBottomTabKeys()
+    val bottomTabCustomized = ia.settings.bottomTabOrder.isNotEmpty() || ia.settings.bottomTabLabels.isNotEmpty()
 
     SettingsPage("片源管理", onBack) {
         Group("首页与底部导航", footer = "可按个人使用习惯开启或隐藏首页顶部的频道标签，以及底部导航栏（平板侧栏）的漫画、小说、音乐、TVBox 入口；关闭后仍可在「我的」或设置中随时重新开启。") {
@@ -102,6 +122,105 @@ fun SourcesScreen(onBack: () -> Unit) {
             RowDivider()
             SwitchRow("启用苹果 CMS 采集站", ProfileIcons.server, "默认关闭；开启后在「插件」中管理采集站并在首页与搜索中显示", ia.settings.enableCMS) {
                 ia.settings.updateEnableCMS(it)
+            }
+        }
+        Group("底栏排序与命名", footer = "调整底部导航栏（平板与电视端侧栏）的顺序与短标签名称，支持 WebDAV 多端同步；建议 2–4 字（最多 12 字）。") {
+            visibleBottomTabs.forEachIndexed { idx, tabKey ->
+                if (idx > 0) RowDivider()
+                val defaultLabel = BottomTabPrefs.DEFAULT_LABELS[tabKey] ?: tabKey
+                val currentLabel = ia.settings.bottomTabDisplayLabel(tabKey, defaultLabel)
+                val renamed = currentLabel != defaultLabel
+                val icon = when (tabKey) {
+                    BottomTabPrefs.KEY_HOME -> Icons.Filled.Home
+                    BottomTabPrefs.KEY_DISCOVER -> Icons.Filled.GridView
+                    BottomTabPrefs.KEY_MUSIC -> Icons.Filled.MusicNote
+                    BottomTabPrefs.KEY_NOVEL -> Icons.Filled.MenuBook
+                    BottomTabPrefs.KEY_MANGA -> ProfileIcons.manga
+                    BottomTabPrefs.KEY_TVBOX -> Icons.Filled.Tv
+                    else -> Icons.Filled.Person
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(icon, null, tint = c.text, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(currentLabel, color = c.text, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (renamed) {
+                            Text("默认：$defaultLabel", color = c.secondary, fontSize = 11.5.sp, maxLines = 1)
+                        }
+                    }
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(c.glass)
+                            .graphicsLayer { alpha = if (idx > 0) 1f else 0.35f }
+                            .pressClick(enabled = idx > 0, label = "上移 $currentLabel") {
+                                if (idx > 0) {
+                                    val next = visibleBottomTabs.toMutableList()
+                                    val moved = next.removeAt(idx)
+                                    next.add(idx - 1, moved)
+                                    ia.settings.setBottomTabOrder(next)
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.KeyboardArrowUp, null, tint = c.text, modifier = Modifier.size(18.dp))
+                    }
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(c.glass)
+                            .graphicsLayer { alpha = if (idx < visibleBottomTabs.lastIndex) 1f else 0.35f }
+                            .pressClick(enabled = idx < visibleBottomTabs.lastIndex, label = "下移 $currentLabel") {
+                                if (idx < visibleBottomTabs.lastIndex) {
+                                    val next = visibleBottomTabs.toMutableList()
+                                    val moved = next.removeAt(idx)
+                                    next.add(idx + 1, moved)
+                                    ia.settings.setBottomTabOrder(next)
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.KeyboardArrowDown, null, tint = c.text, modifier = Modifier.size(18.dp))
+                    }
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(c.glass)
+                            .pressClick(label = "重命名 $currentLabel") {
+                                renamingBottomTabKey = tabKey
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Edit, null, tint = c.accent, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+            RowDivider()
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { alpha = if (bottomTabCustomized) 1f else 0.45f }
+                    .rowClick(enabled = bottomTabCustomized) {
+                        ia.settings.resetBottomTabs()
+                        message = "已恢复默认底栏排序与命名"
+                    }
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(Icons.Rounded.RestartAlt, null, tint = c.accent, modifier = Modifier.size(20.dp))
+                Text("恢复默认", color = c.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
         }
         Group(if (ia.settings.enableCMS) "插件与采集站" else "插件") {
@@ -240,6 +359,32 @@ fun SourcesScreen(onBack: () -> Unit) {
             }
         }
         Note(message)
+    }
+    renamingBottomTabKey?.let { tabKey ->
+        val defaultLabel = BottomTabPrefs.DEFAULT_LABELS[tabKey] ?: tabKey
+        var draft by remember(tabKey) { mutableStateOf(ia.settings.bottomTabLabels[tabKey] ?: defaultLabel) }
+        GlassDialog({ renamingBottomTabKey = null }, title = "修改底栏名称") {
+            Text("修改底栏名称", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text("默认：$defaultLabel · 建议 2–4 字，最多 ${BottomTabPrefs.MAX_LABEL_LENGTH} 字（留空恢复默认）", color = c.secondary, fontSize = 12.5.sp)
+            Spacer(Modifier.height(10.dp))
+            GlassTextField(
+                value = draft,
+                onValueChange = { draft = it.take(BottomTabPrefs.MAX_LABEL_LENGTH) },
+                placeholder = "输入短标签名称…",
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                GlassButton("恢复默认", Modifier.weight(1f), ButtonTone.Glass) {
+                    ia.settings.setBottomTabLabel(tabKey, null)
+                    renamingBottomTabKey = null
+                }
+                GlassButton("保存", Modifier.weight(1f), ButtonTone.Tinted) {
+                    ia.settings.setBottomTabLabel(tabKey, draft)
+                    renamingBottomTabKey = null
+                }
+            }
+        }
     }
 }
 

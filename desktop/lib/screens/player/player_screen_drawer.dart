@@ -13,7 +13,7 @@ extension _PlayerScreenDrawerExt on _PlayerScreenState {
           SizedBox(
             width: double.infinity,
             child: YMSegmentedTabs(
-              labels: const ['选集', '画质', '弹幕'],
+              labels: ctrl.isPlayingLive ? const ['频道', '音画', '弹幕'] : const ['选集', '音画', '弹幕'],
               selectedIndex: _drawerTab,
               onChanged: (i) => _rebuild(() => _drawerTab = i),
             ),
@@ -35,7 +35,10 @@ extension _PlayerScreenDrawerExt on _PlayerScreenState {
     final detail = ctrl.activeDetail;
     if (detail == null || detail.lines.isEmpty) {
       return Center(
-        child: Text('暂无剧集列表', style: TextStyle(color: c.secondary, fontSize: 13)),
+        child: Text(
+          ctrl.isPlayingLive ? '暂无频道列表' : '暂无剧集列表',
+          style: TextStyle(color: c.secondary, fontSize: 13),
+        ),
       );
     }
     final line = detail.lines[ctrl.activeLineIndex.clamp(0, detail.lines.length - 1)];
@@ -45,9 +48,52 @@ extension _PlayerScreenDrawerExt on _PlayerScreenState {
     final startIdx = safeGroup * _epGroupSize;
     final endIdx = (startIdx + _epGroupSize).clamp(0, eps.length);
 
+    final sortedSeasons = detail.seasons.length > 1 ? SeasonParser.sorted(detail.seasons) : const <MediaItem>[];
+
     return ListView(
       padding: const EdgeInsets.only(bottom: 16),
       children: [
+        if (sortedSeasons.length > 1) ...[
+          Row(
+            children: [
+              Text('切换季', style: TextStyle(color: c.secondary, fontSize: 12)),
+              const SizedBox(width: 6),
+              Text(
+                '共 ${sortedSeasons.length} 季',
+                style: IdjFonts.monoStyle(color: c.tertiary, fontSize: 11),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: sortedSeasons.map((s) {
+              final on = s.id == detail.id;
+              final label = SeasonParser.badgeFor(s, sortedSeasons);
+              return Tooltip(
+                message: s.title,
+                child: YMControlSurface(
+                  radius: 999,
+                  focused: on,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  onTap: on ? null : () => ctrl.switchPlayerSeason(s),
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      color: on ? c.accent : c.text,
+                      fontSize: 12,
+                      fontWeight: on ? FontWeight.w800 : FontWeight.w500,
+                    ),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 12),
+          Divider(color: c.hairline, height: 1),
+          const SizedBox(height: 12),
+        ],
         if (detail.lines.length > 1) ...[
           Wrap(
             spacing: 6,
@@ -67,16 +113,25 @@ extension _PlayerScreenDrawerExt on _PlayerScreenState {
         ],
         Row(
           children: [
-            Text('共 ${eps.length} 集', style: TextStyle(color: c.secondary, fontSize: 12.5)),
-            const Spacer(),
             Text(
-              '第 ${ctrl.activeEpisodeIndex + 1} 集',
-              style: TextStyle(
-                color: c.accent,
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                fontFamily: IdjFonts.mono,
-                fontFamilyFallback: IdjFonts.monoFallback,
+              ctrl.isPlayingLive ? '共 ${eps.length} 个频道' : '共 ${eps.length} 集',
+              style: TextStyle(color: c.secondary, fontSize: 12.5),
+            ),
+            const Spacer(),
+            Flexible(
+              child: Text(
+                ctrl.isPlayingLive
+                    ? (eps.elementAtOrNull(ctrl.activeEpisodeIndex)?.name ?? '直播中')
+                    : '第 ${ctrl.activeEpisodeIndex + 1} 集',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: c.accent,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  fontFamily: ctrl.isPlayingLive ? null : IdjFonts.mono,
+                  fontFamilyFallback: ctrl.isPlayingLive ? null : IdjFonts.monoFallback,
+                ),
               ),
             ),
           ],
@@ -118,38 +173,49 @@ extension _PlayerScreenDrawerExt on _PlayerScreenState {
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           itemCount: endIdx - startIdx,
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 4,
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: ctrl.isPlayingLive ? 2 : 4,
             crossAxisSpacing: 8,
             mainAxisSpacing: 8,
-            childAspectRatio: 1.55,
+            childAspectRatio: ctrl.isPlayingLive ? 2.6 : 1.55,
           ),
           itemBuilder: (_, offset) {
             final idx = startIdx + offset;
             final on = idx == ctrl.activeEpisodeIndex;
+            final ep = eps[idx];
             final prebuffered = ctrl.prebufferedEpisodeKeys.contains('${detail.sid}:${ctrl.activeLineIndex}:$idx');
+            final cell = Container(
+              alignment: Alignment.center,
+              padding: ctrl.isPlayingLive ? const EdgeInsets.symmetric(horizontal: 8) : null,
+              decoration: BoxDecoration(
+                color: on ? c.accent : Colors.white.withValues(alpha: 0.06),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                ctrl.isPlayingLive ? ep.name : '${idx + 1}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: ctrl.isPlayingLive
+                    ? TextStyle(
+                        color: on ? c.onAccent : c.text,
+                        fontSize: 12,
+                        fontWeight: on ? FontWeight.w800 : FontWeight.w500,
+                      )
+                    : IdjFonts.monoStyle(
+                        color: on ? c.onAccent : c.text,
+                        fontSize: 13,
+                        fontWeight: on ? FontWeight.w800 : FontWeight.w500,
+                      ),
+              ),
+            );
             return MouseRegion(
               cursor: SystemMouseCursors.click,
               child: GestureDetector(
                 onTap: () => ctrl.playEpisode(ctrl.activeLineIndex, idx),
                 child: Stack(
                   children: [
-                    Container(
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: on ? c.accent : Colors.white.withValues(alpha: 0.06),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Text(
-                        '${idx + 1}',
-                        style: IdjFonts.monoStyle(
-                          color: on ? c.onAccent : c.text,
-                          fontSize: 13,
-                          fontWeight: on ? FontWeight.w800 : FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                    if (prebuffered && !on)
+                    if (ctrl.isPlayingLive) Tooltip(message: ep.name, child: cell) else cell,
+                    if (prebuffered && !on && !ctrl.isPlayingLive)
                       Positioned(
                         top: 4,
                         right: 4,
@@ -185,22 +251,24 @@ extension _PlayerScreenDrawerExt on _PlayerScreenState {
 
   Widget _buildQualityTab(IdjColors c, AppController ctrl) {
     final streams = ctrl.activePlayResult?.streams ?? const [];
+    final extSubtitles = ctrl.activePlayResult?.subtitles ?? const [];
     return ListView(
+      padding: const EdgeInsets.only(bottom: 18),
       children: [
         Text('清晰度切换', style: TextStyle(color: c.secondary, fontSize: 12.5)),
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
         if (streams.isEmpty)
-          Text('默认单一清晰度', style: TextStyle(color: c.tertiary, fontSize: 13))
+          Text('默认单一清晰度', style: TextStyle(color: c.tertiary, fontSize: 12.5))
         else
           ...List.generate(streams.length, (i) {
             final s = streams[i];
             final on = i == ctrl.activeStreamIndex;
             return Padding(
-              padding: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.only(bottom: 7),
               child: YMControlSurface(
-                radius: 12,
+                radius: 11,
                 focused: on,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                 onTap: () async {
                   await ctrl.selectStream(i);
                   if (mounted) _rebuild(() {});
@@ -209,14 +277,14 @@ extension _PlayerScreenDrawerExt on _PlayerScreenState {
                   children: [
                     Text(
                       s.name,
-                      style: TextStyle(color: on ? c.accent : c.text, fontSize: 13.5, fontWeight: FontWeight.w600),
+                      style: TextStyle(color: on ? c.accent : c.text, fontSize: 13, fontWeight: FontWeight.w600),
                     ),
                     const Spacer(),
                     Text(
                       s.format.toUpperCase(),
                       style: TextStyle(
                         color: c.secondary,
-                        fontSize: 11.5,
+                        fontSize: 11,
                         fontFamily: IdjFonts.mono,
                         fontFamilyFallback: IdjFonts.monoFallback,
                       ),
@@ -226,6 +294,236 @@ extension _PlayerScreenDrawerExt on _PlayerScreenState {
               ),
             );
           }),
+        const SizedBox(height: 14),
+        Divider(color: c.hairline, height: 1),
+        const SizedBox(height: 12),
+        Text('画面比例', style: TextStyle(color: c.secondary, fontSize: 12.5)),
+        const SizedBox(height: 8),
+        SizedBox(
+          width: double.infinity,
+          child: YMSegmentedTabs(
+            labels: const ['适应（完整）', '铺满（裁切）'],
+            selectedIndex: ctrl.videoFillMode ? 1 : 0,
+            onChanged: (i) {
+              ctrl.toggleVideoFillMode(i == 1);
+              _showOsd(i == 1 ? '画面：铺满' : '画面：适应');
+            },
+          ),
+        ),
+        const SizedBox(height: 14),
+        Divider(color: c.hairline, height: 1),
+        const SizedBox(height: 12),
+        StreamBuilder<Tracks>(
+          stream: ctrl.videoPlayer.stream.tracks,
+          initialData: ctrl.videoPlayer.state.tracks,
+          builder: (_, tracksSnap) {
+            final tracks = tracksSnap.data ?? ctrl.videoPlayer.state.tracks;
+            final audioTracks = tracks.audio
+                .where((t) => t.id != 'auto' && t.id != 'no')
+                .toList();
+            final embeddedSubs = tracks.subtitle
+                .where((t) => t.id != 'auto' && t.id != 'no')
+                .toList();
+            final activeAudioId = ctrl.videoPlayer.state.track.audio.id;
+            final activeSubId = ctrl.videoPlayer.state.track.subtitle.id;
+            final subOff = ctrl.subtitlesDisabled ||
+                (ctrl.selectedExternalSubtitleUrl == null && activeSubId == 'no');
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('音频轨道', style: TextStyle(color: c.secondary, fontSize: 12.5)),
+                const SizedBox(height: 8),
+                if (audioTracks.isEmpty)
+                  Text('当前片源仅包含默认音轨', style: TextStyle(color: c.tertiary, fontSize: 12))
+                else
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: audioTracks.map((t) {
+                      final on = t.id == activeAudioId;
+                      final label = [
+                        if ((t.title ?? '').trim().isNotEmpty) t.title!.trim(),
+                        if ((t.language ?? '').trim().isNotEmpty) t.language!.trim().toUpperCase(),
+                      ].join(' · ');
+                      return YMControlSurface(
+                        radius: 999,
+                        focused: on,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        onTap: () => ctrl.selectAudioTrack(t),
+                        child: Text(
+                          label.isEmpty ? '音轨 ${t.id}' : label,
+                          style: TextStyle(
+                            color: on ? c.accent : c.text,
+                            fontSize: 12,
+                            fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                const SizedBox(height: 14),
+                Divider(color: c.hairline, height: 1),
+                const SizedBox(height: 12),
+                Text('字幕轨道', style: TextStyle(color: c.secondary, fontSize: 12.5)),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    YMControlSurface(
+                      radius: 999,
+                      focused: subOff,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      onTap: () => ctrl.disableSubtitles(),
+                      child: Text(
+                        '关闭字幕',
+                        style: TextStyle(
+                          color: subOff ? c.accent : c.secondary,
+                          fontSize: 12,
+                          fontWeight: subOff ? FontWeight.w700 : FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    ...extSubtitles.map((sub) {
+                      final on = !ctrl.subtitlesDisabled && ctrl.selectedExternalSubtitleUrl == sub.url;
+                      return YMControlSurface(
+                        radius: 999,
+                        focused: on,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        onTap: () => ctrl.selectExternalSubtitle(sub),
+                        child: Text(
+                          sub.displayLabel,
+                          style: TextStyle(
+                            color: on ? c.accent : c.text,
+                            fontSize: 12,
+                            fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                          ),
+                        ),
+                      );
+                    }),
+                    ...embeddedSubs.map((t) {
+                      final on = !ctrl.subtitlesDisabled &&
+                          ctrl.selectedExternalSubtitleUrl == null &&
+                          t.id == activeSubId;
+                      final label = [
+                        if ((t.title ?? '').trim().isNotEmpty) t.title!.trim(),
+                        if ((t.language ?? '').trim().isNotEmpty) t.language!.trim().toUpperCase(),
+                      ].join(' · ');
+                      return YMControlSurface(
+                        radius: 999,
+                        focused: on,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        onTap: () => ctrl.selectEmbeddedSubtitleTrack(t),
+                        child: Text(
+                          label.isEmpty ? '内嵌字幕 ${t.id}' : label,
+                          style: TextStyle(
+                            color: on ? c.accent : c.text,
+                            fontSize: 12,
+                            fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                          ),
+                        ),
+                      );
+                    }),
+                  ],
+                ),
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 14),
+        Divider(color: c.hairline, height: 1),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Text('定时关闭', style: TextStyle(color: c.secondary, fontSize: 12.5)),
+            const Spacer(),
+            ValueListenableBuilder<String?>(
+              valueListenable: ctrl.sleepTimerLabelNotifier,
+              builder: (_, label, _) => Text(
+                label ?? '未开启',
+                style: IdjFonts.monoStyle(
+                  color: label != null ? c.accent : c.tertiary,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: const [
+            (0, '关闭'),
+            (-1, '本集播完'),
+            (15, '15分'),
+            (30, '30分'),
+            (60, '60分'),
+          ].map((opt) {
+            final on = ctrl.sleepTimerMode == opt.$1;
+            return YMControlSurface(
+              radius: 999,
+              focused: on,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              onTap: () => ctrl.setSleepTimer(opt.$1),
+              child: Text(
+                opt.$2,
+                style: TextStyle(
+                  color: on ? c.accent : c.text,
+                  fontSize: 12,
+                  fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 14),
+        Divider(color: c.hairline, height: 1),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: YMControlSurface(
+                radius: 10,
+                focused: ctrl.showTechHud,
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                onTap: () => ctrl.toggleTechHud(),
+                child: Center(
+                  child: Text(
+                    ctrl.showTechHud ? '隐藏技术信息' : '技术信息 HUD',
+                    style: TextStyle(
+                      color: ctrl.showTechHud ? c.accent : c.text,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            if (ctrl.activeDetail != null) ...[
+              const SizedBox(width: 8),
+              Expanded(
+                child: YMControlSurface(
+                  radius: 10,
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  onTap: () {
+                    final title = ctrl.activeDetail!.title;
+                    Clipboard.setData(ClipboardData(text: title));
+                    _showOsd('已复制片名');
+                    ctrl.showToast('已复制片名：$title');
+                  },
+                  child: Center(
+                    child: Text(
+                      '复制片名',
+                      style: TextStyle(color: c.text, fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
       ],
     );
   }
@@ -369,7 +667,101 @@ extension _PlayerScreenDrawerExt on _PlayerScreenState {
           activeColor: c.accent,
           onChanged: (v) => ctrl.updateSettings(ctrl.settings.copyWith(danmakuTopRatio: v)),
         ),
+        const SizedBox(height: 10),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('避让底部字幕区', style: TextStyle(color: c.text, fontSize: 13)),
+                  Text('全屏弹幕时预留底部 18% 字幕安全区', style: TextStyle(color: c.tertiary, fontSize: 11)),
+                ],
+              ),
+            ),
+            YMToggleSwitch(
+              value: ctrl.settings.danmakuAvoidSubtitles,
+              onChanged: (v) => ctrl.updateSettings(ctrl.settings.copyWith(danmakuAvoidSubtitles: v)),
+            ),
+          ],
+        ),
       ],
+    );
+  }
+
+  Widget _buildSkipIntroOverlay(IdjColors c, AppController ctrl, {required bool compact}) {
+    final mediaKey = _currentMediaKey(ctrl);
+    if (_dismissedIntroSkipKey == mediaKey) return const SizedBox.shrink();
+    final explicitEnd = ctrl.activePlayResult?.skipIntroEnd;
+    final isShort = ctrl.verticalDramaMode ||
+        ctrl.plugins.any((p) => p.id == ctrl.activeDetail?.pluginId && p.type == 'shortdrama');
+    return ValueListenableBuilder<Duration>(
+      valueListenable: ctrl.videoPositionNotifier,
+      builder: (_, pos, _) {
+        final posSec = pos.inMilliseconds / 1000.0;
+        final rawDur = ctrl.videoPlayer.state.duration;
+        final durSec = (rawDur > Duration.zero ? rawDur : _lastPositiveDuration).inMilliseconds / 1000.0;
+        final double effectiveEnd;
+        if (explicitEnd != null && explicitEnd > 1.0) {
+          effectiveEnd = explicitEnd;
+        } else if (isShort && durSec > 45.0) {
+          effectiveEnd = 15.0;
+        } else {
+          return const SizedBox.shrink();
+        }
+        if (posSec < 0.3 || posSec >= effectiveEnd - 0.5) {
+          return const SizedBox.shrink();
+        }
+        return Container(
+          padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 12, vertical: compact ? 5 : 6),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.72),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: c.accent.withValues(alpha: 0.55)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: () {
+                    final target = Duration(milliseconds: (effectiveEnd * 1000).round());
+                    _beginSeekHold(ctrl, target);
+                    unawaited(ctrl.seekVideo(target));
+                    _rebuild(() => _dismissedIntroSkipKey = mediaKey);
+                    _showOsd('已跳过片头');
+                  },
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.skip_next_rounded, color: c.accent, size: compact ? 15 : 17),
+                      const SizedBox(width: 4),
+                      Text(
+                        '跳过片头',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: compact ? 11.5 : 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: () => _rebuild(() => _dismissedIntroSkipKey = mediaKey),
+                  child: Icon(Icons.close_rounded, color: Colors.white54, size: compact ? 13 : 14),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -554,6 +946,351 @@ class _DockPill extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+// ==================== Live mpv Tech Info HUD ====================
+
+class _TechInfoHudOverlay extends StatefulWidget {
+  final AppController ctrl;
+  const _TechInfoHudOverlay({required this.ctrl});
+
+  @override
+  State<_TechInfoHudOverlay> createState() => _TechInfoHudOverlayState();
+}
+
+class _TechInfoHudOverlayState extends State<_TechInfoHudOverlay> {
+  Map<String, String> _props = const {};
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => _refresh());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    final next = await widget.ctrl.readMpvTechInfo();
+    if (mounted) setState(() => _props = next);
+  }
+
+  String _fmtBitrate(String? raw) {
+    final bps = double.tryParse(raw ?? '');
+    if (bps == null || bps <= 0) return '—';
+    if (bps >= 1000000) return '${(bps / 1000000).toStringAsFixed(2)} Mbps';
+    return '${(bps / 1000).round()} kbps';
+  }
+
+  String _fmtFps(String? raw) {
+    final fps = double.tryParse(raw ?? '');
+    if (fps == null || fps <= 0) return '—';
+    return '${fps.toStringAsFixed(2)} fps';
+  }
+
+  String _fmtCache(String? raw) {
+    final sec = double.tryParse(raw ?? '');
+    if (sec == null || sec < 0) return '—';
+    return '${sec.toStringAsFixed(1)} s';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.idj;
+    final w = _props['width'] ?? '';
+    final h = _props['height'] ?? '';
+    final res = (w.isNotEmpty && h.isNotEmpty) ? '$w×$h' : '—';
+    final codec = _props['video-codec'] ?? '—';
+    final hwdec = _props['hwdec-current'] ?? 'no';
+    final audio = _props['audio-codec-name'] ?? '—';
+    final rows = <(String, String)>[
+      ('视频编码', codec),
+      ('分辨率', res),
+      ('估算帧率', _fmtFps(_props['estimated-vf-fps'])),
+      ('硬件解码', hwdec == 'no' || hwdec.isEmpty ? '软件解码' : hwdec),
+      ('视频码率', _fmtBitrate(_props['video-bitrate'])),
+      ('缓存时长', _fmtCache(_props['demuxer-cache-duration'])),
+      ('音频编码', audio),
+    ];
+
+    return Container(
+      width: 248,
+      padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.74),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.analytics_outlined, color: c.accent, size: 14),
+              const SizedBox(width: 6),
+              Text(
+                '技术信息 · libmpv',
+                style: TextStyle(color: c.accent, fontSize: 11.5, fontWeight: FontWeight.w800),
+              ),
+              const Spacer(),
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: () => widget.ctrl.toggleTechHud(false),
+                  child: const Icon(Icons.close_rounded, color: Colors.white60, size: 15),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          for (final r in rows)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 3),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 64,
+                    child: Text(r.$1, style: const TextStyle(color: Colors.white60, fontSize: 11)),
+                  ),
+                  Expanded(
+                    child: Text(
+                      r.$2,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: IdjFonts.monoStyle(color: Colors.white, fontSize: 11.2, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+// ==================== 3-Tier Finale Auto-Continue Countdown Overlay ====================
+
+class _NextDramaCountdownCard extends StatefulWidget {
+  final NextDramaRecommendation recommendation;
+  final VoidCallback onPlayNow;
+  final VoidCallback onCancel;
+  final bool compact;
+
+  const _NextDramaCountdownCard({
+    super.key,
+    required this.recommendation,
+    required this.onPlayNow,
+    required this.onCancel,
+    this.compact = false,
+  });
+
+  @override
+  State<_NextDramaCountdownCard> createState() => _NextDramaCountdownCardState();
+}
+
+class _NextDramaCountdownCardState extends State<_NextDramaCountdownCard> {
+  static const double _totalSec = 5.0;
+  double _remaining = _totalSec;
+  Timer? _timer;
+  bool _fired = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(milliseconds: 100), (_) {
+      if (!mounted || _fired) return;
+      final next = (_remaining - 0.1).clamp(0.0, _totalSec);
+      if (next <= 0.01) {
+        _fired = true;
+        _timer?.cancel();
+        widget.onPlayNow();
+      } else {
+        setState(() => _remaining = next);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.idj;
+    final item = widget.recommendation.item;
+    final secs = _remaining.ceil().clamp(1, 5);
+    final progress = (1.0 - _remaining / _totalSec).clamp(0.0, 1.0);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+
+    return Container(
+      width: widget.compact ? 290 : 340,
+      padding: EdgeInsets.all(widget.compact ? 12 : 14),
+      decoration: BoxDecoration(
+        color: const Color(0xEC111216),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: c.accent.withValues(alpha: 0.45)),
+        boxShadow: [
+          BoxShadow(color: Colors.black.withValues(alpha: 0.5), blurRadius: 20, offset: const Offset(0, 8)),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: c.accentSoft,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  widget.recommendation.badge,
+                  style: TextStyle(color: c.accent, fontSize: 10.5, fontWeight: FontWeight.w800),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '${widget.recommendation.headline} · ${secs}s',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(9),
+                child: item.cover.isNotEmpty
+                    ? Image.network(
+                        item.cover,
+                        width: 54,
+                        height: 72,
+                        cacheWidth: (54 * dpr).round(),
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => Container(width: 54, height: 72, color: Colors.white10),
+                      )
+                    : Container(
+                        width: 54,
+                        height: 72,
+                        color: Colors.white10,
+                        alignment: Alignment.center,
+                        child: const Icon(Icons.movie_outlined, color: Colors.white38, size: 22),
+                      ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w800),
+                    ),
+                    if (item.displayMeta.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        item.displayMeta,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.white60, fontSize: 11.5),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(
+              value: progress,
+              minHeight: 3,
+              backgroundColor: Colors.white12,
+              valueColor: AlwaysStoppedAnimation<Color>(c.accent),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    onTap: () {
+                      _fired = true;
+                      _timer?.cancel();
+                      widget.onPlayNow();
+                    },
+                    child: Container(
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: c.accent,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      alignment: Alignment.center,
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.play_arrow_rounded, color: c.onAccent, size: 17),
+                          const SizedBox(width: 4),
+                          Text(
+                            '立即播放 (${secs}s)',
+                            style: TextStyle(color: c.onAccent, fontSize: 12.5, fontWeight: FontWeight.w800),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: () {
+                    _fired = true;
+                    _timer?.cancel();
+                    widget.onCancel();
+                  },
+                  child: Container(
+                    height: 34,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.10),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    alignment: Alignment.center,
+                    child: const Text(
+                      '取消',
+                      style: TextStyle(color: Colors.white70, fontSize: 12.5, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

@@ -23,7 +23,7 @@ class _HomeScreenState extends State<HomeScreen> {
   final _quickUrlCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
   int _heroIdx = 0;
-  bool _showBackToTop = false;
+  final ValueNotifier<bool> _showBackToTop = ValueNotifier<bool>(false);
 
   @override
   void initState() {
@@ -34,8 +34,8 @@ class _HomeScreenState extends State<HomeScreen> {
   void _onScroll() {
     if (!_scrollCtrl.hasClients) return;
     final showTop = _scrollCtrl.offset > 420;
-    if (showTop != _showBackToTop) {
-      setState(() => _showBackToTop = showTop);
+    if (showTop != _showBackToTop.value) {
+      _showBackToTop.value = showTop;
     }
     if (_scrollCtrl.position.pixels > _scrollCtrl.position.maxScrollExtent - 360) {
       widget.ctrl.loadMoreHome();
@@ -44,6 +44,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _showBackToTop.dispose();
     _scrollCtrl.dispose();
     _quickUrlCtrl.dispose();
     super.dispose();
@@ -421,36 +422,39 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 220),
-                    transitionBuilder: (child, anim) => FadeTransition(
-                      opacity: anim,
-                      child: ScaleTransition(scale: Tween<double>(begin: 0.84, end: 1.0).animate(anim), child: child),
-                    ),
-                    child: _showBackToTop
-                        ? Padding(
-                            key: const ValueKey('backToTop'),
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: YMControlSurface(
-                              radius: 999,
-                              width: 44,
-                              height: 44,
-                              tooltip: '返回顶部',
-                              onTap: () {
-                                if (_scrollCtrl.hasClients) {
-                                  _scrollCtrl.animateTo(
-                                    0,
-                                    duration: const Duration(milliseconds: 280),
-                                    curve: Curves.easeOutCubic,
-                                  );
-                                }
-                              },
-                              child: Center(
-                                child: Icon(Icons.vertical_align_top_rounded, size: 20, color: c.text),
+                  ValueListenableBuilder<bool>(
+                    valueListenable: _showBackToTop,
+                    builder: (_, showTop, _) => AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 220),
+                      transitionBuilder: (child, anim) => FadeTransition(
+                        opacity: anim,
+                        child: ScaleTransition(scale: Tween<double>(begin: 0.84, end: 1.0).animate(anim), child: child),
+                      ),
+                      child: showTop
+                          ? Padding(
+                              key: const ValueKey('backToTop'),
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: YMControlSurface(
+                                radius: 999,
+                                width: 44,
+                                height: 44,
+                                tooltip: '返回顶部',
+                                onTap: () {
+                                  if (_scrollCtrl.hasClients) {
+                                    _scrollCtrl.animateTo(
+                                      0,
+                                      duration: const Duration(milliseconds: 280),
+                                      curve: Curves.easeOutCubic,
+                                    );
+                                  }
+                                },
+                                child: Center(
+                                  child: Icon(Icons.vertical_align_top_rounded, size: 20, color: c.text),
+                                ),
                               ),
-                            ),
-                          )
-                        : const SizedBox.shrink(key: ValueKey('noBackToTop')),
+                            )
+                          : const SizedBox.shrink(key: ValueKey('noBackToTop')),
+                    ),
                   ),
                   YMControlSurface(
                     radius: 999,
@@ -803,19 +807,27 @@ class _ContinueCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.idj;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        onTap: onTap,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(14),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              if (item.cover.isNotEmpty)
-                Image.network(item.cover, fit: BoxFit.cover, errorBuilder: (_, _, _) => Container(color: c.surface))
-              else
-                Container(color: c.surface),
+    final coverCacheWidth = (320 * MediaQuery.devicePixelRatioOf(context)).round();
+    return RepaintBoundary(
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: onTap,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (item.cover.isNotEmpty)
+                  Image.network(
+                    item.cover,
+                    cacheWidth: coverCacheWidth,
+                    fit: BoxFit.cover,
+                    gaplessPlayback: true,
+                    errorBuilder: (_, _, _) => Container(color: c.surface),
+                  )
+                else
+                  Container(color: c.surface),
               DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
@@ -862,6 +874,7 @@ class _ContinueCard extends StatelessWidget {
           ),
         ),
       ),
+    ),
     );
   }
 }

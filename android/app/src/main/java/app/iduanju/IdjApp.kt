@@ -52,12 +52,18 @@ class IdjApp : Application(), coil.ImageLoaderFactory {
             okhttp3.OkHttpClient.Builder().addInterceptor(app.iduanju.huangguo.CoverDecryptInterceptor)
                 .dns(app.iduanju.tvbox.TVBoxPictureGuard).addNetworkInterceptor(app.iduanju.tvbox.TVBoxPictureGuard).build()
         }
+        .diskCache {
+            coil.disk.DiskCache.Builder()
+                .directory(cacheDir.resolve("image_cache"))
+                .maxSizeBytes(128L * 1024 * 1024)
+                .build()
+        }
         .components {
             add(app.iduanju.tvbox.TVBoxPictureInterceptor)
             add(app.iduanju.plugin.PluginImageFetcher.Factory())
             add(app.iduanju.tg.TDLibImageFetcher.Factory())
         }
-        .crossfade(true).build()
+        .crossfade(false).build()
 
     override fun onCreate() {
         super.onCreate()

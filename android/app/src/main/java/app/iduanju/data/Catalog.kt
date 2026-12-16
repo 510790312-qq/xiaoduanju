@@ -139,7 +139,13 @@ object Catalog {
             val loaded = when {
                 isDirectVideo(sid) -> directVideos[sid]?.first ?: throw ProviderException.invalid("视频块已过期，请返回重试")
                 isLegacyRemoved(sid) -> throw ProviderException.invalid("已不再支持 TVBox / 苹果 CMS 片源")
-                PluginVideo.isPlugin(sid) -> friendly { plugin(sid).detail(sid) }
+                PluginVideo.isPlugin(sid) -> friendly {
+                    plugin(sid).detail(
+                        seriesSid = sid,
+                        fallbackTitle = peekTitle(sid),
+                        fallbackCover = peekCover(sid),
+                    )
+                }
                 app.iduanju.core.huangguo.HuangguoClient.isHuangguo(sid) -> IdjApp.instance.huangguo.detail(sid)
                 TGVideo.isTG(sid) -> {
                     val app = IdjApp.instance

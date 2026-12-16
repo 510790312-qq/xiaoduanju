@@ -47,6 +47,16 @@ impl SyncError {
     }
 }
 
+/// 测试 WebDAV 连接与认证。
+pub async fn run_webdav_test(cfg: &WebDavConfig) -> Result<u16, SyncError> {
+    let remote = super::webdav::WebDavRemote::new(cfg).map_err(SyncError::Network)?;
+    let paths = super::v2_paths::V2Paths::new(cfg);
+    remote
+        .test_connection(&paths.manifest)
+        .await
+        .map_err(SyncError::Network)
+}
+
 /// 执行一次双向同步，返回从云端合并进来的条目统计。
 pub async fn run_webdav_sync(store: &RwLock<LibraryStore>, cfg: &WebDavConfig) -> Result<Value, SyncError> {
     let _guard = SYNC_GUARD.try_lock().map_err(|_| SyncError::Busy)?;
@@ -56,6 +66,47 @@ pub async fn run_webdav_sync(store: &RwLock<LibraryStore>, cfg: &WebDavConfig) -
     let outcome = v2_flow::run(store, cfg, &data_dir, base.as_ref()).await?;
     save_base(&data_dir, &target, &outcome.base).map_err(SyncError::Internal)?;
     Ok(outcome.pulled)
+}
+
+/// 仅上传：按 `shared/sync/README.md` 的 `pushOnly` 规则生成本机删除对应的 tombstones 并上传，成功后写基线。
+pub async fn run_webdav_push(store: &RwLock<LibraryStore>, cfg: &WebDavConfig) -> Result<Value, SyncError> {
+    let _guard = SYNC_GUARD.try_lock().map_err(|_| SyncError::Busy)?;
+    let target = sync_target(cfg);
+    let data_dir = store.read().data_dir.clone();
+    let base = load_base(&data_dir, &target);
+    let outcome = v2_flow::run_push(store, cfg, &data_dir, base.as_ref()).await?;
+    save_base(&data_dir, &target, &outcome.base).map_err(SyncError::Internal)?;
+    Ok(outcome.pulled)
+}
+
+/// 仅拉取：按 `shared/sync/README.md` 的 `pullOnly` 规则执行「云端优先」恢复，完成后以云端内容写基线。
+pub async fn run_webdav_pull(store: &RwLock<LibraryStore>, cfg: &WebDavConfig) -> Result<Value, SyncError> {
+    let _guard = SYNC_GUARD.try_lock().map_err(|_| SyncError::Busy)?;
+    let target = sync_target(cfg);
+    let data_dir = store.read().data_dir.clone();
+    let outcome = v2_flow::run_pull(store, cfg, &data_dir).await?;
+    save_base(&data_dir, &target, &outcome.base).map_err(SyncError::Internal)?;
+    Ok(outcome.pulled)
+}
+
+/// `pushOnly` 轮次：`M = merge(L, B, L, now)` 计算本机删除对应的 tombstones，不修改本机状态，导出上传包与基线。
+pub(crate) fn push_only_round(
+    store: &LibraryStore,
+    remote: Option<&Value>,
+    base: Option<&SyncDoc>,
+) -> MergedRound {
+    let fragment = desktop_fragment(store);
+    let local = project_portable(&fragment);
+    let merged = merge(&local, base, &local, chrono::Utc::now().timestamp_millis());
+    let upload = store.build_archive(remote, &fragment, &merged.tombstones);
+    let mut uploaded_view = local;
+    uploaded_view.tombstones = merged.tombstones;
+    MergedRound {
+        upload,
+        interim_base: None,
+        base: hash_doc(&uploaded_view),
+        pulled: serde_json::json!({ "pushed": true }),
+    }
 }
 
 /// 一轮合并的产物。

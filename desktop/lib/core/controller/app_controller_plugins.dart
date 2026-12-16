@@ -188,16 +188,26 @@ extension AppControllerPluginsExt on AppController {
     if (core == null || url.trim().isEmpty) return;
     await _runImportTask('正在刷新订阅源…', () async {
       try {
-        final res = await core!.invoke('plugin.install_url', {
+        final res = await core!.invoke('plugin.refresh_subscriptions', {
           'url': url.trim(),
           'autoInstall': false,
         }) as Map<String, dynamic>;
         invalidateDiscoverCaches();
         await refreshSnapshot();
         await refreshLogs();
-        final sub = res['subscription'];
-        final total = sub is Map ? ((sub['pluginCount'] as num?)?.toInt() ?? 0) : 0;
-        showToast('订阅已刷新，共 $total 个插件（未自动安装）');
+        final err = res['error']?.toString().trim() ?? '';
+        if (err.isNotEmpty) {
+          showToast('刷新订阅失败：$err');
+        } else {
+          final cnt = (res['refreshed'] as num?)?.toInt() ?? 0;
+          final sub = res['subscription'];
+          final total = sub is Map ? ((sub['pluginCount'] as num?)?.toInt() ?? 0) : 0;
+          showToast(
+            cnt > 0
+                ? '订阅已刷新，已自动更新 $cnt 个已装插件（新插件未自动安装）'
+                : (total > 0 ? '订阅目录已刷新，共 $total 个插件（新插件未自动安装）' : '订阅目录已刷新'),
+          );
+        }
       } catch (e) {
         showToast('刷新订阅失败：$e');
       }
@@ -250,17 +260,80 @@ extension AppControllerPluginsExt on AppController {
     });
   }
 
-  Future<void> refreshAllSubscriptions() async {
+  Future<void> removeFailedSubscriptions() async {
     if (core == null) return;
-    await _runImportTask('正在刷新订阅目录…', () async {
+    try {
+      final res = await core!.invoke('plugin.remove_failed_subscriptions') as Map<String, dynamic>;
+      await refreshSnapshot();
+      final cnt = (res['removedCount'] as num?)?.toInt() ?? 0;
+      showToast(cnt > 0 ? '已清理 $cnt 个失效订阅' : '没有需要清理的失效订阅');
+    } catch (e) {
+      showToast('清理失效订阅失败：$e');
+    }
+  }
+
+  Future<bool> installSubscriptionEntry(PluginSubscriptionEntry entry) async {
+    if (core == null || entry.url.trim().isEmpty) return false;
+    try {
+      await core!.invoke('plugin.install_subscription_entry', {'url': entry.url.trim()});
+      invalidateDiscoverCaches();
+      pluginUpdates.remove(entry.id);
+      await refreshSnapshot();
+      await refreshLogs();
+      if (activeSourceId == null && videoSources.isNotEmpty) {
+        await selectHomeSource(videoSources.first.$1);
+      }
+      showToast('已安装/更新插件「${entry.name}」');
+      return true;
+    } catch (e) {
+      showToast('安装「${entry.name}」失败：$e');
+      return false;
+    }
+  }
+
+  Future<void> installSubscriptionAll(String subUrl) async {
+    if (core == null || subUrl.trim().isEmpty) return;
+    await _runImportTask('正在并发安装/更新订阅内全部插件…', () async {
       try {
-        final res = await core!.invoke(
-          'plugin.refresh_subscriptions',
-        ) as Map<String, dynamic>;
+        final res = await core!.invoke('plugin.install_subscription_all', {
+          'url': subUrl.trim(),
+        }) as Map<String, dynamic>;
         invalidateDiscoverCaches();
         await refreshSnapshot();
         await refreshLogs();
-        showToast('已刷新 ${res['refreshed'] ?? 0} 个订阅，共 ${res['pluginCount'] ?? 0} 个插件（未自动安装）');
+        final okCnt = (res['refreshed'] as num?)?.toInt() ?? 0;
+        final failCnt = (res['failed'] as num?)?.toInt() ?? 0;
+        if (activeSourceId == null && videoSources.isNotEmpty) {
+          await selectHomeSource(videoSources.first.$1);
+        }
+        showToast(
+          failCnt > 0 ? '已完成：安装/更新 $okCnt 个，$failCnt 个失败' : '已安装/更新 $okCnt 个插件',
+        );
+      } catch (e) {
+        showToast('批量安装失败：$e');
+      }
+    });
+  }
+
+  Future<void> refreshAllSubscriptions() async {
+    if (core == null) return;
+    await _runImportTask('正在并发刷新全部订阅并检查更新…', () async {
+      try {
+        // autoInstall:false = refresh catalog + auto-update installed
+        // plugins only; new entries still install via checkbox selection.
+        final res = await core!.invoke('plugin.refresh_subscriptions', {
+          'autoInstall': false,
+        }) as Map<String, dynamic>;
+        invalidateDiscoverCaches();
+        await refreshSnapshot();
+        await refreshLogs();
+        final okCnt = (res['refreshed'] as num?)?.toInt() ?? 0;
+        final failCnt = (res['failed'] as num?)?.toInt() ?? 0;
+        showToast(
+          failCnt > 0
+              ? '订阅刷新完成：更新 $okCnt 个插件，$failCnt 项失败'
+              : (okCnt > 0 ? '订阅已刷新，已自动更新 $okCnt 个已装插件' : '全部订阅目录已是最新'),
+        );
         if (activeSourceId != null) {
           await selectHomeSource(activeSourceId!);
         }
@@ -268,6 +341,142 @@ extension AppControllerPluginsExt on AppController {
         showToast('刷新订阅失败：$e');
       }
     });
+  }
+
+  /// Silent background auto-refresh for subscriptions every 6 hours (guarded against concurrent runs).
+  Future<void> autoRefreshSubscriptionsIfNeeded() async {
+    if (core == null ||
+        _disposed ||
+        !settings.autoRefreshSubscriptions ||
+        subscriptions.isEmpty ||
+        _autoRefreshingSubs ||
+        importingSource) {
+      return;
+    }
+    const sixHoursMs = 6 * 60 * 60 * 1000;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (settings.lastAutoRefreshSubsMs > 0 && nowMs - settings.lastAutoRefreshSubsMs < sixHoursMs) {
+      return;
+    }
+    _autoRefreshingSubs = true;
+    try {
+      await core!.invoke('plugin.refresh_subscriptions', {'autoInstall': false});
+      if (!_disposed) {
+        await refreshSnapshot();
+      }
+    } catch (_) {
+      // Silent background refresh
+    } finally {
+      _autoRefreshingSubs = false;
+    }
+  }
+
+  Future<void> checkPluginUpdates({bool silent = false}) async {
+    if (core == null || checkingPluginUpdates) return;
+    checkingPluginUpdates = true;
+    notifyListeners();
+    try {
+      final res = await core!.invoke('plugin.check_updates');
+      if (_disposed) return;
+      final list = (res is List)
+          ? res
+              .whereType<Map>()
+              .map((e) => PluginUpdateItem.fromJson(Map<String, dynamic>.from(e)))
+              .where((u) => u.id.isNotEmpty && u.downloadUrl.isNotEmpty)
+              .toList()
+          : const <PluginUpdateItem>[];
+      pluginUpdates = {for (final u in list) u.id: u};
+      if (!silent) {
+        showToast(list.isEmpty ? '所有插件均已是最新版本' : '检测到 ${list.length} 个插件有新版本');
+      }
+    } catch (e) {
+      if (!silent && !_disposed) {
+        showToast('检查插件更新失败：$e');
+      }
+    } finally {
+      if (!_disposed) {
+        checkingPluginUpdates = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<bool> updateSinglePlugin(PluginUpdateItem item) async {
+    if (core == null || item.downloadUrl.isEmpty) return false;
+    try {
+      await core!.invoke('plugin.install_subscription_entry', {'url': item.downloadUrl});
+      pluginUpdates = Map<String, PluginUpdateItem>.from(pluginUpdates)..remove(item.id);
+      invalidateDiscoverCaches();
+      await refreshSnapshot();
+      await refreshLogs();
+      showToast('已更新「${item.name}」至 v${item.latestVersion}');
+      return true;
+    } catch (e) {
+      showToast('更新「${item.name}」失败：$e');
+      return false;
+    }
+  }
+
+  Future<void> updateAllPlugins() async {
+    if (core == null || updatingAllPlugins || pluginUpdates.isEmpty) return;
+    updatingAllPlugins = true;
+    notifyListeners();
+    int ok = 0;
+    int fail = 0;
+    try {
+      final targets = pluginUpdates.values.toList();
+      final remaining = Map<String, PluginUpdateItem>.from(pluginUpdates);
+      for (final item in targets) {
+        try {
+          await core!.invoke('plugin.install_subscription_entry', {'url': item.downloadUrl});
+          remaining.remove(item.id);
+          ok++;
+        } catch (_) {
+          fail++;
+        }
+      }
+      pluginUpdates = remaining;
+      invalidateDiscoverCaches();
+      await refreshSnapshot();
+      await refreshLogs();
+      showToast(fail > 0 ? '批量更新完成：成功 $ok 个，失败 $fail 个' : '已一键更新全部 $ok 个插件');
+    } finally {
+      if (!_disposed) {
+        updatingAllPlugins = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> reloadPluginRuntime() async {
+    if (core == null) return;
+    try {
+      final res = await core!.invoke('plugin.reload_runtime') as Map<String, dynamic>;
+      invalidateDiscoverCaches();
+      await refreshSnapshot();
+      await refreshLogs();
+      showToast('已重载插件运行时（${res['pluginCount'] ?? plugins.length} 个插件）');
+    } catch (e) {
+      showToast('重载插件运行时失败：$e');
+    }
+  }
+
+  Future<void> clearCoverImageCache() async {
+    try {
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
+      int removedItems = 0;
+      if (core != null) {
+        final res = await core!.invoke('proxy.clear_image_cache');
+        if (res is Map) {
+          removedItems = (res['removedItems'] as num?)?.toInt() ?? 0;
+        }
+      }
+      prebufferedEpisodeKeys.clear();
+      showToast(removedItems > 0 ? '已清空封面缓存与代理缓存（释放 $removedItems 项）' : '已清空封面缓存');
+    } catch (e) {
+      showToast('清空封面缓存失败：$e');
+    }
   }
 
   String _formatBackupSummary(dynamic res) {
@@ -1175,16 +1384,168 @@ extension AppControllerPluginsExt on AppController {
 
   bool isFavorited(String sid) => favorites.any((f) => f.sid == sid);
 
-  Future<void> syncWebDav(Map<String, dynamic>? cfg) async {
-    if (core == null) return;
+  Future<void> autoSyncWebDavOnLaunchIfNeeded() async {
+    if (core == null || _disposed || webdavSyncing) return;
+    final wd = settings.webdav;
+    if (wd == null || wd['autoSync'] != true) return;
+    final url = (wd['url'] ?? '').toString().trim();
+    if (url.isEmpty) return;
+    webdavSyncing = true;
+    notifyListeners();
     try {
-      await core!.invoke('webdav.sync', {'config': cfg});
+      await core!.invoke('sync.webdav_sync', {'config': wd});
+      if (_disposed) return;
+      invalidateDiscoverCaches();
+      await refreshSnapshot();
+      webdavStatusOk = true;
+      webdavStatusMessage = '启动自动同步已完成';
+    } catch (e) {
+      if (!_disposed) {
+        webdavStatusOk = false;
+        webdavStatusMessage = '启动自动同步失败：${e.toString().replaceFirst(RegExp(r'^\[[^\]]+\]\s*'), '')}';
+      }
+    } finally {
+      if (!_disposed) {
+        webdavSyncing = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<bool> testAndSaveWebDav(Map<String, dynamic> cfg) async {
+    if (core == null || webdavSyncing) return false;
+    webdavSyncing = true;
+    notifyListeners();
+    try {
+      final res = await core!.invoke('sync.webdav_test', {'config': cfg, 'save': true}) as Map<String, dynamic>;
+      if (_disposed) return false;
+      await refreshSnapshot();
+      await refreshLogs();
+      final ms = (res['elapsedMs'] as num?)?.toInt() ?? 0;
+      webdavStatusOk = true;
+      webdavStatusMessage = '连接测试通过并已保存（${ms}ms）';
+      showToast(webdavStatusMessage!);
+      return true;
+    } catch (e) {
+      if (!_disposed) {
+        final msg = e.toString().replaceFirst(RegExp(r'^\[[^\]]+\]\s*'), '');
+        webdavStatusOk = false;
+        webdavStatusMessage = '连接测试失败：$msg';
+        showToast(webdavStatusMessage!);
+      }
+      return false;
+    } finally {
+      if (!_disposed) {
+        webdavSyncing = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> syncWebDav(Map<String, dynamic>? cfg) async {
+    if (core == null || webdavSyncing) return;
+    webdavSyncing = true;
+    notifyListeners();
+    try {
+      await core!.invoke('sync.webdav_sync', {'config': cfg});
+      if (_disposed) return;
       invalidateDiscoverCaches();
       await refreshSnapshot();
       await refreshLogs();
-      showToast('WebDAV 双向同步完成');
+      webdavStatusOk = true;
+      webdavStatusMessage = 'WebDAV 双向同步完成';
+      showToast(webdavStatusMessage!);
     } catch (e) {
-      showToast('同步失败：$e');
+      if (!_disposed) {
+        final msg = e.toString().replaceFirst(RegExp(r'^\[[^\]]+\]\s*'), '');
+        webdavStatusOk = false;
+        webdavStatusMessage = '同步失败：$msg';
+        showToast(webdavStatusMessage!);
+      }
+    } finally {
+      if (!_disposed) {
+        webdavSyncing = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> pushWebDav(Map<String, dynamic>? cfg) async {
+    if (core == null || webdavSyncing) return;
+    webdavSyncing = true;
+    notifyListeners();
+    try {
+      await core!.invoke('sync.webdav_push', {'config': cfg});
+      if (_disposed) return;
+      await refreshSnapshot();
+      await refreshLogs();
+      webdavStatusOk = true;
+      webdavStatusMessage = '已将本机配置仅上传至 WebDAV';
+      showToast(webdavStatusMessage!);
+    } catch (e) {
+      if (!_disposed) {
+        final msg = e.toString().replaceFirst(RegExp(r'^\[[^\]]+\]\s*'), '');
+        webdavStatusOk = false;
+        webdavStatusMessage = '上传失败：$msg';
+        showToast(webdavStatusMessage!);
+      }
+    } finally {
+      if (!_disposed) {
+        webdavSyncing = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> pullWebDav(Map<String, dynamic>? cfg) async {
+    if (core == null || webdavSyncing) return;
+    webdavSyncing = true;
+    notifyListeners();
+    try {
+      await core!.invoke('sync.webdav_pull', {'config': cfg});
+      if (_disposed) return;
+      invalidateDiscoverCaches();
+      await refreshSnapshot();
+      await refreshLogs();
+      webdavStatusOk = true;
+      webdavStatusMessage = '已按云端优先完成拉取恢复';
+      showToast(webdavStatusMessage!);
+    } catch (e) {
+      if (!_disposed) {
+        final msg = e.toString().replaceFirst(RegExp(r'^\[[^\]]+\]\s*'), '');
+        webdavStatusOk = false;
+        webdavStatusMessage = '拉取失败：$msg';
+        showToast(webdavStatusMessage!);
+      }
+    } finally {
+      if (!_disposed) {
+        webdavSyncing = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> clearWebDavConfig() async {
+    if (core == null || webdavSyncing) return;
+    webdavSyncing = true;
+    notifyListeners();
+    try {
+      await core!.invoke('sync.webdav_clear');
+      if (_disposed) return;
+      await refreshSnapshot();
+      await refreshLogs();
+      webdavStatusOk = null;
+      webdavStatusMessage = '已清除 WebDAV 配置与本地基线';
+      showToast(webdavStatusMessage!);
+    } catch (e) {
+      if (!_disposed) {
+        showToast('清除配置失败：$e');
+      }
+    } finally {
+      if (!_disposed) {
+        webdavSyncing = false;
+        notifyListeners();
+      }
     }
   }
 }

@@ -288,3 +288,111 @@ fn desktop_preserves_mobile_home_prefixes_on_round_trip() {
     assert_eq!(hp2["homeAliases"]["site:cms:ffzy"], json!("非凡新名"));
     assert!(hp2["homeAliases"].get("ffzy").is_none());
 }
+
+#[test]
+fn bottom_tab_order_and_labels_roundtrip_reset_and_preserve_foreign_keys() {
+    let mut t = temp_store("bottom_tabs");
+    // 1) Initial sync pulls phone's custom order & labels, including mobile-only foreign keys (`live`)
+    let remote = phone_archive(json!({
+        "homePrefs": {
+            "bottomTabOrder": ["home", "music", "live", "discover", "profile"],
+            "bottomTabLabels": {
+                "home": "剧场",
+                "profile": "设置",
+                "live": "电视直播"
+            },
+            "showMusicTab": true
+        }
+    }));
+    let first = sync_round(&mut t.store, Some(&remote), None);
+    let s = &t.store.state.settings;
+    assert_eq!(
+        s.bottom_tab_order,
+        vec!["home", "music", "live", "discover", "profile"]
+    );
+    assert_eq!(s.bottom_tab_labels.get("home").map(String::as_str), Some("剧场"));
+    assert_eq!(
+        s.bottom_tab_labels.get("profile").map(String::as_str),
+        Some("设置")
+    );
+    assert_eq!(
+        s.bottom_tab_labels.get("live").map(String::as_str),
+        Some("电视直播"),
+        "跨端未知键名必须原样保留"
+    );
+    let hp1 = &first.upload["portable"]["homePrefs"];
+    assert_eq!(
+        hp1["bottomTabOrder"],
+        json!(["home", "music", "live", "discover", "profile"])
+    );
+    assert_eq!(hp1["bottomTabLabels"]["live"], json!("电视直播"));
+    assert_eq!(hp1["showMusicTab"], json!(true));
+
+    // 2) Desktop edits order & labels locally while remote is stale -> local wins and preserves foreign key
+    let s = &mut t.store.state.settings;
+    s.bottom_tab_order = vec!["discover".into(), "home".into(), "live".into(), "profile".into()];
+    s.bottom_tab_labels.insert("discover".into(), "发现".into());
+    let second = sync_round(&mut t.store, Some(&first.upload), Some(&first.base));
+    let hp2 = &second.upload["portable"]["homePrefs"];
+    assert_eq!(
+        hp2["bottomTabOrder"],
+        json!(["discover", "home", "live", "profile"])
+    );
+    assert_eq!(hp2["bottomTabLabels"]["discover"], json!("发现"));
+    assert_eq!(hp2["bottomTabLabels"]["live"], json!("电视直播"));
+
+    // 3) Desktop resets to defaults (empty Vec + empty BTreeMap) -> MUST export [] and {} so reset propagates
+    let s = &mut t.store.state.settings;
+    s.bottom_tab_order.clear();
+    s.bottom_tab_labels.clear();
+    let third = sync_round(&mut t.store, Some(&second.upload), Some(&second.base));
+    assert!(t.store.state.settings.bottom_tab_order.is_empty());
+    assert!(t.store.state.settings.bottom_tab_labels.is_empty());
+    let hp3 = &third.upload["portable"]["homePrefs"];
+    assert_eq!(
+        hp3["bottomTabOrder"],
+        json!([]),
+        "空数组必须导出，确保恢复默认排序可跨端传播"
+    );
+    assert_eq!(
+        hp3["bottomTabLabels"],
+        json!({}),
+        "空对象必须导出，确保恢复默认名称可跨端传播"
+    );
+
+    // 4) Phone sets new order/labels, then resets to [] / {} -> desktop receives reset cleanly
+    let phone_custom = edit_portable(&third.upload, |p| {
+        p["homePrefs"]["bottomTabOrder"] = json!(["music", "home"]);
+        p["homePrefs"]["bottomTabLabels"] = json!({ "music": "乐库" });
+    });
+    let fourth = sync_round(&mut t.store, Some(&phone_custom), Some(&third.base));
+    assert_eq!(t.store.state.settings.bottom_tab_order, vec!["music", "home"]);
+    assert_eq!(
+        t.store
+            .state
+            .settings
+            .bottom_tab_labels
+            .get("music")
+            .map(String::as_str),
+        Some("乐库")
+    );
+
+    let phone_reset = edit_portable(&fourth.upload, |p| {
+        p["homePrefs"]["bottomTabOrder"] = json!([]);
+        p["homePrefs"]["bottomTabLabels"] = json!({});
+    });
+    let fifth = sync_round(&mut t.store, Some(&phone_reset), Some(&fourth.base));
+    assert!(
+        t.store.state.settings.bottom_tab_order.is_empty(),
+        "云端空数组按直接赋值处理"
+    );
+    assert!(
+        t.store.state.settings.bottom_tab_labels.is_empty(),
+        "云端空对象按直接赋值处理"
+    );
+    assert_eq!(fifth.upload["portable"]["homePrefs"]["bottomTabOrder"], json!([]));
+    assert_eq!(
+        fifth.upload["portable"]["homePrefs"]["bottomTabLabels"],
+        json!({})
+    );
+}

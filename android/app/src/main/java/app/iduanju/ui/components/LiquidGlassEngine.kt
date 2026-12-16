@@ -148,6 +148,12 @@ class GlassBackdropState internal constructor(
         private set
     internal var hasRecorded: Boolean by mutableStateOf(false)
         private set
+    @Volatile
+    private var recordedReady: Boolean = false
+    internal var sourceGeneration: Long = 0L
+        private set
+    private var lastDispatchedGeneration: Long = -1L
+    private var lastTickDispatchedNs: Long = 0L
     /** True while [glassBackdropSource] is actively recording into [sourceHolder]; prevents cyclic RenderNode draws. */
     internal var isRecording: Boolean = false
     /** Last opaque page background color recorded into [sourceHolder], used to fill padded margins. */
@@ -156,14 +162,26 @@ class GlassBackdropState internal constructor(
 
     private var consumerCount: Int by mutableIntStateOf(0)
 
-    /** Draw-only invalidation counter coalesced via main Looper so consumers in separate RenderNodeLayers redraw cleanly without draw-phase snapshot writes. */
+    /** Draw-only invalidation counter coalesced via Choreographer so consumers in isolated graphicsLayers redraw cleanly without draw-phase snapshot writes or feedback loops. */
     internal var drawTick: Int by mutableIntStateOf(0)
         private set
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var invalidationPosted = false
+    private val frameCallback = android.view.Choreographer.FrameCallback {
+        dispatchInvalidation()
+    }
     private val invalidateRunnable = Runnable {
+        dispatchInvalidation()
+    }
+
+    private fun dispatchInvalidation() {
         invalidationPosted = false
-        if (consumerCount > 0) {
+        if (hasRecorded != recordedReady) {
+            hasRecorded = recordedReady
+        }
+        if (consumerCount > 0 && recordedReady && sourceGeneration != lastDispatchedGeneration) {
+            lastDispatchedGeneration = sourceGeneration
+            lastTickDispatchedNs = System.nanoTime()
             drawTick = (drawTick + 1) and 0x3FFFFFFF
         }
     }
@@ -172,7 +190,7 @@ class GlassBackdropState internal constructor(
 
     val isReady: Boolean
         get() = GlassRenderSafety.canUseBackdropBlur &&
-            hasRecorded && sourceSize.width > 0 && sourceSize.height > 0 &&
+            (recordedReady || hasRecorded) && sourceSize.width > 0 && sourceSize.height > 0 &&
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (sourceHolder as? BackdropSourceHolder)?.node?.hasDisplayList() == true)
 
     internal fun attachConsumer() {
@@ -181,6 +199,11 @@ class GlassBackdropState internal constructor(
 
     internal fun detachConsumer() {
         consumerCount = (consumerCount - 1).coerceAtLeast(0)
+        if (consumerCount == 0 && invalidationPosted) {
+            runCatching { android.view.Choreographer.getInstance().removeFrameCallback(frameCallback) }
+            mainHandler.removeCallbacks(invalidateRunnable)
+            invalidationPosted = false
+        }
     }
 
     internal fun updateSourceCoordinates(coords: LayoutCoordinates) {
@@ -191,20 +214,36 @@ class GlassBackdropState internal constructor(
 
     internal fun markRecorded(width: Int, height: Int) {
         val ready = width > 0 && height > 0
-        if (hasRecorded != ready) hasRecorded = ready
-        if (ready && consumerCount > 0 && !invalidationPosted) {
+        val becomingReady = !recordedReady && ready
+        recordedReady = ready
+        if (!ready || consumerCount <= 0) return
+        sourceGeneration++
+        // Prevent tight same-frame feedback loops if an ancestor shares a layer with a consumer.
+        val sinceLastTickNs = System.nanoTime() - lastTickDispatchedNs
+        if (!becomingReady && lastTickDispatchedNs != 0L && sinceLastTickNs in 0L..4_000_000L && width == sourceSize.width && height == sourceSize.height) {
+            return
+        }
+        if (!invalidationPosted) {
             invalidationPosted = true
-            mainHandler.post(invalidateRunnable)
+            try {
+                android.view.Choreographer.getInstance().postFrameCallback(frameCallback)
+            } catch (_: Throwable) {
+                mainHandler.post(invalidateRunnable)
+            }
         }
     }
 
     internal fun dispose() {
+        runCatching { android.view.Choreographer.getInstance().removeFrameCallback(frameCallback) }
         mainHandler.removeCallbacks(invalidateRunnable)
         invalidationPosted = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             (sourceHolder as? BackdropSourceHolder)?.dispose()
         }
+        recordedReady = false
         hasRecorded = false
+        lastDispatchedGeneration = -1L
+        lastTickDispatchedNs = 0L
     }
 }
 

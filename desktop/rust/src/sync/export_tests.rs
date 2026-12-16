@@ -786,3 +786,89 @@ fn library_open_auto_cleans_preexisting_duplicates() {
     assert_eq!(reopened.state.favorites[0].cover, "https://img/hg.jpg");
     assert_eq!(reopened.state.music_favorites.len(), 1);
 }
+
+#[test]
+fn music_local_playlists_export_in_ios_shape_and_sync_tombstones() {
+    use crate::models::MusicPlaylist;
+
+    let mut t = temp_store("music_playlists_v2");
+    t.store.state.music_local_playlists = vec![MusicPlaylist {
+        id: "pl-desktop-1".into(),
+        plugin_id: "local".into(),
+        plugin_name: "本机歌单".into(),
+        name: "桌面收藏".into(),
+        subtitle: "自建歌单 · 1 首".into(),
+        cover: "https://img.example.com/c1.jpg".into(),
+        track_count: 1,
+        play_count_text: String::new(),
+        is_subscribed: false,
+        created_at_ms: 1_700_000_000_000,
+        tracks: vec![desktop_track("0039MnYb0qxYhV")],
+    }];
+
+    let phone_pl = json!({
+        "id": "pl-phone-1",
+        "name": "手机歌单",
+        "subtitle": "自建歌单 · 1 首",
+        "createdAtMs": 1_700_000_001_000i64,
+        "coverURL": "https://img.example.com/p1.jpg",
+        "tracks": [{
+            "id": "kugou:abc",
+            "source": "kugou",
+            "sourceTrackId": "abc",
+            "title": "夜曲",
+            "artist": "周杰伦",
+            "album": "十一月的萧邦",
+            "coverURL": "",
+            "durationSec": 226.0,
+            "streamURL": "https://x"
+        }]
+    });
+    let remote = phone_archive(json!({ "music": { "playlists": [phone_pl] } }));
+    let r1 = sync_round(&mut t.store, Some(&remote), None);
+
+    // Local store now contains both Desktop + phone playlists
+    assert_eq!(t.store.state.music_local_playlists.len(), 2);
+    let exported_pls = r1.upload["portable"]["music"]["playlists"].as_array().unwrap();
+    assert_eq!(exported_pls.len(), 2);
+    for pl in exported_pls {
+        assert!(pl["id"].is_string());
+        assert!(pl["name"].is_string());
+        assert!(pl["subtitle"].is_string());
+        assert!(pl["createdAtMs"].is_i64());
+        let tracks = pl["tracks"].as_array().unwrap();
+        tracks.iter().for_each(assert_ios_track);
+    }
+    // Mobile track field `streamURL` preserved on round-trip
+    let exported_phone = exported_pls.iter().find(|p| p["id"] == "pl-phone-1").unwrap();
+    assert_eq!(exported_phone["tracks"][0]["streamURL"], json!("https://x"));
+
+    // Idempotent second sync round: no duplicate playlists or tracks
+    let r2 = sync_round(&mut t.store, Some(&r1.upload), Some(&r1.base));
+    assert_eq!(t.store.state.music_local_playlists.len(), 2);
+    assert_eq!(
+        r2.upload["portable"]["music"]["playlists"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Deleting pl-phone-1 locally with tombstone removes it from next upload & emits deletedPlaylists
+    t.store
+        .state
+        .music_local_playlists
+        .retain(|p| p.id != "pl-phone-1");
+    t.store
+        .state
+        .deleted_music_playlists
+        .insert("pl-phone-1".into(), 1_700_000_050_000);
+    let r3 = sync_round(&mut t.store, Some(&r2.upload), Some(&r2.base));
+    let remaining = r3.upload["portable"]["music"]["playlists"].as_array().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0]["id"], json!("pl-desktop-1"));
+    assert_eq!(
+        r3.upload["portable"]["music"]["syncMeta"]["deletedPlaylists"]["pl-phone-1"],
+        json!(1_700_000_050_000i64)
+    );
+}

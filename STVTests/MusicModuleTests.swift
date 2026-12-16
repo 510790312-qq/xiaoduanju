@@ -219,6 +219,57 @@ final class MusicModuleTests: XCTestCase {
     }
 
     @MainActor
+    func testBottomTabOrderingLabelsForeignKeysResetAndYMTabGlyphMapping() {
+        let gate = SourceGate.shared
+        let origOrder = gate.bottomTabOrder
+        let origLabels = gate.bottomTabLabels
+        defer {
+            gate.resetBottomTabs()
+            if !origOrder.isEmpty { gate.setBottomTabOrder(origOrder) }
+            for (k, v) in origLabels { gate.setBottomTabLabel(v, for: k) }
+        }
+
+        // 1. Default glyph mapping (regression check for YMTabGlyph rawValue mismatch).
+        let defaults = RootTabView.visibleItems(showMusic: true, showNovel: true, order: [], labels: [:])
+        XCTAssertEqual(defaults.map(\.key), ["home", "discover", "music", "novel", "profile"])
+        XCTAssertEqual(defaults.map(\.id), [0, 2, RootTabView.musicTabId, RootTabView.novelTabId, RootTabView.profileTabId])
+        XCTAssertEqual(defaults.map(\.glyph), [.home, .discover, .music, nil, .profile])
+
+        // 2. Custom ordering + foreign desktop keys ("comic", "telegram") preservation.
+        UserDefaults.standard.set(["home", "comic", "discover", "telegram", "profile"], forKey: SourceGate.bottomTabOrderKey)
+        gate.reloadFromDefaults()
+        XCTAssertEqual(gate.bottomTabOrder, ["home", "comic", "discover", "telegram", "profile"])
+
+        gate.setBottomTabOrder(["discover", "home", "music", "profile"])
+        XCTAssertEqual(gate.bottomTabOrder, ["discover", "home", "music", "profile", "comic", "telegram"])
+
+        // 3. Custom labels: trim, cap at 12 chars, empty clears back to default.
+        gate.setBottomTabLabel("  追剧中心  ", for: "home")
+        gate.setBottomTabLabel("一二三四五六七八九十十一十二", for: "discover")
+        gate.setBottomTabLabel("   ", for: "music")
+        XCTAssertEqual(gate.bottomTabLabels["home"], "追剧中心")
+        XCTAssertEqual(gate.bottomTabLabels["discover"]?.count, SourceGate.bottomTabLabelMaxLength)
+        XCTAssertNil(gate.bottomTabLabels["music"])
+
+        let customItems = RootTabView.visibleItems(showMusic: true, showNovel: false)
+        XCTAssertEqual(customItems.map(\.key), ["discover", "home", "music", "profile"])
+        XCTAssertEqual(customItems[0].glyph, .discover)
+        XCTAssertEqual(customItems[1].title, "追剧中心")
+        XCTAssertEqual(customItems[1].glyph, .home)
+        XCTAssertEqual(customItems[2].title, "音乐")
+        XCTAssertEqual(customItems[2].glyph, .music)
+        XCTAssertEqual(customItems[3].glyph, .profile)
+
+        // 4. Explicit reset returns [] and {}.
+        gate.resetBottomTabs()
+        XCTAssertEqual(gate.bottomTabOrder, [])
+        XCTAssertEqual(gate.bottomTabLabels, [:])
+        let restored = RootTabView.visibleItems(showMusic: true, showNovel: true)
+        XCTAssertEqual(restored.map(\.key), ["home", "discover", "music", "novel", "profile"])
+        XCTAssertEqual(restored.map(\.title), ["首页", "找剧", "音乐", "小说", "我的"])
+    }
+
+    @MainActor
     func testGlobalMiniBarStaysVisibleOnSecondaryPagesAndHidesOnlyInImmersiveSurfaces() {
         let engine = MusicPlayerEngine.shared
         let track = MusicTrack(id: "netease:1973665667", source: .netease, sourceId: "1973665667", title: "海屿你", artist: "马也_Crabbit", album: "海屿你", coverURL: "", durationSec: 210, qualityLabel: "HQ 320k", entitlement: .full)
@@ -1347,5 +1398,168 @@ final class MusicModuleTests: XCTestCase {
         let pngHeader = Data([0x89, 0x50, 0x4E, 0x47])
         let unpadded = "data:image/png;base64," + pngHeader.base64EncodedString().replacingOccurrences(of: "=", with: "")
         XCTAssertEqual(MusicProviderHub.decodeQishuiQRImageData(unpadded), pngHeader)
+    }
+
+    // MARK: - Local Playlist Lifecycle (Create / Rename / Remove Track / Delete + Tombstone)
+
+    @MainActor
+    func testLocalPlaylistCreateRenameRemoveTrackAndDeleteWithTombstone() throws {
+        let store = MusicStore.shared
+        let suffix = UUID().uuidString.prefix(8)
+        let originalName = "测试本地歌单_\(suffix)"
+        let renamedName = "重命名歌单_\(suffix)"
+        let t1 = MusicTrack(
+            id: "test:pl:1:\(suffix)",
+            source: .plugin,
+            sourceId: "1",
+            title: "晴天",
+            artist: "周杰伦",
+            album: "叶惠美",
+            coverURL: "",
+            durationSec: 269,
+            qualityLabel: "FLAC",
+            entitlement: .full
+        )
+        let t2 = MusicTrack(
+            id: "test:pl:2:\(suffix)",
+            source: .plugin,
+            sourceId: "2",
+            title: "七里香",
+            artist: "周杰伦",
+            album: "七里香",
+            coverURL: "",
+            durationSec: 299,
+            qualityLabel: "FLAC",
+            entitlement: .full
+        )
+
+        store.createPlaylist(name: "  \(originalName)  ", initialTrack: t1)
+        let created = try XCTUnwrap(store.playlists.first(where: { $0.name == originalName }))
+        let pid = created.id
+        defer {
+            if store.playlists.contains(where: { $0.id == pid }) {
+                store.deletePlaylist(id: pid)
+            }
+        }
+        XCTAssertEqual(created.tracks.map(\.id), [t1.id])
+        XCTAssertFalse(created.isCloud)
+
+        store.addTrack(t2, toPlaylistId: pid)
+        let afterAdd = try XCTUnwrap(store.playlists.first(where: { $0.id == pid }))
+        XCTAssertEqual(afterAdd.tracks.count, 2)
+
+        // Blank rename is ignored; trimmed non-empty rename persists.
+        store.renamePlaylist(id: pid, name: "   \n ")
+        XCTAssertEqual(store.playlists.first(where: { $0.id == pid })?.name, originalName)
+
+        store.renamePlaylist(id: pid, name: "  \(renamedName)  ")
+        XCTAssertEqual(store.playlists.first(where: { $0.id == pid })?.name, renamedName)
+
+        // Removing a track updates tracks and subtitle count.
+        store.removeTrack(trackId: t1.id, fromPlaylistId: pid)
+        let afterRemove = try XCTUnwrap(store.playlists.first(where: { $0.id == pid }))
+        XCTAssertEqual(afterRemove.tracks.map(\.id), [t2.id])
+        XCTAssertTrue(afterRemove.subtitle.contains("1 首"), "Expected updated subtitle count, got: \(afterRemove.subtitle)")
+
+        // Deleting removes playlist and records a Sync v2 deletion tombstone.
+        store.deletePlaylist(id: pid)
+        XCTAssertNil(store.playlists.first(where: { $0.id == pid }))
+        let tombstoneTs = try XCTUnwrap(store.syncMeta.deletedPlaylists[pid])
+        XCTAssertGreaterThan(tombstoneTs, 0)
+    }
+
+    // MARK: - Music Search Pagination Deduplication & Stop-on-Zero-New-Tracks
+
+    func testMusicSearchPaginationMergeDeduplicatesAndStopsWhenNoNewTracks() async throws {
+        func makeTrack(_ id: String, source: String) -> MusicTrack {
+            MusicTrack(
+                id: "\(source):\(id)",
+                source: .plugin,
+                sourceId: id,
+                title: "曲目 \(id)",
+                artist: "周杰伦",
+                album: "专辑",
+                coverURL: "",
+                durationSec: 210,
+                qualityLabel: "HQ",
+                entitlement: .full,
+                pluginId: source
+            )
+        }
+
+        // 1. Interleaving across buckets preserves round-robin fairness and deduplicates by id.
+        let b1 = [makeTrack("1", source: "p1"), makeTrack("2", source: "p1"), makeTrack("shared", source: "p1")]
+        let b2 = [makeTrack("1", source: "p2"), makeTrack("shared", source: "p1"), makeTrack("3", source: "p2")]
+        let interleaved = MusicProviderHub.interleaveSearchBuckets([b1, b2])
+        XCTAssertEqual(interleaved.map(\.id), ["p1:1", "p2:1", "p1:2", "p1:shared", "p2:3"])
+
+        // 2. Page 2 appends only unseen tracks and preserves hasMore when new tracks arrive.
+        let page1 = (1...25).map { makeTrack("\($0)", source: "p1") }
+        let page2Incoming = [makeTrack("24", source: "p1"), makeTrack("25", source: "p1"), makeTrack("26", source: "p1"), makeTrack("27", source: "p1")]
+        let merged2 = MusicProviderHub.mergeSearchPage(existing: page1, incoming: page2Incoming, incomingHasMore: true)
+        XCTAssertEqual(merged2.addedCount, 2)
+        XCTAssertEqual(merged2.tracks.count, 27)
+        XCTAssertTrue(merged2.hasMore)
+
+        // 3. Plugin ignoring `page` (repeats already-seen tracks with incomingHasMore=true) must stop pagination cleanly.
+        let repeatedPage3 = [makeTrack("1", source: "p1"), makeTrack("26", source: "p1"), makeTrack("27", source: "p1")]
+        let merged3 = MusicProviderHub.mergeSearchPage(existing: merged2.tracks, incoming: repeatedPage3, incomingHasMore: true)
+        XCTAssertEqual(merged3.addedCount, 0)
+        XCTAssertEqual(merged3.tracks.count, 27)
+        XCTAssertFalse(merged3.hasMore, "Pagination must stop when an incoming page yields 0 unseen tracks")
+
+        // 4. MusicFreeRuntime.searchPage preserves isEnd & allows >18 tracks (default limit 50).
+        let pagedMFScript = """
+        module.exports = {
+          platform: 'PagedMockMF',
+          version: '1.0.0',
+          async search(query, page, type) {
+            if (page === 1) {
+              const items = [];
+              for (let i = 1; i <= 35; i++) {
+                items.push({ id: 'p1_' + i, title: query + ' #' + i, artist: '周杰伦', album: 'Album', duration: 200 });
+              }
+              return { isEnd: false, data: items };
+            }
+            return {
+              isEnd: true,
+              data: [
+                { id: 'p1_35', title: query + ' #35', artist: '周杰伦', album: 'Album', duration: 200 },
+                { id: 'p2_36', title: query + ' #36', artist: '周杰伦', album: 'Album', duration: 205 }
+              ]
+            };
+          }
+        };
+        """
+        let cfg = MusicFreePluginConfig(
+            id: "paged_mf_\(UUID().uuidString.prefix(6))",
+            name: "PagedMockMF",
+            version: "1.0.0",
+            author: "Test",
+            srcUrl: nil,
+            sourceURL: nil,
+            script: pagedMFScript,
+            enabled: true,
+            capabilities: ["search"],
+            supportedSearchType: ["music"],
+            addedAt: Date(),
+            lastError: nil
+        )
+        let mfPage1 = await MusicFreeRuntime.searchPage(cfg: cfg, query: "周杰伦", page: 1)
+        XCTAssertEqual(mfPage1.tracks.count, 35, "MusicFree searchPage must not truncate at 18")
+        XCTAssertTrue(mfPage1.hasMore)
+
+        let mfPage2 = await MusicFreeRuntime.searchPage(cfg: cfg, query: "周杰伦", page: 2)
+        XCTAssertEqual(mfPage2.tracks.count, 2)
+        XCTAssertFalse(mfPage2.hasMore)
+
+        let mfCombined = MusicProviderHub.mergeSearchPage(
+            existing: mfPage1.tracks,
+            incoming: mfPage2.tracks,
+            incomingHasMore: mfPage2.hasMore
+        )
+        XCTAssertEqual(mfCombined.addedCount, 1)
+        XCTAssertEqual(mfCombined.tracks.count, 36)
+        XCTAssertFalse(mfCombined.hasMore)
     }
 }

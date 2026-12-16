@@ -114,14 +114,68 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
       // Search by name only; subscription URLs are never shown or matched.
       return s.displayName.toLowerCase().contains(q);
     }).toList();
+    final failedCount = ctrl.subscriptions.where((s) => s.hasError).length;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        // Auto-Refresh Subscription Toggle Card
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: c.surface,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: c.hairline),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 32,
+                height: 32,
+                decoration: BoxDecoration(color: c.accentSoft, borderRadius: BorderRadius.circular(9)),
+                child: Icon(Icons.autorenew_rounded, color: c.accent, size: 17),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          '自动更新订阅源',
+                          style: TextStyle(color: c.text, fontSize: 13.5, fontWeight: FontWeight.w700),
+                        ),
+                        if (ctrl.settings.lastAutoRefreshSubsMs > 0) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            '上次自动刷新：${_formatRelativeTime(ctrl.settings.lastAutoRefreshSubsMs)}',
+                            style: TextStyle(color: c.tertiary, fontSize: 11),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '启动或运行期间每 6 小时静默刷新一次，同步订阅目录并自动更新已装插件',
+                      style: TextStyle(color: c.secondary, fontSize: 11.8),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              YMToggleSwitch(
+                value: ctrl.settings.autoRefreshSubscriptions,
+                onChanged: (v) => ctrl.updateSettings(ctrl.settings.copyWith(autoRefreshSubscriptions: v)),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
         Row(
           children: [
             SizedBox(
-              width: 300,
+              width: 280,
               height: 36,
               child: YMTextField(
                 controller: _subSearchCtrl,
@@ -142,6 +196,25 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
               ),
             ],
             const Spacer(),
+            if (failedCount > 0) ...[
+              YMAsyncButton(
+                label: '清理失效订阅 ($failedCount)',
+                icon: Icons.delete_sweep_outlined,
+                danger: true,
+                height: 32,
+                padding: const EdgeInsets.symmetric(horizontal: 11),
+                onPressed: () async {
+                  final ok = await _confirmDangerDialog(
+                    c: c,
+                    title: '清理 $failedCount 个失效订阅？',
+                    message: '仅移除拉取失败的订阅记录，已安装的插件会保留。',
+                    confirmLabel: '确认清理',
+                  );
+                  if (ok) await ctrl.removeFailedSubscriptions();
+                },
+              ),
+              const SizedBox(width: 8),
+            ],
             Text('共 ${filtered.length} 个订阅 · 添加后默认不安装，点开订阅勾选安装', style: TextStyle(color: c.tertiary, fontSize: 12)),
             const SizedBox(width: 10),
             YMAsyncButton(
@@ -184,81 +257,135 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
                   itemBuilder: (context, index) {
                     final sub = filtered[index];
                     return Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                       decoration: BoxDecoration(
                         color: c.surface,
                         borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: c.hairline),
+                        border: Border.all(color: sub.hasError ? c.danger.withValues(alpha: 0.45) : c.hairline),
                       ),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 34,
-                            height: 34,
-                            decoration: BoxDecoration(color: c.accentSoft, borderRadius: BorderRadius.circular(10)),
-                            child: Icon(Icons.rss_feed_rounded, color: c.accent, size: 18),
+                      child: Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: () => showDialog<void>(
+                            context: context,
+                            builder: (_) => _SubscriptionCatalogDialog(colors: c, ctrl: ctrl, subscriptionUrl: sub.url),
                           ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                            child: Row(
                               children: [
-                                Text(
-                                  sub.displayName,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(color: c.text, fontSize: 14, fontWeight: FontWeight.w800),
+                                Container(
+                                  width: 34,
+                                  height: 34,
+                                  decoration: BoxDecoration(
+                                    color: sub.hasError ? c.danger.withValues(alpha: 0.14) : c.accentSoft,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Icon(
+                                    sub.hasError ? Icons.error_outline_rounded : Icons.rss_feed_rounded,
+                                    color: sub.hasError ? c.danger : c.accent,
+                                    size: 18,
+                                  ),
                                 ),
-                                const SizedBox(height: 5),
-                                Row(
-                                  children: [
-                                    _buildMiniTag(
-                                      c,
-                                      '共 ${sub.totalCount(ctrl.settings.showAdult)} 个插件',
-                                      color: c.secondary,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    _buildMiniTag(
-                                      c,
-                                      '已装 ${sub.installedCountIn(ctrl.plugins.map((e) => e.id).toSet(), ctrl.settings.showAdult)}',
-                                      color: c.ok,
-                                    ),
-                                  ],
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              sub.displayName,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(color: c.text, fontSize: 14, fontWeight: FontWeight.w800),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          _buildMiniTag(
+                                            c,
+                                            '共 ${sub.totalCount(ctrl.settings.showAdult)} 个插件',
+                                            color: c.secondary,
+                                          ),
+                                          const SizedBox(width: 6),
+                                          _buildMiniTag(
+                                            c,
+                                            '已装 ${sub.installedCountIn(ctrl.plugins.map((e) => e.id).toSet(), ctrl.settings.showAdult)}',
+                                            color: c.ok,
+                                          ),
+                                          if (sub.hasError) ...[
+                                            const SizedBox(width: 6),
+                                            _buildMiniTag(c, '拉取失败', color: c.danger),
+                                          ],
+                                          const SizedBox(width: 8),
+                                          Text(
+                                            '更新于 ${_formatRelativeTime(sub.updatedAtMs)}',
+                                            style: TextStyle(color: c.tertiary, fontSize: 11),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        sub.hasError ? '错误：${sub.lastError}' : '添加后默认不安装，点「查看」勾选安装',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: sub.hasError ? c.danger : c.secondary,
+                                          fontSize: 11.5,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                YMAsyncButton(
+                                  label: '查看',
+                                  icon: Icons.checklist_rounded,
+                                  height: 30,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                                  onPressed: () => _openSubscriptionDetail(c, ctrl, sub),
+                                ),
+                                const SizedBox(width: 6),
+                                YMAsyncButton(
+                                  label: '目录',
+                                  icon: Icons.view_list_rounded,
+                                  height: 30,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                                  onPressed: () async {
+                                    await showDialog<void>(
+                                      context: context,
+                                      builder: (_) =>
+                                          _SubscriptionCatalogDialog(colors: c, ctrl: ctrl, subscriptionUrl: sub.url),
+                                    );
+                                  },
+                                ),
+                                const SizedBox(width: 6),
+                                YMAsyncButton(
+                                  label: '同步',
+                                  icon: Icons.refresh_rounded,
+                                  height: 30,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                                  onPressed: () => ctrl.refreshSubscription(sub.url),
+                                ),
+                                const SizedBox(width: 6),
+                                YMAsyncIconButton(
+                                  icon: Icons.delete_outline_rounded,
+                                  tooltip: '移除订阅记录',
+                                  onPressed: () async {
+                                    final ok = await _confirmDangerDialog(
+                                      c: c,
+                                      title: '移除订阅「${sub.displayName}」？',
+                                      message: '仅删除该订阅记录，已安装的插件会保留在频道工作台中。',
+                                      confirmLabel: '确认移除',
+                                    );
+                                    if (ok) await ctrl.removeSubscription(sub.url);
+                                  },
                                 ),
                               ],
                             ),
                           ),
-                          const SizedBox(width: 10),
-                          YMAsyncButton(
-                            label: '查看',
-                            icon: Icons.checklist_rounded,
-                            height: 30,
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            onPressed: () => _openSubscriptionDetail(c, ctrl, sub),
-                          ),
-                          const SizedBox(width: 6),
-                          YMAsyncButton(
-                            label: '同步',
-                            icon: Icons.refresh_rounded,
-                            height: 30,
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            onPressed: () => ctrl.refreshSubscription(sub.url),
-                          ),
-                          const SizedBox(width: 6),
-                          YMAsyncIconButton(
-                            icon: Icons.delete_outline_rounded,
-                            tooltip: '移除订阅记录',
-                            onPressed: () async {
-                              final ok = await _confirmDangerDialog(
-                                c: c,
-                                title: '移除订阅「${sub.displayName}」？',
-                                message: '仅删除该订阅记录，已安装的插件会保留在频道工作台中。',
-                                confirmLabel: '确认移除',
-                              );
-                              if (ok) await ctrl.removeSubscription(sub.url);
-                            },
-                          ),
-                        ],
+                        ),
                       ),
                     );
                   },
@@ -892,6 +1019,384 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
             YMAsyncButton(label: actionLabel, filled: true, height: 34, onPressed: onAction),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _SubscriptionCatalogDialog extends StatefulWidget {
+  final IdjColors colors;
+  final AppController ctrl;
+  final String subscriptionUrl;
+
+  const _SubscriptionCatalogDialog({
+    required this.colors,
+    required this.ctrl,
+    required this.subscriptionUrl,
+  });
+
+  @override
+  State<_SubscriptionCatalogDialog> createState() => _SubscriptionCatalogDialogState();
+}
+
+class _SubscriptionCatalogDialogState extends State<_SubscriptionCatalogDialog> {
+  final _searchCtrl = TextEditingController();
+  String _query = '';
+  String _filter = 'all'; // all | available | updatable | installed
+  final Set<String> _busyUrls = {};
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  String _entryStatus(PluginSubscriptionEntry entry, Map<String, InstalledPlugin> installedById) {
+    final inst = installedById[entry.id];
+    if (inst == null) return 'available';
+    if (entry.version.isNotEmpty && comparePluginVersions(entry.version, inst.version) > 0) {
+      return 'updatable';
+    }
+    return 'installed';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.colors;
+    final ctrl = widget.ctrl;
+
+    return IdjThemeScope(
+      colors: c,
+      child: ListenableBuilder(
+        listenable: ctrl,
+        builder: (_, _) {
+          final sub = ctrl.subscriptions.where((s) => s.url == widget.subscriptionUrl).firstOrNull;
+          final entries = sub?.entries ?? const <PluginSubscriptionEntry>[];
+          final installedById = {for (final p in ctrl.plugins) p.id: p};
+
+          int availableCnt = 0;
+          int updatableCnt = 0;
+          int installedCnt = 0;
+          for (final e in entries) {
+            final st = _entryStatus(e, installedById);
+            if (st == 'available') {
+              availableCnt++;
+            } else if (st == 'updatable') {
+              updatableCnt++;
+            } else {
+              installedCnt++;
+            }
+          }
+
+          final q = _query.trim().toLowerCase();
+          final filtered = entries.where((e) {
+            final st = _entryStatus(e, installedById);
+            if (_filter != 'all' && st != _filter) return false;
+            if (q.isNotEmpty) {
+              final hay = '${e.name} ${e.id} ${e.description} ${e.author} ${e.typeLabel}'.toLowerCase();
+              if (!hay.contains(q)) return false;
+            }
+            return true;
+          }).toList();
+
+          Widget chip(String key, String label) {
+            final on = _filter == key;
+            return MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => setState(() => _filter = key),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: on ? c.accentSoft : c.bg.withValues(alpha: 0.6),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: on ? c.accentLine : c.hairline),
+                  ),
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      color: on ? c.accent : c.secondary,
+                      fontSize: 12,
+                      fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }
+
+          return Dialog(
+            backgroundColor: c.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+              side: BorderSide(color: c.hairline),
+            ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720, maxHeight: 640),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(22, 18, 22, 18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                sub?.displayName ?? '订阅插件目录',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(color: c.text, fontSize: 17, fontWeight: FontWeight.w800),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                sub == null
+                                    ? '共 0 个插件 · 已装 0'
+                                    : '共 ${sub.totalCount(ctrl.settings.showAdult)} 个插件 · 已装 ${sub.installedCountIn(ctrl.plugins.map((e) => e.id).toSet(), ctrl.settings.showAdult)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(color: c.tertiary, fontSize: 11.5),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        YMAsyncButton(
+                          label: '刷新目录',
+                          icon: Icons.refresh_rounded,
+                          height: 32,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          onPressed: () => ctrl.refreshSubscription(widget.subscriptionUrl),
+                        ),
+                        const SizedBox(width: 8),
+                        YMAsyncButton(
+                          label: '全部安装/更新',
+                          icon: Icons.download_rounded,
+                          filled: true,
+                          height: 32,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          onPressed: () => ctrl.installSubscriptionAll(widget.subscriptionUrl),
+                        ),
+                        const SizedBox(width: 6),
+                        IconButton(
+                          onPressed: () => Navigator.of(context).pop(),
+                          icon: Icon(Icons.close_rounded, color: c.secondary, size: 19),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        SizedBox(
+                          width: 240,
+                          height: 34,
+                          child: YMTextField(
+                            controller: _searchCtrl,
+                            placeholder: '搜索目录内插件…',
+                            leadingIcon: Icons.search_rounded,
+                            onChanged: (v) => setState(() => _query = v),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                chip('all', '全部 (${entries.length})'),
+                                const SizedBox(width: 6),
+                                chip('available', '未安装 ($availableCnt)'),
+                                const SizedBox(width: 6),
+                                chip('updatable', '可更新 ($updatableCnt)'),
+                                const SizedBox(width: 6),
+                                chip('installed', '已安装 ($installedCnt)'),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Expanded(
+                      child: entries.isEmpty
+                          ? Center(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    sub?.hasError == true ? '上次拉取失败：${sub!.lastError}' : '订阅目录尚未缓存，请点击右上角「刷新目录」',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: sub?.hasError == true ? c.danger : c.secondary,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  YMAsyncButton(
+                                    label: '立即刷新目录',
+                                    filled: true,
+                                    height: 32,
+                                    onPressed: () => ctrl.refreshSubscription(widget.subscriptionUrl),
+                                  ),
+                                ],
+                              ),
+                            )
+                          : filtered.isEmpty
+                          ? Center(
+                              child: Text('当前筛选条件下没有匹配的插件', style: TextStyle(color: c.secondary, fontSize: 13)),
+                            )
+                          : ListView.separated(
+                              itemCount: filtered.length,
+                              separatorBuilder: (_, _) => const SizedBox(height: 8),
+                              itemBuilder: (_, i) {
+                                final entry = filtered[i];
+                                final st = _entryStatus(entry, installedById);
+                                final inst = installedById[entry.id];
+                                final busy = _busyUrls.contains(entry.url);
+                                return Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                  decoration: BoxDecoration(
+                                    color: c.bg.withValues(alpha: 0.55),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(color: c.hairline),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Row(
+                                              children: [
+                                                Flexible(
+                                                  child: Text(
+                                                    entry.name,
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      color: c.text,
+                                                      fontSize: 13.5,
+                                                      fontWeight: FontWeight.w700,
+                                                    ),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 6),
+                                                Container(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                                                  decoration: BoxDecoration(
+                                                    color: c.elevated,
+                                                    borderRadius: BorderRadius.circular(5),
+                                                  ),
+                                                  child: Text(
+                                                    entry.typeLabel,
+                                                    style: TextStyle(
+                                                      color: c.secondary,
+                                                      fontSize: 10.5,
+                                                      fontWeight: FontWeight.w700,
+                                                    ),
+                                                  ),
+                                                ),
+                                                if (entry.version.isNotEmpty) ...[
+                                                  const SizedBox(width: 6),
+                                                  Text(
+                                                    st == 'updatable' && inst != null
+                                                        ? 'v${inst.version} → v${entry.version}'
+                                                        : 'v${entry.version}',
+                                                    style: IdjFonts.monoStyle(
+                                                      color: st == 'updatable' ? c.accent : c.tertiary,
+                                                      fontSize: 11,
+                                                      fontWeight: st == 'updatable' ? FontWeight.w700 : FontWeight.w500,
+                                                    ),
+                                                  ),
+                                                ],
+                                                if (entry.author.isNotEmpty) ...[
+                                                  const SizedBox(width: 8),
+                                                  Text(
+                                                    entry.author,
+                                                    style: TextStyle(color: c.tertiary, fontSize: 11),
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                            const SizedBox(height: 3),
+                                            Text(
+                                              entry.description.isNotEmpty ? entry.description : entry.id,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(color: c.secondary, fontSize: 11.8),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      if (st == 'installed')
+                                        Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                              decoration: BoxDecoration(
+                                                color: c.ok.withValues(alpha: 0.14),
+                                                borderRadius: BorderRadius.circular(999),
+                                              ),
+                                              child: Text(
+                                                '已安装',
+                                                style: TextStyle(
+                                                  color: c.ok,
+                                                  fontSize: 11.5,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 4),
+                                            YMAsyncIconButton(
+                                              icon: Icons.refresh_rounded,
+                                              tooltip: '重新安装',
+                                              onPressed: () async {
+                                                setState(() => _busyUrls.add(entry.url));
+                                                try {
+                                                  await ctrl.installSubscriptionEntry(entry);
+                                                } finally {
+                                                  if (mounted) setState(() => _busyUrls.remove(entry.url));
+                                                }
+                                              },
+                                            ),
+                                          ],
+                                        )
+                                      else
+                                        YMAsyncButton(
+                                          label: busy ? '处理中…' : (st == 'updatable' ? '更新' : '安装'),
+                                          icon: st == 'updatable' ? Icons.upgrade_rounded : Icons.download_rounded,
+                                          filled: st == 'updatable',
+                                          focused: st == 'available',
+                                          loading: busy,
+                                          height: 30,
+                                          padding: const EdgeInsets.symmetric(horizontal: 11),
+                                          onPressed: busy
+                                              ? null
+                                              : () async {
+                                                  setState(() => _busyUrls.add(entry.url));
+                                                  try {
+                                                    await ctrl.installSubscriptionEntry(entry);
+                                                  } finally {
+                                                    if (mounted) setState(() => _busyUrls.remove(entry.url));
+                                                  }
+                                                },
+                                        ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
       ),
     );
   }

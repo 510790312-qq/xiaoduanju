@@ -3,9 +3,14 @@ package app.iduanju.plugin
 import android.content.Context
 import androidx.compose.runtime.mutableStateListOf
 import app.iduanju.core.plugin.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** Installed idj1 plugins (iOS PluginStore): files/plugins/<id>/{bundle.idjplugin,storage.json}; index in prefs. */
@@ -113,7 +118,7 @@ class PluginStore(private val ctx: Context,
 
     fun videoPlugins(adultUnlocked: Boolean, capability: String? = null): List<Installed> =
         visible(adultUnlocked).filter {
-            (it.type == "video" || it.type == "shortdrama") && (capability == null || hasCapability(it.id, capability))
+            isPlayableVideoType(it.type) && (capability == null || hasCapability(it.id, capability))
         }
 
     fun musicPlugins(capability: String? = null): List<Installed> =
@@ -499,7 +504,7 @@ class PluginStore(private val ctx: Context,
         log(id, "已移除授权域名 $normalized")
     }
 
-    /** Loaded video/shortdrama provider (lazily creates the QuickJS instance on the caller's IO thread). */
+    /** Loaded video/shortdrama/live provider (lazily creates the QuickJS instance on the caller's IO thread). */
     fun video(id: String): PluginVideo = synchronized(live) {
         live[id]?.takeIf { it.inst.broken == null }?.let { return it }
         val text = File(root, "$id/bundle.idjplugin").takeIf { it.exists() }?.readText() ?: throw PluginException("E_INTERNAL", "插件未安装")
@@ -586,6 +591,9 @@ class PluginStore(private val ctx: Context,
         return updated
     }
 
+    private val autoRefreshInFlight = AtomicBoolean(false)
+    private val autoRefreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     fun refreshSubscriptions() {
         val snap = ArrayList<PluginSubscription>()
         onMainSync { snap.addAll(subscriptions) }
@@ -605,11 +613,33 @@ class PluginStore(private val ctx: Context,
         } finally {
             pool.shutdownNow()
         }
+        val succeeded = updated.any { it.error.isNullOrBlank() }
         onMainSync {
             subscriptions.clear()
             subscriptions.addAll(updated)
             saveSubs()
+            if (succeeded) {
+                sp.edit().putLong(app.iduanju.data.SettingsStore.KEY_LAST_AUTO_REFRESH_SUBS_AT, System.currentTimeMillis()).apply()
+            }
         }
+    }
+
+    /** Silently refreshes all plugin subscriptions at most once every 6 hours when enabled. */
+    fun autoRefreshSubscriptionsIfNeeded(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val enabled = sp.getBoolean(app.iduanju.data.SettingsStore.KEY_AUTO_REFRESH_SUBS, true)
+        val lastAt = sp.getLong(app.iduanju.data.SettingsStore.KEY_LAST_AUTO_REFRESH_SUBS_AT, 0L)
+        val hasSubs = subscriptions.isNotEmpty()
+        if (!shouldAutoRefreshSubscriptions(enabled, hasSubs, autoRefreshInFlight.get(), lastAt, nowMs)) return false
+        if (!autoRefreshInFlight.compareAndSet(false, true)) return false
+        autoRefreshScope.launch {
+            try {
+                refreshSubscriptions()
+            } catch (_: Throwable) {
+            } finally {
+                autoRefreshInFlight.set(false)
+            }
+        }
+        return true
     }
 
     fun removeFailedSubscriptions(): Int {
@@ -688,6 +718,24 @@ class PluginStore(private val ctx: Context,
         const val KEY = "stv.plugins.index"
         const val SUBS = "stv.plugins.subscriptions"
         const val ALLOW_INSECURE = "stv.plugins.allowInsecureURLs"
+        const val AUTO_REFRESH_SUBS_INTERVAL_MS = 6L * 3600_000L
+
+        fun isPlayableVideoType(type: String): Boolean = type == "video" || type == "shortdrama" || type == "live"
+        fun isVodType(type: String): Boolean = type == "video" || type == "shortdrama"
+
+        /** Pure 6-hour interval gate for silent subscription auto-refresh. */
+        fun shouldAutoRefreshSubscriptions(
+            enabled: Boolean,
+            hasSubscriptions: Boolean,
+            inFlight: Boolean,
+            lastRefreshAtMs: Long,
+            nowMs: Long,
+            intervalMs: Long = AUTO_REFRESH_SUBS_INTERVAL_MS,
+        ): Boolean {
+            if (!enabled || !hasSubscriptions || inFlight) return false
+            if (lastRefreshAtMs <= 0L) return true
+            return (nowMs - lastRefreshAtMs) >= intervalMs
+        }
         private val KNOWN_OPTIONAL_EXPORTS = listOf(
             "danmaku", "filterPanel", "peopleRank", "person", "suggestions",
             "charts", "playlists", "searchPlaylists", "playlistDetail", "daily", "fm", "lyrics", "artist", "album", "accountPlaylists",

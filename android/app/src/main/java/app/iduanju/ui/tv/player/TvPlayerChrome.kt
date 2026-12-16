@@ -73,17 +73,23 @@ fun TvPlayerChrome(session: PlayerSession, handlers: TvPlayerHandlers, danmakuEn
 private fun TvPlayerBadges(session: PlayerSession, modifier: Modifier) {
     val labels = listOfNotNull(session.quality?.uppercase(), session.tags.range ?: "SDR", session.tags.codec)
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(TvDimens.spaceXs)) {
-        labels.forEachIndexed { index, label -> TvBadge(label, solid = index == 0) }
+        if (session.live) TvBadge("LIVE", solid = true, accentBg = IdjThemeColors.danger, accentInk = Color.White)
+        labels.forEachIndexed { index, label -> TvBadge(label, solid = !session.live && index == 0) }
     }
 }
 
 @Composable
-private fun TvBadge(text: String, solid: Boolean) {
+private fun TvBadge(
+    text: String,
+    solid: Boolean,
+    accentBg: Color = IdjThemeColors.accent,
+    accentInk: Color = IdjThemeColors.onAccent,
+) {
     val shape = RoundedCornerShape(4.dp)
-    val bg = if (solid) IdjThemeColors.accent else Color.Black.copy(alpha = 0.46f)
+    val bg = if (solid) accentBg else Color.Black.copy(alpha = 0.46f)
     val stroke = if (solid) Modifier else Modifier.border(1.dp, PillBorder, shape)
     Text(
-        text, color = if (solid) IdjThemeColors.onAccent else Color.White, fontSize = TvDimens.textSmall, fontWeight = FontWeight.SemiBold,
+        text, color = if (solid) accentInk else Color.White, fontSize = TvDimens.textSmall, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.background(bg, shape).then(stroke).padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
@@ -113,34 +119,58 @@ private fun TvPlayerCenter(session: PlayerSession, modifier: Modifier) {
 private fun TvPlayerBottom(session: PlayerSession, handlers: TvPlayerHandlers, danmakuEnabled: Boolean, hasOverlay: Boolean) {
     val detail = session.detail
     val total = session.episodes.size
+    val metaLine = if (session.live) {
+        listOfNotNull(
+            detail?.source?.takeIf { it.isNotBlank() },
+            session.episode?.page?.takeIf { it.isNotBlank() },
+            if (total > 1) "共 $total 个频道" else "直播中",
+        ).joinToString(" · ")
+    } else {
+        listOfNotNull(detail?.source?.takeIf { it.isNotBlank() }, "第${session.episode?.ep ?: 0}集", "共 $total 集").joinToString(" · ")
+    }
+    val heading = if (session.live) session.episode?.title?.ifBlank { null } ?: detail?.title.orEmpty() else detail?.title.orEmpty()
     Column(Modifier.fillMaxWidth().padding(horizontal = TvDimens.safeX).padding(top = TvDimens.spaceMd, bottom = TvDimens.safeY)) {
         Text(
-            listOfNotNull(detail?.source?.takeIf { it.isNotBlank() }, "第${session.episode?.ep ?: 0}集", "共 $total 集").joinToString(" · "),
+            metaLine,
             color = Color.White.copy(alpha = 0.8f), fontSize = TvDimens.textMeta,
         )
         Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(detail?.title.orEmpty(), color = Color.White, fontSize = TvDimens.textHero, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f))
+            Text(heading, color = Color.White, fontSize = TvDimens.textHero, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f))
             TvTransportRow(session, handlers, danmakuEnabled)
         }
-        TvSeekBar(session, Modifier.fillMaxWidth().padding(top = TvDimens.spaceSm), hasOverlay)
-        TvTimes(session, hasOverlay)
+        if (!session.live) {
+            TvSeekBar(session, Modifier.fillMaxWidth().padding(top = TvDimens.spaceSm), hasOverlay)
+            TvTimes(session, hasOverlay)
+        }
     }
 }
 
-/** 圆钮：后退 10 秒 / 播放暂停 / 前进 10 秒；胶囊：选集 / 倍速 / 画质 / 收藏。 */
+/** 圆钮：后退 10 秒 / 播放暂停 / 前进 10 秒（直播：换台 / 播放暂停）；胶囊：选集(频道) / 倍速 / 画质(线路) / 收藏。 */
 @Composable
 private fun TvTransportRow(session: PlayerSession, handlers: TvPlayerHandlers, danmakuEnabled: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvDimens.spaceMd)) {
-        TvTransportButton("player:back10", TvIcon.Replay, "后退 10 秒") { session.seekBy(-SEEK_STEP_MS) }
-        TvTransportButton("player:toggle", if (session.playing) TvIcon.Pause else TvIcon.Play, "播放 / 暂停") { session.togglePlay() }
-        TvTransportButton("player:forward10", TvIcon.Forward, "前进 10 秒") { session.seekBy(SEEK_STEP_MS) }
-        Spacer(Modifier.width(TvDimens.spaceMd))
-        TvPillButton("player:episodes", TvIcon.Episodes, "选集", handlers.onEpisodes)
-        TvPillButton("player:speed", TvIcon.Speed, speedText(session.speed), handlers.onSpeed)
-        TvPillButton("player:quality", TvIcon.Quality, session.quality?.uppercase() ?: "画质", handlers.onQuality)
-        if (session.danmakuCapable && !session.channelList) {
-            TvPillButton("player:danmaku", null, if (danmakuEnabled) "弹幕开" else "弹幕关", handlers.onDanmaku)
-            TvPillButton("player:danmaku-settings", null, "弹幕设置", handlers.onDanmakuSettings)
+        if (session.live) {
+            if (session.hasPrev) TvTransportButton("player:prev-ch", TvIcon.SkipPrevious, "上一个频道") { session.prev() }
+            TvTransportButton("player:toggle", if (session.playing) TvIcon.Pause else TvIcon.Play, "播放 / 暂停") { session.togglePlay() }
+            if (session.hasNext) TvTransportButton("player:next-ch", TvIcon.SkipNext, "下一个频道") { session.next() }
+            Spacer(Modifier.width(TvDimens.spaceMd))
+            if (session.episodes.size > 1) {
+                TvPillButton("player:episodes", TvIcon.LiveTv, "频道", handlers.onEpisodes)
+            }
+            val lineLabel = session.stream?.let { session.liveLineName(it) } ?: "线路"
+            TvPillButton("player:quality", TvIcon.Quality, lineLabel, handlers.onQuality)
+        } else {
+            TvTransportButton("player:back10", TvIcon.Replay, "后退 10 秒") { session.seekBy(-SEEK_STEP_MS) }
+            TvTransportButton("player:toggle", if (session.playing) TvIcon.Pause else TvIcon.Play, "播放 / 暂停") { session.togglePlay() }
+            TvTransportButton("player:forward10", TvIcon.Forward, "前进 10 秒") { session.seekBy(SEEK_STEP_MS) }
+            Spacer(Modifier.width(TvDimens.spaceMd))
+            TvPillButton("player:episodes", TvIcon.Episodes, "选集", handlers.onEpisodes)
+            TvPillButton("player:speed", TvIcon.Speed, speedText(session.speed), handlers.onSpeed)
+            TvPillButton("player:quality", TvIcon.Quality, session.quality?.uppercase() ?: "画质", handlers.onQuality)
+            if (session.danmakuCapable && !session.channelList) {
+                TvPillButton("player:danmaku", null, if (danmakuEnabled) "弹幕开" else "弹幕关", handlers.onDanmaku)
+                TvPillButton("player:danmaku-settings", null, "弹幕设置", handlers.onDanmakuSettings)
+            }
         }
         val isFavorite = app.iduanju.IdjApp.instance.library.isFavorite(session.seriesId)
         TvPillButton("player:favorite", if (isFavorite) TvIcon.Heart else TvIcon.HeartOutline, if (isFavorite) "已收藏" else "收藏", handlers.onFavorite)
