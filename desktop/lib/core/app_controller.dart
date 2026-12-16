@@ -108,6 +108,7 @@ class AppController extends ChangeNotifier {
   bool loadingDetail = false;
   String? detailError;
   String? detailMoreError;
+  bool loadingDetailMore = false;
   ActorProfileResult? inspectingActor;
   bool loadingActor = false;
   String? actorError;
@@ -274,6 +275,8 @@ class AppController extends ChangeNotifier {
   Map<String, String> _queuedNextStreamHeaders = const {};
   int _lastPlaylistIndex = 0;
   bool _manualPlaylistAdvancePending = false;
+  int _prebufferScheduledGen = -1;
+  bool _advancingFromCompletion = false;
   double _lastKnownVideoDurationSec = 0.0;
   int danmakuTransitionSeq = 0;
   bool danmakuLastTransitionSeamless = false;

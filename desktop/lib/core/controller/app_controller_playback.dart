@@ -1490,4 +1490,213 @@ extension AppControllerPlaybackExt on AppController {
       }
     } catch (_) {}
   }
+
+  void _clearQueuedNextEpisodeState() {
+    _queuedNextEpisodeIndex = null;
+    _queuedNextLineIndex = null;
+    _queuedNextSid = null;
+    _queuedNextStreamUrl = null;
+    _queuedNextStreamHeaders = const {};
+    _manualPlaylistAdvancePending = false;
+  }
+
+  bool _isQueuedMediaNextInPlaylist() {
+    final pl = videoPlayer.state.playlist;
+    return pl.index >= 0 && pl.index + 1 < pl.medias.length;
+  }
+
+  Future<void> _trimTrailingPlaylistItems() async {
+    try {
+      final pl = videoPlayer.state.playlist;
+      if (pl.index < 0) return;
+      for (int i = pl.medias.length - 1; i > pl.index; i--) {
+        await videoPlayer.remove(i);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _clearQueuedNextEpisode({bool trimPlaylist = false}) async {
+    _clearQueuedNextEpisodeState();
+    if (trimPlaylist) {
+      await _trimTrailingPlaylistItems();
+    }
+  }
+
+  Future<void> _enqueueNextEpisodeIfReady(
+    int gen,
+    String sid,
+    int lineIdx,
+    int nextIdx,
+    PlayResult playRes,
+  ) async {
+    if (_disposed ||
+        gen != _playGen ||
+        activeDetail?.sid != sid ||
+        activeLineIndex != lineIdx ||
+        !settings.autoNextEpisode ||
+        sleepTimerMode == -1 ||
+        floatingVideoActive ||
+        isPlayingLive) {
+      return;
+    }
+    if (_queuedNextSid == sid &&
+        _queuedNextLineIndex == lineIdx &&
+        _queuedNextEpisodeIndex == nextIdx &&
+        _isQueuedMediaNextInPlaylist()) {
+      return;
+    }
+    final firstStream = playRes.streams.firstOrNull;
+    if (firstStream == null || firstStream.playableUrl.isEmpty) return;
+
+    await _trimTrailingPlaylistItems();
+    if (_disposed ||
+        gen != _playGen ||
+        activeDetail?.sid != sid ||
+        activeLineIndex != lineIdx ||
+        !settings.autoNextEpisode ||
+        floatingVideoActive) {
+      return;
+    }
+    try {
+      await videoPlayer.add(_buildVideoMedia(firstStream.playableUrl, firstStream.headers));
+    } catch (_) {
+      return;
+    }
+    if (_disposed ||
+        gen != _playGen ||
+        activeDetail?.sid != sid ||
+        activeLineIndex != lineIdx ||
+        !settings.autoNextEpisode ||
+        floatingVideoActive) {
+      await _trimTrailingPlaylistItems();
+      return;
+    }
+    _queuedNextSid = sid;
+    _queuedNextLineIndex = lineIdx;
+    _queuedNextEpisodeIndex = nextIdx;
+    _queuedNextStreamUrl = firstStream.playableUrl;
+    _queuedNextStreamHeaders = firstStream.headers;
+  }
+
+  void _commitQueuedEpisodeAdvance({required bool seamless}) {
+    if (_disposed || activeDetail == null || _queuedNextEpisodeIndex == null) return;
+    final detail = activeDetail!;
+    final nextLineIdx = _queuedNextLineIndex ?? activeLineIndex;
+    final nextEpIdx = _queuedNextEpisodeIndex!;
+    final nextSid = _queuedNextSid ?? detail.sid;
+    final nextUrl = _queuedNextStreamUrl;
+    final nextHeaders = _queuedNextStreamHeaders;
+    if (nextSid != detail.sid) {
+      _clearQueuedNextEpisodeState();
+      return;
+    }
+    final stateDurSec = videoPlayer.state.duration.inMilliseconds / 1000.0;
+    final statePosSec = videoPlayer.state.position.inMilliseconds / 1000.0;
+    final prevDurSec = _lastKnownVideoDurationSec > 0
+        ? _lastKnownVideoDurationSec
+        : (stateDurSec > 0 ? stateDurSec : statePosSec);
+
+    if (!AppController.isDirectPluginId(detail.pluginId) && !isPlayingLive) {
+      final prevMs = (prevDurSec * 1000).round();
+      unawaited(
+        _saveCurrentProgress(
+          Duration(milliseconds: prevMs),
+          overrideDurationMs: prevMs > 0 ? prevMs : null,
+          forceCloudReport: true,
+        ),
+      );
+    }
+
+    _clearQueuedNextEpisodeState();
+    _playGen++;
+    final gen = _playGen;
+    _blackScreenWatchdog?.cancel();
+    _openingVideo = false;
+    _awaitingOpenResult = false;
+    _pendingOpenError = null;
+    _retriedFreshPlay = false;
+    _episodeWatchedMs = 0;
+    _episodeWatchTickAt = DateTime.now();
+    _lastProgressSaveAt = null;
+    _lastKnownVideoDurationSec = 0.0;
+
+    activeLineIndex = nextLineIdx;
+    activeEpisodeIndex = nextEpIdx;
+
+    final cacheKey = '$nextSid:$nextLineIdx:$nextEpIdx';
+    final cached = _episodePlayCache[cacheKey];
+    activePlayResult = cached?.result;
+    activeStreamIndex = 0;
+    _activeStreamUrl = nextUrl ?? activePlayResult?.streams.firstOrNull?.playableUrl;
+    _activeStreamHeaders =
+        nextHeaders.isNotEmpty ? nextHeaders : (activePlayResult?.streams.firstOrNull?.headers ?? const {});
+
+    danmakuTransitionSeq++;
+    danmakuLastTransitionSeamless = seamless;
+    danmakuPreviousEpisodeDurationSec = seamless ? prevDurSec : 0.0;
+
+    // Seamless transition: NEVER stop videoPlayer, NEVER clear videoFirstFrameReady, NEVER raise black curtain!
+    videoFirstFrameReady = true;
+    loadingPlayer = false;
+    playerError = null;
+    unawaited(videoPlayer.setRate(effectiveVideoRate).catchError((_) {}));
+    notifyListeners();
+
+    if (!AppController.isDirectPluginId(detail.pluginId) && !isPlayingLive) {
+      unawaited(_saveCurrentProgress(Duration.zero));
+    }
+    if (activePlayResult != null && activePlayResult!.danmaku.isEmpty) {
+      _fetchDanmakuAsyncIfNeeded(gen, detail, nextLineIdx, nextEpIdx);
+    }
+    _schedulePrebufferNextEpisodes(gen);
+  }
+
+  Future<void> playLiveChannel(TvChannel ch) async {
+    if (floatingVideoActive) {
+      await closeFloatingVideo();
+    }
+    musicNowPlayingOpen = false;
+    await _resetVideoStageForNewPlayback(clearPlayCache: true);
+    final gen = _playGen;
+    activeDetail = null;
+    activePlayResult = null;
+    activeLiveChannelTitle = ch.name;
+    var playUrl = ch.url;
+    final needsLocalProxy =
+        (settings.proxyMode == 'manual' && settings.proxyUrl.isNotEmpty) ||
+        (settings.proxyMode == 'system' && detectedSystemProxy != null);
+    if (needsLocalProxy &&
+        core != null &&
+        (playUrl.startsWith('http://') || playUrl.startsWith('https://')) &&
+        !playUrl.startsWith('http://127.0.0.1:') &&
+        !playUrl.startsWith('http://localhost:')) {
+      try {
+        final wrapped = await core!.invoke('proxy.wrap_stream', {'url': playUrl});
+        if (_disposed || gen != _playGen) return;
+        if (wrapped is Map) {
+          final u = (wrapped['url'] ?? '').toString().trim();
+          if (u.isNotEmpty) playUrl = u;
+        }
+      } catch (_) {}
+    }
+    _activeStreamUrl = playUrl;
+    _activeStreamHeaders = const {};
+    _interruptMusicForVideo();
+    _awaitingOpenResult = true;
+    _pendingOpenError = null;
+    await videoPlayer.open(Media(playUrl));
+    if (_disposed || gen != _playGen) return;
+    await videoPlayer.setRate(1.0);
+    _openingVideo = false;
+    _flushPendingOpenError(gen);
+    _checkMarkFirstFrameReady();
+    _armBlackScreenWatchdog(gen);
+    notifyListeners();
+  }
+
+  void setTvImmersive(bool on) {
+    if (tvImmersive == on) return;
+    tvImmersive = on;
+    notifyListeners();
+  }
 }
