@@ -80,7 +80,7 @@ import app.iduanju.ui.components.LocalReduceMotion
  */
 @Composable
 internal fun BoxScope.PanelHost(
-    session: PlayerSession, ui: PlayerUi, enhance: EnhanceState, nextDrama: NextDramaController, dims: PlayerDimens, inPip: Boolean, backdrop: GlassBackdropState?,
+    session: PlayerSession, ui: PlayerUi, enhance: EnhanceState, nextDrama: NextDramaController, translate: TranslateController, dims: PlayerDimens, inPip: Boolean, backdrop: GlassBackdropState?,
     onSwitchSeries: (String) -> Unit, onCopyTitle: () -> Unit,
 ) {
     val reduceMotion = LocalReduceMotion.current
@@ -138,6 +138,7 @@ internal fun BoxScope.PanelHost(
                         PlayerPanel.Speed -> SpeedPanel(session) { ui.panel = null }
                         PlayerPanel.Quality -> QualityPanel(session) { ui.panel = null }
                         PlayerPanel.Tracks -> TracksPanel(session)
+                        PlayerPanel.Translate -> TranslatePanel(translate)
                         PlayerPanel.More -> MorePanel(session, ui, enhance, nextDrama, onCopyTitle)
                         PlayerPanel.Danmaku -> DanmakuSettingsSheet(pc = IdjDarkColors, onDismiss = { ui.panel = null }, onReset = { session.hint = "弹幕设置已重置" })
                         PlayerPanel.Channels -> ChannelList(session, Modifier.fillMaxWidth().weight(1f, fill = false)) { session.select(it) }
@@ -151,7 +152,7 @@ internal fun BoxScope.PanelHost(
 }
 
 private fun panelName(p: PlayerPanel?): String = when (p) {
-    PlayerPanel.Episodes -> "选集"; PlayerPanel.Speed -> "倍速"; PlayerPanel.Quality -> "画质"; PlayerPanel.Tracks -> "音轨字幕"
+    PlayerPanel.Episodes -> "选集"; PlayerPanel.Speed -> "倍速"; PlayerPanel.Quality -> "画质"; PlayerPanel.Tracks -> "音轨字幕"; PlayerPanel.Translate -> "字幕 / 声音翻译"
     PlayerPanel.More -> "更多设置"; PlayerPanel.Danmaku -> "弹幕设置"; PlayerPanel.Channels -> "频道"; PlayerPanel.Guide -> "节目单"; null -> ""
 }
 

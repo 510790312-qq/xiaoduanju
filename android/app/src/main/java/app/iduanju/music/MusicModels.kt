@@ -1105,9 +1105,6 @@ class MusicStore(private val ctx: Context) {
         }
     }
 
-    fun cacheAudioBytes(bytes: ByteArray, track: MusicTrack, sourceUrl: String? = null) {
-        ioScope.launch { cacheAudioBytesOffMain(bytes, track, sourceUrl) }
-    }
 
     fun clearCache() {
         cachedCount = 0

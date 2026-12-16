@@ -1211,53 +1211,8 @@ private fun AppBackup.parseStringArrayJson(raw: String): List<String> {
     return out
 }
 
-private fun AppBackup.mergeHistoryJson(curRaw: String, incRaw: String): String {
-    val bySid = LinkedHashMap<String, JSONObject>()
-    fun read(raw: String) {
-        runCatching {
-            val arr = JSONArray(raw)
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val sid = o.optString("sid")
-                if (sid.isEmpty()) continue
-                val prev = bySid[sid]
-                if (prev == null || o.optLong("at") >= prev.optLong("at")) bySid[sid] = o
-            }
-        }
-    }
-    read(curRaw); read(incRaw)
-    val sorted = bySid.values.sortedByDescending { it.optLong("at") }.take(200)
-    return JSONArray(sorted).toString()
-}
 
-private fun AppBackup.mergeFavJson(curRaw: String, incRaw: String): String {
-    val out = runCatching { JSONObject(curRaw) }.getOrDefault(JSONObject())
-    runCatching {
-        val inc = JSONObject(incRaw)
-        val keys = inc.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            val v = inc.optJSONObject(k) ?: continue
-            val prev = out.optJSONObject(k)
-            if (prev == null || v.optLong("at") >= prev.optLong("at")) out.put(k, v)
-        }
-    }
-    return out.toString()
-}
 
-private fun AppBackup.mergeStringArrayJson(primary: String, secondary: String, limit: Int): String {
-    val seen = LinkedHashSet<String>()
-    for (raw in listOf(primary, secondary)) {
-        runCatching {
-            val arr = JSONArray(raw)
-            for (i in 0 until arr.length()) {
-                val s = arr.optString(i)
-                if (s.isNotBlank() && seen.size < limit) seen += s
-            }
-        }
-    }
-    return JSONArray(seen.toList()).toString()
-}
 
 private fun AppBackup.mergeJsonArrayByKey(primary: String, secondary: String, idKey: String): String {
     val seen = HashSet<String>()

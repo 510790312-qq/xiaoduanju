@@ -132,7 +132,7 @@ internal sealed interface PluginSubTab {
 }
 
 internal object PluginEditorialCache {
-    val categories = mutableStateMapOf<String, List<app.iduanju.core.cms.CMSCategory>>()
+    val categories = mutableStateMapOf<String, List<app.iduanju.core.hongguo.VideoCategory>>()
     val selectedTab = mutableStateMapOf<String, Int>()
     fun invalidate(pluginId: String) {
         categories.remove(pluginId)
@@ -140,7 +140,7 @@ internal object PluginEditorialCache {
     }
 }
 
-internal fun buildPluginSubTabs(p: PluginStore.Installed, cats: List<app.iduanju.core.cms.CMSCategory>): List<PluginSubTab> {
+internal fun buildPluginSubTabs(p: PluginStore.Installed, cats: List<app.iduanju.core.hongguo.VideoCategory>): List<PluginSubTab> {
     if (cats.isEmpty()) return emptyList()
     val groups = LinkedHashMap<String, Pair<String, MutableList<BoardSpec.Plugin>>>()
     fun addBoard(key: String, label: String, b: BoardSpec.Plugin) {

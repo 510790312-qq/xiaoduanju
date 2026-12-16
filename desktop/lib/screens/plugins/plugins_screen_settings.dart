@@ -1363,6 +1363,7 @@ class _BottomTabPrefsDialogState extends State<_BottomTabPrefsDialog> {
     NavTab.telegram => YMTabGlyph.telegram,
     NavTab.plugins => YMTabGlyph.profile,
     NavTab.player => YMTabGlyph.home,
+    NavTab.tvbox => YMTabGlyph.tvbox,
   };
 
   String? _visibilityHint(NavTab tab) => switch (tab) {

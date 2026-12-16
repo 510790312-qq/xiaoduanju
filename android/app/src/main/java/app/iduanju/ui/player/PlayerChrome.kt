@@ -172,7 +172,7 @@ internal fun CenterTransport(session: PlayerSession, dims: PlayerDimens, visible
 /** Bottom console: overlays the video, never reserves space in its viewport. */
 @Composable
 internal fun BottomConsole(
-    session: PlayerSession, ui: PlayerUi, dims: PlayerDimens, label: String, enabled: Boolean, seekPreview: SeekPreviewState, backdrop: GlassBackdropState?,
+    session: PlayerSession, ui: PlayerUi, translate: TranslateController, dims: PlayerDimens, label: String, enabled: Boolean, seekPreview: SeekPreviewState, backdrop: GlassBackdropState?,
     alpha: () -> Float, canToggleOrientation: Boolean, onOrientation: () -> Unit, modifier: Modifier = Modifier,
 ) {
     val d = session.detail
@@ -201,7 +201,7 @@ internal fun BottomConsole(
             // swallow taps on the console background so they never toggle the HUD underneath
             .pointerInput(Unit) { detectTapGestures { } }) {
             if (session.live) {
-                LiveControls(session, ui, dims, enabled, canToggleOrientation, onOrientation)
+                LiveControls(session, ui, translate, dims, enabled, canToggleOrientation, onOrientation)
             } else if (dims.wide) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -223,7 +223,7 @@ internal fun BottomConsole(
                         HudIcon(if (dims.landscape) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen, if (dims.landscape) "退出全屏" else "横屏全屏", onOrientation)
                     }
                 }
-                if (session.channelList) ReplayControls(session, ui, dims, enabled) else VodControls(session, ui, dims, enabled)
+                if (session.channelList) ReplayControls(session, ui, translate, dims, enabled) else VodControls(session, ui, translate, dims, enabled)
             } else {
                 // Uncrowded portrait cinema layout (matches iOS Build 45): full-width smooth scrubber + airy 44 dp dock.
                 PlayerTimeBar(session.clock, false, seekPreview, Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
@@ -231,9 +231,9 @@ internal fun BottomConsole(
                 }
                 Spacer(Modifier.height(6.dp))
                 if (session.channelList) {
-                    ReplayControls(session, ui, dims, enabled)
+                    ReplayControls(session, ui, translate, dims, enabled)
                 } else {
-                    PortraitDock(session, ui, enabled, canToggleOrientation, onOrientation)
+                    PortraitDock(session, ui, translate, enabled, canToggleOrientation, onOrientation)
                 }
             }
         }
@@ -252,7 +252,7 @@ internal fun portraitEpisodePillText(queued: Boolean, epIndex: Int, episodeEp: I
 
 /** Airy 44 dp portrait dock: Play/Pause + Episode pill on left; Speed pill + Danmaku + Fullscreen on right. */
 @Composable
-private fun PortraitDock(session: PlayerSession, ui: PlayerUi, enabled: Boolean, canToggleOrientation: Boolean, onOrientation: () -> Unit) {
+private fun PortraitDock(session: PlayerSession, ui: PlayerUi, translate: TranslateController, enabled: Boolean, canToggleOrientation: Boolean, onOrientation: () -> Unit) {
     val activeSpeed = if (session.holdLocked) session.holdSpeed else session.speed
     val speedActive = ui.panel == PlayerPanel.Speed || activeSpeed != 1f
     val dm = session.danmakuCapable
@@ -265,6 +265,7 @@ private fun PortraitDock(session: PlayerSession, ui: PlayerUi, enabled: Boolean,
         playing = session.playing,
         epPillText = epPillText,
         episodesActive = ui.panel == PlayerPanel.Episodes,
+        translateActive = translate.active || ui.panel == PlayerPanel.Translate,
         speedLabel = speedText(activeSpeed),
         speedActive = speedActive,
         danmakuCapable = dm,
@@ -276,6 +277,7 @@ private fun PortraitDock(session: PlayerSession, ui: PlayerUi, enabled: Boolean,
             ui.showChrome = true
         },
         onEpisodes = { ui.toggle(PlayerPanel.Episodes) },
+        onTranslate = { ui.toggle(PlayerPanel.Translate) },
         onSpeed = { ui.toggle(PlayerPanel.Speed) },
         onDanmaku = {
             if (dm) {
@@ -293,6 +295,7 @@ internal fun PortraitDockRow(
     playing: Boolean,
     epPillText: String,
     episodesActive: Boolean,
+    translateActive: Boolean,
     speedLabel: String,
     speedActive: Boolean,
     danmakuCapable: Boolean,
@@ -301,6 +304,7 @@ internal fun PortraitDockRow(
     canToggleOrientation: Boolean,
     onTogglePlay: () -> Unit,
     onEpisodes: () -> Unit,
+    onTranslate: () -> Unit,
     onSpeed: () -> Unit,
     onDanmaku: () -> Unit,
     onOrientation: () -> Unit,
@@ -342,6 +346,16 @@ internal fun PortraitDockRow(
                 )
             }
         }
+        // 字幕 / 声音翻译, right beside 选集.
+        CircleBtn(
+            icon = Icons.Filled.Translate,
+            label = "字幕 / 声音翻译",
+            enabled = enabled,
+            size = 38.dp,
+            iconSize = 19.dp,
+            tint = if (translateActive) pc.accent else Color.White,
+            onClick = onTranslate,
+        )
         Row(
             Modifier.height(36.dp)
                 .clip(CircleShape)
@@ -385,7 +399,7 @@ internal fun PortraitDockRow(
 
 /** Landscape / tablet console playback actions. */
 @Composable
-private fun VodControls(session: PlayerSession, ui: PlayerUi, dims: PlayerDimens, enabled: Boolean) {
+private fun VodControls(session: PlayerSession, ui: PlayerUi, translate: TranslateController, dims: PlayerDimens, enabled: Boolean) {
     val activeSpeed = if (session.holdLocked) session.holdSpeed else session.speed
     val speed = speedText(activeSpeed)
     val quality = session.quality?.takeIf { it.length <= 8 } ?: session.tags.res
@@ -396,6 +410,9 @@ private fun VodControls(session: PlayerSession, ui: PlayerUi, dims: PlayerDimens
         SkipIntro(session, enabled)
         Spacer(Modifier.weight(1f))
         LandChip(Icons.Filled.GridView, episodesWord, null, ui.panel == PlayerPanel.Episodes, enabled) { ui.toggle(PlayerPanel.Episodes) }
+        LandChip(Icons.Filled.Translate, "翻译", when (translate.mode) {
+            TranslateMode.Voice -> "原声"; TranslateMode.Mic -> "麦克风"; TranslateMode.Screen -> "字幕"; TranslateMode.Off -> null
+        }, translate.active || ui.panel == PlayerPanel.Translate, enabled) { ui.toggle(PlayerPanel.Translate) }
         LandChip(Icons.Filled.Speed, "倍速", speed, ui.panel == PlayerPanel.Speed || activeSpeed != 1f, enabled) { ui.toggle(PlayerPanel.Speed) }
         LandChip(Icons.Filled.HighQuality, "画质", quality, ui.panel == PlayerPanel.Quality, enabled) { ui.toggle(PlayerPanel.Quality) }
         LandChip(Icons.Filled.Subtitles, "弹幕", if (dm) (if (ui.danmaku) "开" else "关") else null, dm && ui.danmaku, enabled && dm) { danmaku() }

@@ -7,6 +7,7 @@ pub mod html_host;
 pub mod jar_runtime;
 pub mod js_runtime;
 pub mod library;
+pub mod maccms_tvbox;
 pub mod models;
 pub mod music_runtime;
 pub mod net_proxy;
@@ -710,6 +711,7 @@ mod tests {
     fn test_musicfree_sandbox() {
         let tmp = std::env::temp_dir().join(format!("idj_mf_{}", uuid::Uuid::new_v4().simple()));
         let eng = CoreEngine::init(tmp.clone()).unwrap();
+        let zhubo = r#"{"zhubo":[{"address":"http://live.example/a.flv#http://live.example/b.flv","img":"https://img.example/1.jpg","title":"熙熙儿"}]}"#;
         let imp_zhubo = eng.invoke(
             "tvbox.import_json",
             json!({ "content": zhubo, "name": "秀果测试" }),

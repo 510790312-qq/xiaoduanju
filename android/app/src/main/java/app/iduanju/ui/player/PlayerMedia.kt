@@ -420,7 +420,10 @@ internal object PlayerFactory {
         .setLoadControl(loadControl(context))
         // Within a second a key frame is taken (instant); otherwise the exact position is decoded.
         .setSeekParameters(SeekParameters(1_000_000L, 1_000_000L))
-        .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
+        // ALLOW_CAPTURE_BY_ALL lets 原声识别 capture this app's own playback via system
+        // AudioPlaybackCapture; it does not alter the audio chain in any way.
+        .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .setAllowedCapturePolicy(C.ALLOW_CAPTURE_BY_ALL).build(), true)
         .setHandleAudioBecomingNoisy(true)
         .setWakeMode(C.WAKE_MODE_NETWORK)
         .build()

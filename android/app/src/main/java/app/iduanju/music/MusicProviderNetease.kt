@@ -54,35 +54,6 @@ internal fun MusicProviderHub.ensureNetEaseAnonCookie(): String? {
     return merged
 }
 
-internal fun MusicProviderHub.resolveNetEaseStream(
-    songId: String,
-    cookie: String?,
-    preferredQuality: MusicAudioQuality = MusicAudioQuality.HIRES,
-): ResolvedAudio? {
-    val tiers = when (preferredQuality) {
-        MusicAudioQuality.HIRES -> listOf("hires" to "flac", "lossless" to "flac", "exhigh" to "mp3", "standard" to "mp3")
-        MusicAudioQuality.LOSSLESS -> listOf("lossless" to "flac", "exhigh" to "mp3", "standard" to "mp3")
-        MusicAudioQuality.EXHIGH -> listOf("exhigh" to "mp3", "standard" to "mp3")
-        MusicAudioQuality.STANDARD -> listOf("standard" to "mp3")
-    }
-    if (!cookie.isNullOrBlank()) {
-        var trialCandidate: ResolvedAudio? = null
-        for ((lvl, enc) in tiers) {
-            val res = fetchNetEaseEnhance(songId, lvl, enc, cookie)
-            if (res != null) {
-                if (res.entitlement == MusicEntitlement.FULL) return res
-                if (trialCandidate == null) trialCandidate = res
-            }
-        }
-        if (trialCandidate != null) return trialCandidate
-    }
-    val anon = ensureNetEaseAnonCookie()
-    val guestLevel = if (preferredQuality == MusicAudioQuality.STANDARD) "standard" else "exhigh"
-    val freeEnhance = fetchNetEaseEnhance(songId, guestLevel, "mp3", anon)
-    if (freeEnhance != null && freeEnhance.entitlement == MusicEntitlement.FULL) return freeEnhance
-    resolveNetEaseOuter(songId)?.let { return it }
-    return freeEnhance
-}
 
 internal fun MusicProviderHub.fetchNetEaseEnhance(songId: String, level: String, encodeType: String, cookie: String?): ResolvedAudio? {
     val eapiRes = postNetEaseEAPI(

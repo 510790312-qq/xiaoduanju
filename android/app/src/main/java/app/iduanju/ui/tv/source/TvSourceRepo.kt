@@ -45,7 +45,7 @@ abstract class TvSource(val id: String, val name: String) {
 class PluginTvSource(private val installed: app.iduanju.plugin.PluginStore.Installed) : TvSource(installed.id, installed.name) {
     private fun plugin(): PluginVideo = IdjApp.instance.plugins.video(installed.id)
 
-    override val categories: List<CMSCategory> get() = runCatching { plugin().categories }.getOrDefault(emptyList())
+    override val categories: List<CMSCategory> get() = runCatching { plugin().categories.map { CMSCategory(it.id, it.name, it.isRank, it.group, it.isHome) } }.getOrDefault(emptyList())
 
     private fun boardsOf(cats: List<CMSCategory>): List<TvBoard> =
         cats.filter { it.isRank }.ifEmpty { cats }.map { TvBoard(it.id, it.name) }
@@ -55,7 +55,7 @@ class PluginTvSource(private val installed: app.iduanju.plugin.PluginStore.Insta
     override suspend fun loadBoards(): List<TvBoard> = withContext(Dispatchers.IO) {
         val provider = plugin()
         if (provider.categories.isEmpty()) provider.list("", 1)
-        boardsOf(provider.categories)
+        boardsOf(provider.categories.map { CMSCategory(it.id, it.name, it.isRank, it.group, it.isHome) })
     }
 
     override val supportsSearch: Boolean

@@ -68,7 +68,7 @@ done
 
 if [[ -z "$VERSION_LABEL" ]]; then
   VERSION_LABEL="$(awk '/^version:/{print $2; exit}' "$ROOT/pubspec.yaml" | cut -d+ -f1)"
-  VERSION_LABEL="${VERSION_LABEL:-1.0.3}"
+  VERSION_LABEL="${VERSION_LABEL:-1.0.5}"
 fi
 VERSION_LABEL="${VERSION_LABEL#v}"
 

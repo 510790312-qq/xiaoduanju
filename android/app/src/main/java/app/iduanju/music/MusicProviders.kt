@@ -561,28 +561,6 @@ object MusicProviderHub {
         emptyList()
     }
 
-    internal fun fetchQishuiPlaylistTracks(pid: String, cookie: String?): List<MusicTrack> {
-        val hdrs = buildMap {
-            put("User-Agent", "Luna/19.1.0 Android")
-            if (!cookie.isNullOrBlank()) put("Cookie", cookie)
-        }
-        val detail = postJson(
-            "https://beta-luna.douyin.com/luna/playlist/detail",
-            JSONObject().apply { put("playlist_id", pid); put("count", 60) }.toString(),
-            hdrs,
-        ) ?: return emptyList()
-        val mres = detail.optJSONArray("media_resources") ?: return emptyList()
-        return buildList {
-            for (k in 0 until mres.length()) {
-                val item = mres.optJSONObject(k) ?: continue
-                val ent = item.optJSONObject("entity")
-                val tr = ent?.optJSONObject("track_wrapper")?.optJSONObject("track")
-                    ?: ent?.optJSONObject("track")
-                    ?: item.optJSONObject("track")
-                tr?.let { parseQishuiTrack(it) }?.let { add(it) }
-            }
-        }
-    }
 
     internal fun fetchNetEasePlaylistTracks(id: String, cookie: String?): List<MusicTrack> {
         val loggedIn = !cookie.isNullOrBlank()
@@ -1039,33 +1017,6 @@ object MusicProviderHub {
         }
     }
 
-    internal fun searchQQ(query: String): List<MusicTrack> {
-        val url = "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?key=${enc(query)}&format=json"
-        val json = getJson(url, mapOf("Referer" to "https://y.qq.com/", "User-Agent" to UA)) ?: return emptyList()
-        val list = json.optJSONObject("data")?.optJSONObject("song")?.optJSONArray("itemlist") ?: return emptyList()
-        return buildList {
-            for (i in 0 until list.length()) {
-                val s = list.optJSONObject(i) ?: continue
-                val mid = s.optString("mid").ifBlank { s.optString("id") }.takeIf { it.isNotBlank() } ?: continue
-                val name = s.optString("name").takeIf { it.isNotBlank() } ?: continue
-                val singer = s.optString("singer").ifBlank { "未知艺人" }
-                add(
-                    MusicTrack(
-                        id = "qq:$mid",
-                        title = name,
-                        artist = singer,
-                        album = "",
-                        coverURL = "",
-                        duration = 0.0,
-                        sourceId = MusicSourceKind.QQ.id,
-                        sourceTrackId = mid,
-                        qualityLabel = "HQ",
-                        entitlementName = MusicEntitlement.UNKNOWN.name,
-                    ),
-                )
-            }
-        }
-    }
 
     internal fun searchKugou(query: String): List<MusicTrack> {
         val url = "http://mobilecdn.kugou.com/api/v3/search/song?format=json&keyword=${enc(query)}&page=1&pagesize=15&showtype=1"

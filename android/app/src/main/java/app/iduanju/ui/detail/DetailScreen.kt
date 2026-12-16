@@ -2256,6 +2256,8 @@ internal fun sourceKeyOfSid(sid: String): String = when {
         val pid = app.iduanju.core.plugin.PluginVideo.pluginId(sid)
         if (pid != null) "plugin:$pid" else sid
     }
+    sid.startsWith("cms:") -> sid.split(':').take(2).joinToString(":")
+    sid.startsWith("tvb:") -> sid.split(':').take(2).joinToString(":")
     sid.startsWith("hg:") -> "huangguo"
     sid.all { it.isDigit() } && sid.isNotEmpty() -> "hongguo"
     else -> sid
@@ -2264,11 +2266,13 @@ internal fun sourceKeyOfSid(sid: String): String = when {
 internal fun mergeSwitchableSources(
     currentSid: String,
     pluginSources: List<Pair<String, String>>,
+    cmsSources: List<Pair<String, String>> = emptyList(),
+    tvboxSources: List<Pair<String, String>> = emptyList(),
 ): List<Pair<String, String>> {
     val curKey = sourceKeyOfSid(currentSid)
     val seen = HashSet<String>()
-    val out = ArrayList<Pair<String, String>>(pluginSources.size)
-    for (entry in pluginSources) {
+    val out = ArrayList<Pair<String, String>>(pluginSources.size + cmsSources.size + tvboxSources.size)
+    for (entry in pluginSources + cmsSources + tvboxSources) {
         if (entry.first != curKey && seen.add(entry.first)) {
             out += entry
         }
@@ -2285,7 +2289,24 @@ private fun collectSwitchableSources(ia: IdjApp, currentSid: String): List<Pair<
             val k = "plugin:${p.id}"
             k to st.displayLabel(k, p.name)
         }
-    return mergeSwitchableSources(currentSid, pluginSources)
+    val cmsSources = if (st.enableCMS) {
+        ia.cms.visibleSites.map { s ->
+            val k = "cms:${s.key}"
+            k to st.displayLabel(k, s.name)
+        }
+    } else {
+        emptyList()
+    }
+    val tvboxSources = ia.tvbox.activeRepo?.let { repo ->
+        ia.tvbox.visibleSites(repo, adult)
+            .filter {
+                it.site.searchable &&
+                    it.site.kind != app.iduanju.core.tvbox.SiteKind.Unsupported &&
+                    (!it.site.kind.isCode || repo.trusted)
+            }
+            .map { ref -> "tvb:${ref.uid}" to ref.site.name }
+    }.orEmpty()
+    return mergeSwitchableSources(currentSid, pluginSources, cmsSources, tvboxSources)
 }
 
 @Composable

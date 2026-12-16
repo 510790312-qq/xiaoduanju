@@ -241,7 +241,6 @@ object HomeFmt {
     }
 }
 
-fun formatCount(n: Long) = HomeFmt.count(n)
 
 /** Cross-screen handoff when user picks "仅搜此文件夹" from a Home folder long-press menu. */
 object SearchFolderJump {

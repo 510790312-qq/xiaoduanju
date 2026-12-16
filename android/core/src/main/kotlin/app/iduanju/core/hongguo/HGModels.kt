@@ -23,13 +23,15 @@ data class HGEpisode(val ep: Int, val vid: String, val duration: Int = 0, val ti
 data class VideoCategory(val id: String, val name: String, val isRank: Boolean = false, val group: String? = null, val isHome: Boolean = false)
 
 /** Identifies a live channel across refreshes when episode numbers shift. */
-data class LiveChannelKey(val number: Int, val group: String, val name: String) {
+data class LiveChannelKey(val number: Int, val group: String, val name: String, val url: String = "") {
     fun find(channels: List<HGEpisode>): Int {
         val byNumber = channels.indexOfFirst { it.ep == number }
         val named = if (name.isEmpty()) emptyList() else channels.indices.filter { channels[it].title == name }
         if (named.isEmpty()) return byNumber
         val near = if (group.isEmpty()) named else named.filter { channels[it].page == group }.ifEmpty { named }
-        return byNumber.takeIf { it in near } ?: near.first()
+        return near.takeIf { it.size > 1 && url.isNotEmpty() }?.firstOrNull {
+            app.iduanju.core.util.J.str(app.iduanju.core.util.J.arr(app.iduanju.core.util.LenientJson.objectOrNull(channels[it].media.orEmpty())?.opt("urls")).firstOrNull()) == url
+        } ?: byNumber.takeIf { it in near } ?: near.first()
     }
 }
 

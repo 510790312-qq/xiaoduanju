@@ -26,12 +26,14 @@ android {
         targetSdk = 35
         // X短剧独立版本线从 1.0.0 起；versionCode 保持递增（上一包 126），
         // 否则已装 x.duanj.dj 的设备会因降级拒绝覆盖安装。
-        versionCode = 130
-        versionName = "1.0.3"
+        versionCode = 139
+        versionName = "1.0.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // Chaquopy requires an explicit ABI list (each one costs about 17 MB): ARM by default, emulators with
-        // -Pidj.abis=arm64-v8a,armeabi-v7a,x86_64. Without Python every ABI of the native dependencies is packaged.
-        if (withPython) ndk { abiFilters += providers.gradleProperty("idj.abis").orElse("arm64-v8a,armeabi-v7a").get().split(',').map { it.trim() } }
+        // 瘦身：默认只打 arm64-v8a（双 ABI 原生库+Chaquopy 约占 30MB）；32 位设备/模拟器用
+        // -Pidj.abis=armeabi-v7a 或 arm64-v8a,armeabi-v7a,x86_64 单独出包。
+        ndk { abiFilters += providers.gradleProperty("idj.abis").orElse("arm64-v8a").get().split(',').map { it.trim() } }
+        // 界面只有中文，库资源只留中文+英文兜底，裁掉其余语言的 resources.arsc 体积。
+        resConfigs("zh-rCN", "zh-rTW", "zh-rHK", "en")
     }
     val localKeystore = rootProject.file("../local-plugins/iduanju-local.jks")
     val envKeystore = System.getenv("ANDROID_KEYSTORE_PATH")
@@ -53,7 +55,11 @@ android {
     }
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // 瘦身：R8 裁未用类（图标库大头）+ 资源裁剪；proguard-rules.pro 里 -dontobfuscate
+            // 不改名、宿主 API 全 keep，保 TVBox jar/插件/Chaquopy 反射兼容。
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName(if (hasDistributionKeystore) "distribution" else "debug")
         }
         debug {
@@ -140,7 +146,7 @@ dependencies {
     implementation(project(":core"))
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.compose.ui:ui:1.9.4")
-    implementation("androidx.compose.ui:ui-tooling-preview:1.9.4")
+    debugImplementation("androidx.compose.ui:ui-tooling-preview:1.9.4")
     implementation("androidx.compose.foundation:foundation:1.9.4")
     implementation("androidx.compose.animation:animation:1.9.4")
     implementation("androidx.compose.runtime:runtime:1.9.4")
@@ -168,14 +174,22 @@ dependencies {
     implementation("dev.chrisbanes.haze:haze:1.5.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("wang.harlon.quickjs:wrapper-android:3.2.3")
+    // 字幕/声音翻译: bundled ML Kit OCR (Latin/Japanese/Korean); speech recognition is
+    // sherpa-onnx (jniLibs + vendored Kotlin API, models download on first use).
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
+    implementation("com.google.mlkit:text-recognition-korean:16.0.1")
+    // 本机翻译 (ML Kit Translate, models download on first use) + language identification:
+    // offline and fast, online endpoints only as fallback.
+    implementation("com.google.mlkit:translate:17.0.3")
+    implementation("com.google.mlkit:language-id:17.0.6")
     if (withTdlib) {
         // Prebuilt official TDLib 1.8.71 Android AAR (libtdjni.so compiled with ANDROID_PLATFORM=android-21, 16KB aligned, BSL-1.0).
         implementation("io.github.tdlib-android:core:0.1.4")
     }
     // Host API of TVBox jars (com.github.catvod.utils.Json and jars compiled against the host's gson)
     implementation("com.google.code.gson:gson:2.11.0")
-    // Android TV 正式端（app.iduanju.ui.tv）：tv-material 1.0.x 与 Compose BOM 2024.12.01（Compose 1.7.6）兼容
-    implementation("androidx.tv:tv-material:1.0.0")
+    // tv-material 已删：TV 界面实际用 material3，全仓零 androidx.tv 引用。
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation("junit:junit:4.13.2")

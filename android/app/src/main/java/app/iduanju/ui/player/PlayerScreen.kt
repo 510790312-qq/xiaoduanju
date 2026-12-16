@@ -63,6 +63,45 @@ private fun PlayerContent(seriesId: String, startEp: Int, onBack: () -> Unit, qu
     val ui = remember(seriesId) { PlayerUi(ctx.applicationContext) }
     val enhance = remember(session) { EnhanceState(ctx.applicationContext, session) }
     val nextDrama = remember(session) { NextDramaController(ctx.applicationContext, session) }
+    val translate = remember(session) {
+        TranslateController(ctx.applicationContext, scope, { enhance.textureView }, { session.playing },
+            { "${session.epIndex}|${session.episode?.vid.orEmpty()}" })
+    }
+    // 原声识别 system-audio capture prompts: RECORD_AUDIO, then the MediaProjection
+    // (录屏/投射) confirmation. Denying either only leaves recognition off.
+    val projectionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+    ) { result -> translate.onProjectionResult(result.resultCode, result.data) }
+    val recordPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            val manager = ctx.getSystemService(android.media.projection.MediaProjectionManager::class.java)
+            projectionLauncher.launch(manager.createScreenCaptureIntent())
+        } else {
+            translate.onCaptureDenied("未授予录音权限（系统声音捕获需要），原声识别未开启，播放不受影响")
+        }
+    }
+    val micPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted -> translate.onMicResult(granted) }
+    SideEffect {
+        translate.requestMicAuth = {
+            micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+        }
+        translate.requestCaptureAuth = {
+            val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                ctx, android.Manifest.permission.RECORD_AUDIO,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                val manager = ctx.getSystemService(android.media.projection.MediaProjectionManager::class.java)
+                projectionLauncher.launch(manager.createScreenCaptureIntent())
+            } else {
+                recordPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+    DisposableEffect(translate) { translate.start(); onDispose { translate.dispose() } }
     val hud = remember { GestureHud() }
     val seekPreview = remember { SeekPreviewState() }
     val pip = remember(session, activity) { PlayerPip(ctx, activity, session, ui) }
@@ -129,7 +168,7 @@ private fun PlayerContent(seriesId: String, startEp: Int, onBack: () -> Unit, qu
 
     val padCapable = !inPip && dims.tablet && dims.landscape && metrics.widthDp >= 840 && !session.channelList && isPortraitMedia(session) && session.detail != null
     Row(Modifier.fillMaxSize().background(Color.Black)) {
-        PlayerStage(session, ui, enhance, nextDrama, hud, seekPreview, dims, inPip, label, activity, padCapable, onBack, { pip.enter() }, onSwitchSeries, {
+        PlayerStage(session, ui, enhance, nextDrama, translate, hud, seekPreview, dims, inPip, label, activity, padCapable, onBack, { pip.enter() }, onSwitchSeries, {
             val text = if (session.channelList) session.episode?.title.orEmpty() else session.detail?.title.orEmpty()
             if (text.isNotEmpty()) {
                 // 泛型 getSystemService(Class) 是 API 23 才有的，Android 5 上要用字符串版本
@@ -150,7 +189,7 @@ private fun Activity?.isInPipMode(): Boolean {
 
 @Composable
 private fun PlayerStage(
-    session: PlayerSession, ui: PlayerUi, enhance: EnhanceState, nextDrama: NextDramaController, hud: GestureHud, seekPreview: SeekPreviewState, dims: PlayerDimens,
+    session: PlayerSession, ui: PlayerUi, enhance: EnhanceState, nextDrama: NextDramaController, translate: TranslateController, hud: GestureHud, seekPreview: SeekPreviewState, dims: PlayerDimens,
     inPip: Boolean, label: String, activity: Activity?, padCapable: Boolean, onBack: () -> Unit, onPip: () -> Unit, onSwitchSeries: (String) -> Unit, onCopyTitle: () -> Unit, modifier: Modifier,
 ) {
     BoxWithConstraints(modifier.background(Color.Black).clipToBounds()) {
@@ -175,6 +214,7 @@ private fun PlayerStage(
         }
         GestureLayer(session, ui, hud, nextDrama, activity, inPip, dims.landscape, Modifier.fillMaxSize())
         if (inPip) return@BoxWithConstraints
+        TranslateOverlay(translate, dims)
 
         PlayerStatus(session, backdrop)
         hud.Overlay(true, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = if (dims.landscape) 54.dp else 62.dp))
@@ -190,7 +230,7 @@ private fun PlayerStage(
             ChromeScrims({ if (locked) 0f else fade.value }, { if (locked || danmakuOpen) 0f else fade.value }, dims)
             if (!ui.locked) TopBar(session, ui, enhance, dims, label, chromeOn, padCapable, alpha, onBack, onPip)
             if (!ui.locked && ui.panel != PlayerPanel.Danmaku) BottomConsole(
-                session, ui, dims, label, chromeOn, seekPreview, backdrop, alpha,
+                session, ui, translate, dims, label, chromeOn, seekPreview, backdrop, alpha,
                 // A tablet held in landscape has nothing to exit; only offer the toggle where it can act.
                 canToggleOrientation = canTogglePlayerOrientation(dims.tablet, dims.landscape, ui.manualLandscape),
                 onOrientation = { setLandscape(activity, ui, !dims.landscape, !dims.tablet && isPortraitMedia(session)) },
@@ -221,7 +261,7 @@ private fun PlayerStage(
             coverUrl = session.detail?.cover.orEmpty(), portraitVideo = isPortraitMedia(session))
         nextDrama.CountdownCard(!ui.locked, ui.panel != null, backdrop, Modifier.align(Alignment.Center).padding(horizontal = 24.dp))
         if (session.channelList) ChannelDrawer(session, ui, dims, ui.channelDrawer && !ui.locked, backdrop, Modifier.align(Alignment.CenterEnd))
-        PanelHost(session, ui, enhance, nextDrama, dims, inPip, null, onSwitchSeries, onCopyTitle)
+        PanelHost(session, ui, enhance, nextDrama, translate, dims, inPip, null, onSwitchSeries, onCopyTitle)
     }
 }
 

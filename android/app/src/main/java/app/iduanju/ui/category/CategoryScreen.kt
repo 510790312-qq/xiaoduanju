@@ -147,7 +147,7 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
         }
     }
     val activeRankCat = visibleRankSubs.firstOrNull { it.id == selectedCatId } ?: visibleRankSubs.firstOrNull()
-    fun shortLabel(cat: app.iduanju.core.cms.CMSCategory): String =
+    fun shortLabel(cat: app.iduanju.core.hongguo.VideoCategory): String =
         if (rankGroups.isNotEmpty() && '·' in cat.name) cat.name.substringAfter('·') else cat.name
 
     fun load(reset: Boolean) {
@@ -696,7 +696,7 @@ class CategoryState : androidx.lifecycle.ViewModel() {
     val filterPluginId = mutableStateOf("")
     val selectedGroup = mutableStateOf("")
     val selectedCatId = mutableStateOf("")
-    val rankCats = androidx.compose.runtime.mutableStateListOf<app.iduanju.core.cms.CMSCategory>()
+    val rankCats = androidx.compose.runtime.mutableStateListOf<app.iduanju.core.hongguo.VideoCategory>()
     val panel = mutableStateOf<HGPanel?>(null)
     val panelErr = mutableStateOf<String?>(null)
     val panelLoading = mutableStateOf(false)

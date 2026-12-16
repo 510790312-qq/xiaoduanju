@@ -512,17 +512,6 @@ class MusicPlayerController(
         }
     }
 
-    fun addToQueueNext(track: MusicTrack) {
-        if (queue.isEmpty()) {
-            play(track)
-            return
-        }
-        val next = queue.toMutableList()
-        val insertAt = (currentIndex + 1).coerceAtMost(next.size)
-        next.add(insertAt, track)
-        queue = next
-        statusMessage = "已加入下一首：${track.title}"
-    }
 
     fun removeFromQueue(index: Int) {
         if (index !in queue.indices) return

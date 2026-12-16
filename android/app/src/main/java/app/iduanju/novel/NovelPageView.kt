@@ -89,7 +89,6 @@ internal class NovelPageView(context:Context):View(context) {
     }
     fun currentOffset():Int {val l=layout?:return pendingOffset;return (l.getLineStart(firstLines.getOrElse(page){0})-(if(chapter.isBlank())0 else chapter.length+2)).coerceAtLeast(0)}
     fun goToOffset(offset:Int){pendingOffset=offset;rebuild()}
-    fun firstPage(){page=0;drag=0f;notifyPosition();invalidate()}
     fun next(direction:Int=1){if(!enabledTurns||animator?.isRunning==true)return;val target=page+direction;if(target !in firstLines.indices){onEdge(direction);return};animateTurn(direction,0f)}
     override fun onSizeChanged(w:Int,h:Int,ow:Int,oh:Int){pendingOffset=currentOffset();rebuild()}
     private fun rebuild(){
