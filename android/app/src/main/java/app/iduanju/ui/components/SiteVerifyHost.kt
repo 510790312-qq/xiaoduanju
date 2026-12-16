@@ -2,6 +2,7 @@ package app.iduanju.ui.components
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -30,7 +31,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.iduanju.core.util.CFDetect
 import app.iduanju.ui.theme.IdjThemeColors
+import java.net.URI
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -49,11 +53,34 @@ object SiteVerifyHost {
         val finishPerUrl: ((perUrlCookies: Map<String, String>) -> Unit)? = null,
     )
 
+    private const val CANCEL_COOLDOWN_MS = 15_000L
+
     var pending by mutableStateOf<Pending?>(null)
         private set
 
     private val lock = Any()
+    private val cancelledUntil = ConcurrentHashMap<String, Long>()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun hostOf(url: String): String? =
+        runCatching { URI(url).host?.lowercase()?.takeIf { it.isNotBlank() } }.getOrNull()
+
+    fun clearCooldown(host: String? = null) {
+        if (host.isNullOrBlank()) {
+            cancelledUntil.clear()
+        } else {
+            cancelledUntil.remove(host.trim().lowercase())
+        }
+    }
+
+    internal fun hasClearanceCookie(rawCookie: String?): Boolean {
+        if (rawCookie.isNullOrBlank()) return false
+        return rawCookie.split(';').any { seg ->
+            val t = seg.trim()
+            val eq = t.indexOf('=')
+            eq > 0 && t.substring(0, eq).trim() == "cf_clearance" && t.substring(eq + 1).trim().isNotEmpty()
+        }
+    }
 
     /**
      * Blocks the calling IO thread while the user completes verification in the visible WebView dialog.
@@ -67,7 +94,17 @@ object SiteVerifyHost {
         onSynced: (cookies: String, ua: String) -> Unit,
     ): Boolean {
         if (Looper.myLooper() == Looper.getMainLooper()) return false
+        val isLoginFlow = title.contains("登录")
+        val host = hostOf(url)
+        if (!isLoginFlow && host != null) {
+            val until = cancelledUntil[host]
+            if (until != null && until > System.currentTimeMillis()) return false
+        }
         synchronized(lock) {
+            if (!isLoginFlow && host != null) {
+                val until = cancelledUntil[host]
+                if (until != null && until > System.currentTimeMillis()) return false
+            }
             val latch = CountDownLatch(1)
             val completed = AtomicBoolean(false)
             val resultOk = AtomicBoolean(false)
@@ -99,10 +136,13 @@ object SiteVerifyHost {
                 mainHandler.post { pending = null }
             }
             if (resultOk.get()) {
+                if (host != null) cancelledUntil.remove(host)
                 capturedCookies?.let { onSynced(it, capturedUa) }
                 if (capturedPerUrl.isNotEmpty()) {
                     onSyncedPerUrl?.invoke(capturedPerUrl, capturedUa)
                 }
+            } else if (!isLoginFlow && host != null) {
+                cancelledUntil[host] = System.currentTimeMillis() + CANCEL_COOLDOWN_MS
             }
             return resultOk.get()
         }
@@ -114,10 +154,26 @@ object SiteVerifyHost {
 fun SiteVerifyHostOverlay() {
     val req = SiteVerifyHost.pending ?: return
     val c = IdjThemeColors
+    val isLoginFlow = remember(req) { req.title.contains("登录") }
+    val mainHandler = remember(req) { Handler(Looper.getMainLooper()) }
+    val disposed = remember(req) { AtomicBoolean(false) }
+    val pageFinished = remember(req) { AtomicBoolean(false) }
+    var autoCompleteTask by remember(req) { mutableStateOf<Runnable?>(null) }
     var webView by remember(req) { mutableStateOf<WebView?>(null) }
     var pageTitle by remember(req) { mutableStateOf("") }
 
+    fun cancelAutoComplete() {
+        autoCompleteTask?.let { mainHandler.removeCallbacks(it) }
+        autoCompleteTask = null
+    }
+
+    fun finishCancel() {
+        cancelAutoComplete()
+        req.finish(null, null)
+    }
+
     fun completeWithCurrentCookies() {
+        cancelAutoComplete()
         val cm = CookieManager.getInstance()
         runCatching { cm.flush() }
         val merged = LinkedHashMap<String, String>()
@@ -148,8 +204,31 @@ fun SiteVerifyHostOverlay() {
         req.finish(cookies, ua)
     }
 
+    fun hasPassedCf(view: WebView?, finishedUrl: String?): Boolean {
+        if (isLoginFlow || disposed.get()) return false
+        val currentTitle = runCatching { view?.title }.getOrNull()?.trim().orEmpty().ifEmpty { pageTitle.trim() }
+        if (currentTitle.isBlank() || CFDetect.isChallengeTitle(currentTitle)) return false
+        val cm = CookieManager.getInstance()
+        val candidateUrls = listOfNotNull(finishedUrl, runCatching { view?.url }.getOrNull(), req.url).distinct()
+        return candidateUrls.any { u ->
+            SiteVerifyHost.hasClearanceCookie(runCatching { cm.getCookie(u) }.getOrNull())
+        }
+    }
+
+    fun scheduleAutoCompleteIfPassed(view: WebView?, finishedUrl: String?) {
+        if (isLoginFlow || disposed.get() || !hasPassedCf(view, finishedUrl)) return
+        cancelAutoComplete()
+        val task = Runnable {
+            if (!disposed.get() && hasPassedCf(view, runCatching { view?.url }.getOrNull() ?: finishedUrl)) {
+                completeWithCurrentCookies()
+            }
+        }
+        autoCompleteTask = task
+        mainHandler.postDelayed(task, 500L)
+    }
+
     Dialog(
-        onDismissRequest = { req.finish(null, null) },
+        onDismissRequest = { finishCancel() },
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
     ) {
         Column(
@@ -163,8 +242,7 @@ fun SiteVerifyHostOverlay() {
                 Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                GlassTextButton("取消", color = c.secondary, fontSize = 16.sp) { req.finish(null, null) }
-                val isLoginFlow = req.title.contains("登录")
+                GlassTextButton("取消", color = c.secondary, fontSize = 16.sp) { finishCancel() }
                 Text(
                     if (isLoginFlow) req.title else "${req.title} · 站点验证",
                     color = c.text,
@@ -183,15 +261,14 @@ fun SiteVerifyHostOverlay() {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val isLoginFlow = req.title.contains("登录")
                 Icon(Icons.Outlined.Shield, null, Modifier.size(18.dp), tint = c.accentWarm)
                 Text(
                     if (isLoginFlow) {
                         if (pageTitle.isNotEmpty()) "请在下方完成账号登录后，点击右上角「完成」同步会话 · $pageTitle"
                         else "请在下方页面完成账号登录，登录成功后点击右上角「完成」返回"
                     } else {
-                        if (pageTitle.isNotEmpty()) "请在下方完成人机验证后点击右上角「完成」 · $pageTitle"
-                        else "请在下方页面完成人机验证，验证通过后点击右上角「完成」返回"
+                        if (pageTitle.isNotEmpty()) "请在下方完成人机验证，通过后自动返回或点「完成」 · $pageTitle"
+                        else "请在下方页面完成人机验证，验证通过后将自动返回，也可点击右上角「完成」"
                     },
                     color = c.secondary,
                     fontSize = 13.sp,
@@ -214,7 +291,12 @@ fun SiteVerifyHostOverlay() {
                         settings.javaScriptCanOpenWindowsAutomatically = true
                         webChromeClient = object : WebChromeClient() {
                             override fun onReceivedTitle(view: WebView?, title: String?) {
-                                if (!title.isNullOrBlank()) pageTitle = title
+                                if (!title.isNullOrBlank()) {
+                                    pageTitle = title
+                                    if (!isLoginFlow && pageFinished.get()) {
+                                        scheduleAutoCompleteIfPassed(view, runCatching { view?.url }.getOrNull())
+                                    }
+                                }
                             }
                             override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
                                 val target = view?.hitTestResult?.extra
@@ -251,8 +333,16 @@ fun SiteVerifyHostOverlay() {
                                 }
                                 return true
                             }
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                pageFinished.set(false)
+                                cancelAutoComplete()
+                            }
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 runCatching { CookieManager.getInstance().flush() }
+                                pageFinished.set(true)
+                                if (!isLoginFlow) {
+                                    scheduleAutoCompleteIfPassed(view, url)
+                                }
                             }
                         }
                         webView = this
@@ -266,6 +356,8 @@ fun SiteVerifyHostOverlay() {
 
     DisposableEffect(req) {
         onDispose {
+            disposed.set(true)
+            cancelAutoComplete()
             webView?.stopLoading()
             webView?.destroy()
             webView = null

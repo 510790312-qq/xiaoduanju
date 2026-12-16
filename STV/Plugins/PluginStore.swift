@@ -312,7 +312,12 @@ final class PluginStore: ObservableObject {
         PluginLog.add(id, "已清除 cookie / 存储 / 浏览器数据")
     }
 
-    func setLearnedUA(_ id: String, _ ua: String) { mutate(id) { $0.learnedUA = ua } }
+    func setLearnedUA(_ id: String, _ ua: String) {
+        let trimmed = ua.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        mutate(id) { $0.learnedUA = trimmed }
+        PluginRuntime.setLearnedUAInPlace(id, trimmed)
+    }
 
     func cacheCategories(_ id: String, _ cats: [PluginCategory]) {
         guard plugin(id)?.cachedCategories != cats else { return }
@@ -341,16 +346,11 @@ final class PluginStore: ObservableObject {
 
     func importWebCookies(_ id: String) async {
         guard let rec = plugin(id) else { return }
-        let policy = DomainPolicy(rec.manifest.httpDomains + rec.extraDomains)
-        let allowedHosts = (rec.manifest.httpDomains + rec.extraDomains).map { $0.lowercased().replacingOccurrences(of: "*.", with: "") }
+        let domains = rec.manifest.httpDomains + rec.extraDomains
         let store = PluginCF.configuration(id).websiteDataStore
-        let cookies = await store.httpCookieStore.allCookies().filter { c in
-            let d = c.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-            guard !d.isEmpty else { return false }
-            if policy.allows(d) { return true }
-            return allowedHosts.contains { $0 == d || $0.hasSuffix(".\(d)") }
-        }
+        let cookies = PluginCF.filterAllowedCookies(await store.httpCookieStore.allCookies(), domains: domains)
         PluginRuntime.jar(id).add(cookies)
+        PluginVerifyHost.shared.clearCooldown(for: id)
         PluginLog.add(id, "从验证页同步 \(cookies.count) 个 cookie")
     }
 
@@ -764,6 +764,10 @@ enum PluginRuntime {
 
     static func grantDomainInPlace(_ id: String, _ ruleText: String) {
         lock.withLock { instances[id]?.host.addExtraDomain(ruleText) }
+    }
+
+    static func setLearnedUAInPlace(_ id: String, _ ua: String) {
+        lock.withLock { instances[id]?.host.learnedUA = ua }
     }
 
     static func unloadAll() {

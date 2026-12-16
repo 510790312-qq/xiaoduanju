@@ -343,174 +343,8 @@ extension AppControllerPlaybackExt on AppController {
     }
   }
 
-  void _clearQueuedNextEpisodeState() {
-    _queuedNextEpisodeIndex = null;
-    _queuedNextLineIndex = null;
-    _queuedNextSid = null;
-    _queuedNextStreamUrl = null;
-    _queuedNextStreamHeaders = const {};
-    _manualPlaylistAdvancePending = false;
-  }
-
-  bool _isQueuedMediaNextInPlaylist() {
-    final pl = videoPlayer.state.playlist;
-    return pl.index >= 0 && pl.index + 1 < pl.medias.length;
-  }
-
-  Future<void> _trimTrailingPlaylistItems() async {
-    try {
-      final pl = videoPlayer.state.playlist;
-      if (pl.index < 0) return;
-      for (int i = pl.medias.length - 1; i > pl.index; i--) {
-        await videoPlayer.remove(i);
-      }
-    } catch (_) {}
-  }
-
-  Future<void> _clearQueuedNextEpisode({bool trimPlaylist = false}) async {
-    _clearQueuedNextEpisodeState();
-    if (trimPlaylist) {
-      await _trimTrailingPlaylistItems();
-    }
-  }
-
-  Future<void> _enqueueNextEpisodeIfReady(
-    int gen,
-    String sid,
-    int lineIdx,
-    int nextIdx,
-    PlayResult playRes,
-  ) async {
-    if (_disposed ||
-        gen != _playGen ||
-        activeDetail?.sid != sid ||
-        activeLineIndex != lineIdx ||
-        !settings.autoNextEpisode ||
-        sleepTimerMode == -1 ||
-        floatingVideoActive ||
-        isPlayingLive) {
-      return;
-    }
-    if (_queuedNextSid == sid &&
-        _queuedNextLineIndex == lineIdx &&
-        _queuedNextEpisodeIndex == nextIdx &&
-        _isQueuedMediaNextInPlaylist()) {
-      return;
-    }
-    final firstStream = playRes.streams.firstOrNull;
-    if (firstStream == null || firstStream.playableUrl.isEmpty) return;
-
-    await _trimTrailingPlaylistItems();
-    if (_disposed ||
-        gen != _playGen ||
-        activeDetail?.sid != sid ||
-        activeLineIndex != lineIdx ||
-        !settings.autoNextEpisode ||
-        floatingVideoActive) {
-      return;
-    }
-    try {
-      await videoPlayer.add(_buildVideoMedia(firstStream.playableUrl, firstStream.headers));
-    } catch (_) {
-      return;
-    }
-    if (_disposed ||
-        gen != _playGen ||
-        activeDetail?.sid != sid ||
-        activeLineIndex != lineIdx ||
-        !settings.autoNextEpisode ||
-        floatingVideoActive) {
-      await _trimTrailingPlaylistItems();
-      return;
-    }
-    _queuedNextSid = sid;
-    _queuedNextLineIndex = lineIdx;
-    _queuedNextEpisodeIndex = nextIdx;
-    _queuedNextStreamUrl = firstStream.playableUrl;
-    _queuedNextStreamHeaders = firstStream.headers;
-  }
-
-  void _commitQueuedEpisodeAdvance({required bool seamless}) {
-    if (_disposed || activeDetail == null || _queuedNextEpisodeIndex == null) return;
-    final detail = activeDetail!;
-    final nextLineIdx = _queuedNextLineIndex ?? activeLineIndex;
-    final nextEpIdx = _queuedNextEpisodeIndex!;
-    final nextSid = _queuedNextSid ?? detail.sid;
-    final nextUrl = _queuedNextStreamUrl;
-    final nextHeaders = _queuedNextStreamHeaders;
-    if (nextSid != detail.sid) {
-      _clearQueuedNextEpisodeState();
-      return;
-    }
-    final stateDurSec = videoPlayer.state.duration.inMilliseconds / 1000.0;
-    final statePosSec = videoPlayer.state.position.inMilliseconds / 1000.0;
-    final prevDurSec = _lastKnownVideoDurationSec > 0
-        ? _lastKnownVideoDurationSec
-        : (stateDurSec > 0 ? stateDurSec : statePosSec);
-
-    if (!AppController.isDirectPluginId(detail.pluginId) && !isPlayingLive) {
-      final prevMs = (prevDurSec * 1000).round();
-      unawaited(
-        _saveCurrentProgress(
-          Duration(milliseconds: prevMs),
-          overrideDurationMs: prevMs > 0 ? prevMs : null,
-          forceCloudReport: true,
-        ),
-      );
-    }
-
-    _clearQueuedNextEpisodeState();
-    _playGen++;
-    final gen = _playGen;
-    _blackScreenWatchdog?.cancel();
-    _openingVideo = false;
-    _awaitingOpenResult = false;
-    _pendingOpenError = null;
-    _retriedFreshPlay = false;
-    _episodeWatchedMs = 0;
-    _episodeWatchTickAt = DateTime.now();
-    _lastProgressSaveAt = null;
-    _lastKnownVideoDurationSec = 0.0;
-
-    activeLineIndex = nextLineIdx;
-    activeEpisodeIndex = nextEpIdx;
-
-    final cacheKey = '$nextSid:$nextLineIdx:$nextEpIdx';
-    final cached = _episodePlayCache[cacheKey];
-    activePlayResult = cached?.result;
-    activeStreamIndex = 0;
-    _activeStreamUrl = nextUrl ?? activePlayResult?.streams.firstOrNull?.playableUrl;
-    _activeStreamHeaders =
-        nextHeaders.isNotEmpty ? nextHeaders : (activePlayResult?.streams.firstOrNull?.headers ?? const {});
-
-    danmakuTransitionSeq++;
-    danmakuLastTransitionSeamless = seamless;
-    danmakuPreviousEpisodeDurationSec = seamless ? prevDurSec : 0.0;
-
-    // Seamless transition: NEVER stop videoPlayer, NEVER clear videoFirstFrameReady, NEVER raise black curtain!
-    videoFirstFrameReady = true;
-    loadingPlayer = false;
-    playerError = null;
-    unawaited(videoPlayer.setRate(effectiveVideoRate).catchError((_) {}));
-    notifyListeners();
-
-    if (!AppController.isDirectPluginId(detail.pluginId) && !isPlayingLive) {
-      unawaited(_saveCurrentProgress(Duration.zero));
-    }
-    if (activePlayResult != null && activePlayResult!.danmaku.isEmpty) {
-      _fetchDanmakuAsyncIfNeeded(gen, detail, nextLineIdx, nextEpIdx);
-    }
-    _schedulePrebufferNextEpisodes(gen);
-  }
-
   Future<void> seekVideo(Duration target) async {
     await videoPlayer.seek(target);
-    if (_queuedNextEpisodeIndex != null || _isQueuedMediaNextInPlaylist()) {
-      await _clearQueuedNextEpisode(trimPlaylist: true);
-      if (settings.autoNextEpisode && hasActiveVideo && !floatingVideoActive && !isPlayingLive) {
-        _schedulePrebufferNextEpisodes(_playGen);
-      }
-    }
   }
 
   void _fetchDanmakuAsyncIfNeeded(int gen, MediaDetail detail, int lineIdx, int epIdx) {
@@ -567,6 +401,8 @@ extension AppControllerPlaybackExt on AppController {
     bool bypassCache = false,
     bool forceSoftware = false,
     bool isAutoRefresh = false,
+    bool seamlessAuto = false,
+    double previousEpisodeDurationSec = 0.0,
   }) async {
     if (core == null || activeDetail == null) return;
     if (lineIdx >= activeDetail!.lines.length) return;
@@ -574,35 +410,8 @@ extension AppControllerPlaybackExt on AppController {
     final line = detail.lines[lineIdx];
     if (epIdx < 0 || epIdx >= line.episodes.length) return;
 
-    // Fast path: user stepped to i+1 (wheel/down/next button) and i+1 is already queued in mpv playlist!
-    final canUseQueuedNext = !bypassCache &&
-        !forceSoftware &&
-        !isAutoRefresh &&
-        !floatingVideoActive &&
-        !isPlayingLive &&
-        _queuedNextSid == detail.sid &&
-        _queuedNextLineIndex == lineIdx &&
-        _queuedNextEpisodeIndex == epIdx &&
-        _isQueuedMediaNextInPlaylist() &&
-        _resumePositionMs(detail.sid, epIdx) == 0;
-    if (canUseQueuedNext) {
-      _manualPlaylistAdvancePending = true;
-      try {
-        await videoPlayer.next();
-      } catch (_) {
-        _manualPlaylistAdvancePending = false;
-      }
-      if (!_disposed && _queuedNextEpisodeIndex != null && _manualPlaylistAdvancePending) {
-        _manualPlaylistAdvancePending = false;
-        _lastPlaylistIndex = videoPlayer.state.playlist.index;
-        _commitQueuedEpisodeAdvance(seamless: false);
-      }
-      if (_queuedNextEpisodeIndex == null) {
-        return;
-      }
-    }
-
-    if (!_openingVideo &&
+    if (!seamlessAuto &&
+        !_openingVideo &&
         !AppController.isDirectPluginId(detail.pluginId) &&
         !isPlayingLive &&
         (activeLineIndex != lineIdx || activeEpisodeIndex != epIdx)) {
@@ -611,15 +420,16 @@ extension AppControllerPlaybackExt on AppController {
 
     _playGen++;
     final gen = _playGen;
+    _prebufferScheduledGen = -1;
+    _advancingFromCompletion = false;
     _blackScreenWatchdog?.cancel();
-    _clearQueuedNextEpisodeState();
     _lastKnownVideoDurationSec = 0.0;
     selectedExternalSubtitleUrl = null;
     subtitlesDisabled = false;
     pendingNextDrama = null;
     danmakuTransitionSeq++;
-    danmakuLastTransitionSeamless = false;
-    danmakuPreviousEpisodeDurationSec = 0.0;
+    danmakuLastTransitionSeamless = seamlessAuto;
+    danmakuPreviousEpisodeDurationSec = seamlessAuto ? previousEpisodeDurationSec : 0.0;
     _openingVideo = true;
     _awaitingOpenResult = false;
     _pendingOpenError = null;
@@ -630,20 +440,21 @@ extension AppControllerPlaybackExt on AppController {
     _wasVideoPlaying = false;
     activeLineIndex = lineIdx;
     activeEpisodeIndex = epIdx;
-    videoFirstFrameReady = false;
-    playerBuffering = true;
-    usingSoftwareFallback = forceSoftware;
-    playerError = null;
 
     final cacheKey = '${detail.sid}:$lineIdx:$epIdx';
     final cached = bypassCache ? null : _episodePlayCache[cacheKey];
     final cacheValid =
         cached != null && AppController.isEpisodeCacheEntryValid(cached.result, cached.fetchedAt, DateTime.now());
+    final smoothAutoHandoff = seamlessAuto && cacheValid && !forceSoftware && !floatingVideoActive;
 
+    videoFirstFrameReady = smoothAutoHandoff;
+    playerBuffering = !smoothAutoHandoff;
+    usingSoftwareFallback = forceSoftware;
+    playerError = null;
     loadingPlayer = !cacheValid;
     notifyListeners();
 
-    if (!floatingVideoActive) {
+    if (!floatingVideoActive && !smoothAutoHandoff) {
       try {
         await videoPlayer.stop();
       } catch (_) {}
@@ -652,7 +463,7 @@ extension AppControllerPlaybackExt on AppController {
     }
 
     final ep = line.episodes[epIdx];
-    final resumeMs = isPlayingLive ? 0 : _resumePositionMs(detail.sid, epIdx);
+    final resumeMs = (isPlayingLive || seamlessAuto) ? 0 : _resumePositionMs(detail.sid, epIdx);
     try {
       final PlayResult playRes;
       var skippedDanmaku = false;
@@ -716,7 +527,6 @@ extension AppControllerPlaybackExt on AppController {
           _pendingOpenError = null;
           await videoPlayer.open(_buildVideoMedia(stream.playableUrl, stream.headers));
           if (_disposed || gen != _playGen) return;
-          _lastPlaylistIndex = videoPlayer.state.playlist.index;
           await videoPlayer.setRate(effectiveVideoRate);
           if (!isPlayingLive && resumeMs > 0) {
             await Future<void>.delayed(const Duration(milliseconds: 220));
@@ -794,6 +604,7 @@ extension AppControllerPlaybackExt on AppController {
   }
 
   void _schedulePrebufferNextEpisodes(int gen) {
+    if (_prebufferScheduledGen == gen) return;
     final count = settings.prebufferEpisodes.clamp(0, 3);
     if (isPlayingLive ||
         count <= 0 ||
@@ -802,6 +613,7 @@ extension AppControllerPlaybackExt on AppController {
         AppController.isDirectPluginId(activeDetail!.pluginId)) {
       return;
     }
+    _prebufferScheduledGen = gen;
     final detail = activeDetail!;
     final lineIdx = activeLineIndex;
     final curEp = activeEpisodeIndex;
@@ -852,9 +664,6 @@ extension AppControllerPlaybackExt on AppController {
             await core!.invoke('proxy.prefetch', {'url': firstUrl});
           } catch (_) {}
         }
-        if (delta == 1 && playRes != null && settings.autoNextEpisode) {
-          await _enqueueNextEpisodeIfReady(gen, detail.sid, lineIdx, nextIdx, playRes);
-        }
       }
     }());
   }
@@ -863,8 +672,9 @@ extension AppControllerPlaybackExt on AppController {
     final streams = activePlayResult?.streams ?? const [];
     if (index < 0 || index >= streams.length) return;
     final gen = ++_playGen;
+    _prebufferScheduledGen = -1;
+    _advancingFromCompletion = false;
     _blackScreenWatchdog?.cancel();
-    _clearQueuedNextEpisodeState();
     _openingVideo = true;
     _awaitingOpenResult = false;
     _pendingOpenError = null;
@@ -881,7 +691,6 @@ extension AppControllerPlaybackExt on AppController {
       _awaitingOpenResult = true;
       await videoPlayer.open(_buildVideoMedia(s.playableUrl, s.headers));
       if (_disposed || gen != _playGen) return;
-      _lastPlaylistIndex = videoPlayer.state.playlist.index;
       await videoPlayer.setRate(effectiveVideoRate);
       _openingVideo = false;
       _flushPendingOpenError(gen);
@@ -1188,7 +997,6 @@ extension AppControllerPlaybackExt on AppController {
       sleepTimerMode = -1;
       sleepTimerEndsAt = null;
       sleepTimerLabelNotifier.value = '本集播完';
-      unawaited(_clearQueuedNextEpisode(trimPlaylist: true));
       notifyListeners();
       if (!silent) showToast('已设定时：本集播完自动暂停');
       return;

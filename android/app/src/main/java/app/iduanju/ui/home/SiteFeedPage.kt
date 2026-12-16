@@ -212,7 +212,7 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
                         when {
                             loading && !refreshing -> GlassSpinner(size = 24.dp)
                             v != null -> app.iduanju.huangguo.VerifyRequiredState(v) { scope.launch { more() } }
-                            error != null -> GlassTextButton(error!! + " · 点击重试", color = c.secondary, fontSize = 13.sp) { scope.launch { more() } }
+                            error != null -> GlassTextButton(error!! + " · 点击重试", color = c.secondary, fontSize = 13.sp) { app.iduanju.ui.components.SiteVerifyHost.clearCooldown(); scope.launch { more() } }
                         }
                     }
                 }
@@ -238,6 +238,7 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
                 }
             }
             RefreshDisc(refreshing, !loading, Modifier) {
+                app.iduanju.ui.components.SiteVerifyHost.clearCooldown()
                 scope.launch {
                     grid.animateScrollToItem(0)
                     more(reset = true)

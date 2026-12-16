@@ -71,7 +71,7 @@ fun TvEmptyState(
         Text(title, color = c.text, fontSize = TvDimens.textTitle, fontWeight = FontWeight.Bold)
         message?.let { Text(it, color = c.secondary, fontSize = TvDimens.textBody) }
         action?.let { (label, key, onClick) ->
-            TvButton(key = key, text = label, onClick = onClick, tone = TvButtonTone.Primary)
+            TvButton(key = key, text = label, onClick = { app.iduanju.ui.components.SiteVerifyHost.clearCooldown(); onClick() }, tone = TvButtonTone.Primary)
         }
     }
 }

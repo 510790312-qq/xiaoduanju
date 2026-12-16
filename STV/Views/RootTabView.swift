@@ -57,6 +57,7 @@ struct RootTabView: View {
     @State private var forceExpandDock = false
     @State private var forceExpandDockTask: Task<Void, Never>?
     @State private var musicDragProgress: CGFloat = 0
+    @State private var stableViewportSize: CGSize = .zero
     @Namespace private var musicPlayerNS
 
     static let musicTabId = 3
@@ -123,9 +124,30 @@ struct RootTabView: View {
         _previousTab = State(initialValue: initial)
         _mountedTabs = State(initialValue: [initial])
     }
+    private func updateStableViewportSize(_ size: CGSize) {
+        guard size.width > 1, size.height > 1 else { return }
+        if abs(stableViewportSize.width - size.width) > 0.5 || abs(stableViewportSize.height - size.height) > 0.5 {
+            stableViewportSize = size
+        }
+    }
+
     var body: some View {
-        GeometryReader { geo in
-            let metrics = LayoutMetrics(width: geo.size.width, height: geo.size.height)
+        ZStack {
+            // Measure window viewport ignoring software keyboard so opening the keyboard never collapses
+            // `LayoutMetrics.height` below 740 pt and shrinks titles/cards/spacing on standard iPhones.
+            GeometryReader { stableGeo in
+                let measured = stableGeo.size
+                Color.clear
+                    .onAppear { updateStableViewportSize(measured) }
+                    .compatOnChange(of: measured) { updateStableViewportSize($0) }
+            }
+            .ignoresSafeArea(.keyboard)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+
+            GeometryReader { geo in
+                let viewport = LayoutMetrics.resolveViewportSize(stable: stableViewportSize, fallback: geo.size)
+                let metrics = LayoutMetrics(width: viewport.width, height: viewport.height)
             let navItems = Self.visibleItems(showMusic: gate.showMusicTab, showNovel: gate.showNovelTab)
             let useNativeLiquidTabBar: Bool = {
                 #if compiler(>=6.2)
@@ -273,6 +295,7 @@ struct RootTabView: View {
             }
             .environment(\.layoutMetrics, metrics)
             .animation(DS.motion(DS.continuityExpand, reduce: reduceMotion), value: playerExpanded)
+            }
         }
         .onAppear {
             Router.handler = { r in paths[tab].append(r) }

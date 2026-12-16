@@ -61,6 +61,18 @@ final class SiteCFTests: XCTestCase {
         XCTAssertTrue(CFDetect.isChallenge(status: 403, headers: ["cf-mitigated": "challenge"], body: page))
     }
 
+    func test429AndManagedChallengeDetection() {
+        let cf429Body = "<html><head><title>Error 1015</title></head><body>You are being rate limited by Cloudflare</body></html>"
+        XCTAssertTrue(CFDetect.isChallenge(status: 429, headers: ["Server": "cloudflare"], body: cf429Body))
+        XCTAssertTrue(CFDetect.isChallenge(status: 429, headers: [:], body: "<html><body>cloudflare challenge-platform</body></html>"))
+        XCTAssertFalse(CFDetect.isChallenge(status: 429, headers: ["Server": "nginx"], body: "Too Many Requests"))
+
+        let zh200 = "<html><head><title>请稍候…</title></head><body>loading</body></html>"
+        XCTAssertTrue(CFDetect.isChallenge(status: 200, headers: [:], body: zh200))
+        XCTAssertTrue(CFDetect.isChallenge(status: 200, headers: [:], body: "<html><body><script>window._cf_chl_opt={cvId:'3'}</script></body></html>"))
+        XCTAssertTrue(CFDetect.isChallenge(status: 403, headers: ["CF-Mitigated": " challenge "], body: ""))
+    }
+
     // MARK: verify verdict (sheet must not auto-close on a localized interstitial)
 
     func testVerdictWaitsOnLocalizedChallengeAndNeedsClearance() {

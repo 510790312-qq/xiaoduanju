@@ -126,7 +126,7 @@ fun EmptyState(title: String, modifier: Modifier = Modifier, note: String? = nul
 
 @Composable
 fun ErrorState(message: String, modifier: Modifier = Modifier, note: String? = null, retryText: String? = "重试", onRetry: () -> Unit = {}) =
-    StateBlock(message, note, Icons.Rounded.CloudOff, retryText, onRetry, modifier)
+    StateBlock(message, note, Icons.Rounded.CloudOff, retryText, { SiteVerifyHost.clearCooldown(); onRetry() }, modifier)
 
 @Composable
 private fun StateBlock(title: String, note: String?, icon: ImageVector, actionText: String?, onAction: () -> Unit, modifier: Modifier) {
@@ -150,7 +150,7 @@ fun GlassPullToRefresh(isRefreshing: Boolean, onRefresh: () -> Unit, modifier: M
     val state = rememberPullToRefreshState()
     PullToRefreshBox(
         isRefreshing = isRefreshing,
-        onRefresh = onRefresh,
+        onRefresh = { SiteVerifyHost.clearCooldown(); onRefresh() },
         modifier = modifier,
         state = state,
         indicator = {

@@ -52,6 +52,7 @@ final class PluginTests: XCTestCase {
         PluginNet.testProtocolClasses = nil
         NetGuard.resolverOverride = nil
         PluginDomainAuthorizer.resetForTesting()
+        PluginVerifyHost.resetForTesting()
         super.tearDown()
     }
 
@@ -1325,5 +1326,156 @@ final class PluginTests: XCTestCase {
         let flvStream = try XCTUnwrap(flvResolved.streams.first)
         XCTAssertEqual(flvStream.format, "video/x-flv")
         XCTAssertEqual(MediaContainer.of(URL(string: flvStream.url)!, stream: flvStream), .ffmpeg)
+    }
+
+    // MARK: Cloudflare visible verification
+
+    func testPluginCFRequiredErrorProducesVerifyTarget() throws {
+        let pluginID = "com.test.cfplugin"
+        let url = URL(string: "https://example.com/list?page=1&sort=new")!
+        let encoded = PluginCF.encodeRequiredTarget(pluginID: pluginID, url: url)
+        let err: Error = PluginError.runtime(code: "E_CF_REQUIRED", message: encoded)
+
+        let target = try XCTUnwrap(err.verifyTarget)
+        XCTAssertEqual(target.source, .plugin(pluginID))
+        XCTAssertEqual(target.url, url.absoluteString)
+        XCTAssertEqual(err.localizedDescription, "站点需要 Cloudflare 验证。点「去验证」完成一次后重试。")
+
+        // Malformed or non-CF errors must not produce a verifyTarget.
+        XCTAssertNil(PluginError.runtime(code: "E_CF_REQUIRED", message: "https://example.com/no-id").verifyTarget)
+        XCTAssertNil(PluginError.runtime(code: "E_CF_REQUIRED", message: "|https://example.com/").verifyTarget)
+        XCTAssertNil(PluginError.runtime(code: "E_CF_REQUIRED", message: "\(pluginID)|javascript:alert(1)").verifyTarget)
+        XCTAssertNil(PluginError.runtime(code: "E_NETWORK", message: encoded).verifyTarget)
+    }
+
+    func testPluginCFVisibleVerificationFlowAndRetry() async throws {
+        let verifiedUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Verified/1.0"
+        let challengeBody = Data("<html><head><title>请稍候…</title></head><body><script>window._cf_chl_opt={cvId:'3'}</script></body></html>".utf8)
+        let challengeHeaders = ["content-type": "text/html; charset=utf-8", "server": "cloudflare", "cf-mitigated": "challenge"]
+        var seenRequests: [URLRequest] = []
+
+        PluginFixtures.responder = { req in
+            seenRequests.append(req)
+            let cookie = req.value(forHTTPHeaderField: "Cookie") ?? ""
+            let ua = req.value(forHTTPHeaderField: "User-Agent") ?? ""
+            if cookie.contains("cf_clearance=passed-token") && ua == verifiedUA {
+                return PluginFixtures.Reply(status: 200, headers: ["content-type": "text/html; charset=utf-8"], body: Data("ok:\(req.url?.host ?? "")".utf8))
+            }
+            return PluginFixtures.Reply(status: 403, headers: challengeHeaders, body: challengeBody)
+        }
+
+        var verifyCalls: [(String, String)] = []
+        var shouldApprove = true
+        PluginVerifyHost.testHandler = { ctx, url in
+            verifyCalls.append((ctx.id, url.absoluteString))
+            guard shouldApprove else { return false }
+            if let host = url.host,
+               let cookie = HTTPCookie(properties: [
+                   .domain: "." + host,
+                   .path: "/",
+                   .name: "cf_clearance",
+                   .value: "passed-token",
+                   .secure: "TRUE",
+                   .expires: Date().addingTimeInterval(3600),
+               ]) {
+                ctx.net.jar.add([cookie])
+            }
+            ctx.learnedUA = verifiedUA
+            return true
+        }
+
+        // 1. Plugin WITH permissions.cloudflare: true triggers visible verification and retries with learned UA + cookie.
+        let withCFManifest = try PluginManifest.decode(try JSONSerialization.data(withJSONObject: [
+            "schema": 1, "id": "com.test.cf.yes", "name": "CFYes", "version": "1.0.0",
+            "author": ["name": "t"], "type": "comic", "adult": false, "minAppVersion": "1.5",
+            "entry": "main.js",
+            "permissions": ["http": ["cf.example.com"], "cloudflare": true],
+            "capabilities": ["detail", "pages"],
+        ]))
+        let pYes = try instance(manifest: withCFManifest)
+        defer { pYes.shutdown() }
+        let yesBody = try await pYes.evalForTest("(async () => (await host.http.get('https://cf.example.com/feed')).body)()")
+        XCTAssertEqual(yesBody as? String, "ok:cf.example.com")
+        XCTAssertEqual(verifyCalls.count, 1)
+        XCTAssertEqual(verifyCalls[0].0, "com.test.cf.yes")
+        XCTAssertEqual(verifyCalls[0].1, "https://cf.example.com/feed")
+        XCTAssertEqual(seenRequests.last?.value(forHTTPHeaderField: "User-Agent"), verifiedUA)
+        XCTAssertTrue(seenRequests.last?.value(forHTTPHeaderField: "Cookie")?.contains("cf_clearance=passed-token") == true)
+
+        // 2. Plugin WITHOUT permissions.cloudflare (omitted) STILL gets visible user verification on authorized httpDomains.
+        let withoutCFManifest = Self.manifest(id: "com.test.cf.omitted", http: ["nocf.example.com"])
+        XCTAssertFalse(withoutCFManifest.allowsCF)
+        let pOmitted = try instance(manifest: withoutCFManifest)
+        defer { pOmitted.shutdown() }
+        let omittedBody = try await pOmitted.evalForTest("(async () => (await host.http.get('https://nocf.example.com/list')).body)()")
+        XCTAssertEqual(omittedBody as? String, "ok:nocf.example.com")
+        XCTAssertEqual(verifyCalls.count, 2)
+        XCTAssertEqual(verifyCalls[1].0, "com.test.cf.omitted")
+
+        // 3. Explicit cloudflare: "off" skips verification and returns the raw challenge response.
+        let offManifest = Self.manifest(id: "com.test.cf.off", http: ["off.example.com"])
+        let pOff = try instance(manifest: offManifest)
+        defer { pOff.shutdown() }
+        let offStatus = try await pOff.evalForTest("(async () => (await host.http.get('https://off.example.com/raw', { cloudflare: 'off' })).status)()")
+        XCTAssertEqual(offStatus as? Int, 403)
+        XCTAssertEqual(verifyCalls.count, 2, "cloudflare:'off' must not invoke PluginVerifyHost")
+
+        // 4. Cancelled verification throws E_CF_REQUIRED with valid verifyTarget, activates cooldown, and clearCooldown resets it.
+        shouldApprove = false
+        let cancelID = "com.test.cf.cancel"
+        let pCancel = try instance(manifest: Self.manifest(id: cancelID, http: ["cancel.example.com"]))
+        defer { pCancel.shutdown() }
+        do {
+            _ = try await pCancel.evalForTest("(async () => (await host.http.get('https://cancel.example.com/home')).body)()")
+            XCTFail("expected E_CF_REQUIRED")
+        } catch {
+            XCTAssertEqual(code(error), "E_CF_REQUIRED")
+            let target = try XCTUnwrap(error.verifyTarget)
+            XCTAssertEqual(target.source, .plugin(cancelID))
+            XCTAssertEqual(target.url, "https://cancel.example.com/home")
+        }
+        XCTAssertEqual(verifyCalls.count, 3)
+
+        // Immediate retry hits 15s cancel cooldown without re-opening the verification UI.
+        await expectCode("E_CF_REQUIRED") {
+            try await pCancel.evalForTest("(async () => (await host.http.get('https://cancel.example.com/home')).body)()")
+        }
+        XCTAssertEqual(verifyCalls.count, 3, "cancel cooldown must prevent immediate popup storm")
+
+        // Clearing cooldown (e.g. user taps 重试 / 去验证) allows prompting again and succeeding.
+        await MainActor.run { PluginVerifyHost.shared.clearCooldown(for: cancelID) }
+        shouldApprove = true
+        let recovered = try await pCancel.evalForTest("(async () => (await host.http.get('https://cancel.example.com/home')).body)()")
+        XCTAssertEqual(recovered as? String, "ok:cancel.example.com")
+        XCTAssertEqual(verifyCalls.count, 4)
+    }
+
+    func testPluginCFFilterAllowedCookiesUnpartitionsAndScopes() throws {
+        var partitionedProps: [HTTPCookiePropertyKey: Any] = [
+            .domain: ".example.com",
+            .path: "/",
+            .name: "cf_clearance",
+            .value: "chip-token",
+            .secure: "TRUE",
+            .expires: Date().addingTimeInterval(3600),
+        ]
+        partitionedProps[HTTPCookiePropertyKey("StoragePartition")] = "https://www.example.com"
+        let apexClearance = try XCTUnwrap(HTTPCookie(properties: partitionedProps))
+        let exactHostCookie = try XCTUnwrap(HTTPCookie(properties: [
+            .domain: "www.example.com", .path: "/", .name: "sid", .value: "1",
+        ]))
+        let thirdPartyCookie = try XCTUnwrap(HTTPCookie(properties: [
+            .domain: ".evil.test", .path: "/", .name: "track", .value: "bad",
+        ]))
+        let cfHostCookie = try XCTUnwrap(HTTPCookie(properties: [
+            .domain: ".cloudflare.com", .path: "/", .name: "__cf_bm", .value: "x",
+        ]))
+        let filtered = PluginCF.filterAllowedCookies(
+            [apexClearance, exactHostCookie, thirdPartyCookie, cfHostCookie],
+            domains: ["www.example.com"]
+        )
+        XCTAssertEqual(Set(filtered.map(\.name)), ["cf_clearance", "sid"])
+        let clearance = try XCTUnwrap(filtered.first { $0.name == "cf_clearance" })
+        XCTAssertNil(clearance.properties?[HTTPCookiePropertyKey("StoragePartition")])
     }
 }

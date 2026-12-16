@@ -236,6 +236,7 @@ class PluginStore(private val ctx: Context,
         capsCache.remove(id)
         extraDomainsCache.remove(id)
         app.iduanju.ui.components.DomainAuthHost.clearDenials(id)
+        app.iduanju.ui.components.SiteVerifyHost.clearCooldown()
         File(root, id).deleteRecursively()
         onMainSync {
             plugins.removeAll { it.id == id }
@@ -254,6 +255,7 @@ class PluginStore(private val ctx: Context,
         val dir = File(root, id)
         runCatching { File(dir, "cookies.json").delete() }
         runCatching { File(dir, "storage.json").delete() }
+        app.iduanju.ui.components.SiteVerifyHost.clearCooldown()
         onMainSync {
             app.iduanju.data.Catalog.invalidatePlugin(id)
             app.iduanju.ui.home.PluginEditorialCache.invalidate(id)

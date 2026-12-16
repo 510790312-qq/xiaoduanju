@@ -535,6 +535,82 @@ delete globalThis.__host;
 
 const DEFAULT_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15";
 
+const CF_CHALLENGE_TITLES: &[&str] = &[
+    "just a moment",
+    "请稍候",
+    "請稍候",
+    "attention required",
+    "please wait",
+    "un instant",
+    "einen moment",
+    "しばらくお待ちください",
+    "잠시만 기다리",
+];
+
+fn prefix_chars(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        Some((idx, _)) => &s[..idx],
+        None => s,
+    }
+}
+
+fn extract_html_title(html: &str) -> &str {
+    static TITLE_RE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+        regex::Regex::new(r"(?i)<title[^>]*>([^<]*)</title>").expect("valid title regex")
+    });
+    TITLE_RE
+        .captures(prefix_chars(html, 20_000))
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().trim())
+        .unwrap_or("")
+}
+
+pub fn is_cloudflare_challenge_title(title: &str) -> bool {
+    let lower = title.to_lowercase();
+    CF_CHALLENGE_TITLES.iter().any(|t| lower.contains(t))
+}
+
+/// Mirrors iOS/Android `CFDetect.isChallenge`: detects Cloudflare interstitial / managed challenges
+/// while ignoring real content pages that merely embed Cloudflare scripts.
+pub fn is_cloudflare_challenge(status: u16, headers: &HashMap<String, String>, body: &str) -> bool {
+    let header_ci = |name: &str| -> Option<&str> {
+        headers
+            .get(name)
+            .or_else(|| {
+                headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| v)
+            })
+            .map(|s| s.as_str())
+    };
+    if header_ci("cf-mitigated")
+        .map(|v| v.to_ascii_lowercase().contains("challenge"))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    if is_cloudflare_challenge_title(extract_html_title(body)) {
+        return true;
+    }
+    let head = prefix_chars(body, 8_000).to_lowercase();
+    if head.contains("window._cf_chl_opt")
+        || head.contains("cf_chl_opt")
+        || head.contains("id=\"challenge-form\"")
+        || head.contains("cf-browser-verification")
+        || head.contains("id=\"challenge-stage\"")
+    {
+        return true;
+    }
+    let cf_server = header_ci("server")
+        .map(|v| v.to_ascii_lowercase().contains("cloudflare"))
+        .unwrap_or(false);
+    if matches!(status, 403 | 503 | 429) && (cf_server || head.contains("cloudflare")) {
+        return body.chars().take(30_000).count() < 30_000 || head.contains("challenge-platform");
+    }
+    false
+}
+
 pub type LogSink = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
 struct HostBridgeState {
@@ -1011,6 +1087,12 @@ impl HostBridgeState {
             .and_then(|v| v.as_str())
             .unwrap_or("text")
             .to_string();
+        let cf_mode = a
+            .get("cloudflare")
+            .and_then(|v| v.as_str())
+            .unwrap_or("auto")
+            .trim()
+            .to_ascii_lowercase();
         let policy = self.policy.clone();
         let share_rules = self
             .plugin
@@ -1148,16 +1230,21 @@ impl HostBridgeState {
 
                 let final_url = resp.url().to_string();
                 let mut resp_headers = serde_json::Map::new();
+                let mut header_map: HashMap<String, String> = HashMap::new();
                 for (k, v) in resp.headers() {
                     if let Ok(vs) = v.to_str() {
                         let kl = k.as_str().to_ascii_lowercase();
                         if kl == "set-cookie" {
                             if let Some(Value::String(prev)) = resp_headers.get(&kl) {
-                                resp_headers.insert(kl, json!(format!("{}\n{}", prev, vs)));
+                                let joined = format!("{}\n{}", prev, vs);
+                                header_map.insert(kl.clone(), joined.clone());
+                                resp_headers.insert(kl, json!(joined));
                             } else {
+                                header_map.insert(kl.clone(), vs.to_string());
                                 resp_headers.insert(kl, json!(vs));
                             }
                         } else {
+                            header_map.insert(kl.clone(), vs.to_string());
                             resp_headers.insert(kl, json!(vs));
                         }
                     }
@@ -1183,10 +1270,41 @@ impl HostBridgeState {
                         started.elapsed().as_millis()
                     ),
                 );
+                let body_text_for_cf = if response_type != "base64"
+                    || header_map
+                        .get("content-type")
+                        .map(|ct| ct.to_ascii_lowercase().contains("html"))
+                        .unwrap_or(false)
+                {
+                    String::from_utf8_lossy(&bytes).into_owned()
+                } else {
+                    String::new()
+                };
+                if cf_mode != "off" && is_cloudflare_challenge(status, &header_map, &body_text_for_cf) {
+                    (sink)(
+                        &plugin_id,
+                        "WARN",
+                        &format!(
+                            "⚠ Cloudflare 人机验证拦截: {} (HTTP {})",
+                            final_url, status
+                        ),
+                    );
+                    return (
+                        Err((
+                            "E_CF_REQUIRED".to_string(),
+                            format!(
+                                "站点触发 Cloudflare 人机验证（{}），请在浏览器完成验证后通过插件「Cookie 导入」同步会话重试",
+                                final_url
+                            ),
+                        )),
+                        cookies_local,
+                        dirty,
+                    );
+                }
                 let body_val = match response_type.as_str() {
                     "json" => serde_json::from_slice(&bytes).unwrap_or(Value::Null),
                     "base64" => json!(encode_bytes(&bytes, Some("base64")).unwrap_or_default()),
-                    _ => json!(String::from_utf8_lossy(&bytes).into_owned()),
+                    _ => json!(body_text_for_cf),
                 };
                 return (
                     Ok(json!({
@@ -1438,4 +1556,125 @@ fn extract_js_error<'js>(ctx: &rquickjs::Ctx<'js>, err: rquickjs::Error) -> (Str
         return (code, msg);
     }
     ("E_INTERNAL".to_string(), format!("{}", err))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hdrs(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn detects_cf_mitigated_header_case_insensitively() {
+        assert!(is_cloudflare_challenge(
+            403,
+            &hdrs(&[("CF-Mitigated", "challenge")]),
+            "<html></html>"
+        ));
+        assert!(is_cloudflare_challenge(
+            200,
+            &hdrs(&[("cf-mitigated", "Challenge")]),
+            ""
+        ));
+    }
+
+    #[test]
+    fn detects_english_and_chinese_challenge_titles() {
+        assert!(is_cloudflare_challenge(
+            503,
+            &hdrs(&[("server", "cloudflare")]),
+            "<html><head><title>Just a moment...</title></head></html>"
+        ));
+        assert!(is_cloudflare_challenge(
+            200,
+            &hdrs(&[]),
+            "<html><head><title>请稍候…</title></head></html>"
+        ));
+        assert!(is_cloudflare_challenge(
+            200,
+            &hdrs(&[]),
+            "<html><head><title>請稍候…</title></head></html>"
+        ));
+        assert!(is_cloudflare_challenge(
+            403,
+            &hdrs(&[("Server", "cloudflare")]),
+            "<html><head><title>Attention Required! | Cloudflare</title></head></html>"
+        ));
+    }
+
+    #[test]
+    fn detects_cf_challenge_dom_and_script_markers_on_200() {
+        assert!(is_cloudflare_challenge(
+            200,
+            &hdrs(&[]),
+            "<html><script>window._cf_chl_opt={cvId:'3'};</script></html>"
+        ));
+        assert!(is_cloudflare_challenge(
+            200,
+            &hdrs(&[]),
+            "<html><script>var a = cf_chl_opt;</script></html>"
+        ));
+        assert!(is_cloudflare_challenge(
+            200,
+            &hdrs(&[]),
+            "<html><body><form id=\"challenge-form\"></form></body></html>"
+        ));
+        assert!(is_cloudflare_challenge(
+            200,
+            &hdrs(&[]),
+            "<html><div class=\"cf-browser-verification\"></div></html>"
+        ));
+        assert!(is_cloudflare_challenge(
+            200,
+            &hdrs(&[]),
+            "<html><div id=\"challenge-stage\"></div></html>"
+        ));
+    }
+
+    #[test]
+    fn detects_403_503_429_with_cloudflare_server_or_body() {
+        assert!(is_cloudflare_challenge(
+            403,
+            &hdrs(&[("server", "cloudflare")]),
+            "<html><body>Access denied</body></html>"
+        ));
+        assert!(is_cloudflare_challenge(
+            503,
+            &hdrs(&[]),
+            "<html><body>Service temporarily unavailable by Cloudflare</body></html>"
+        ));
+        assert!(is_cloudflare_challenge(
+            429,
+            &hdrs(&[("Server", "cloudflare")]),
+            "<html><body>Too Many Requests</body></html>"
+        ));
+    }
+
+    #[test]
+    fn ignores_real_content_pages_and_non_cf_errors() {
+        let real_page = format!(
+            "<html><head><title>视频首页</title></head><body>{}<script src=\"/cdn-cgi/challenge-platform/scripts/jsd/main.js\"></script></body></html>",
+            "<div class=\"card\">片单</div>".repeat(50)
+        );
+        assert!(!is_cloudflare_challenge(
+            200,
+            &hdrs(&[("server", "cloudflare")]),
+            &real_page
+        ));
+        assert!(!is_cloudflare_challenge(502, &hdrs(&[]), "Bad gateway"));
+        let large_soft_block = format!(
+            "<html><head><title>列表页</title></head><body>{}</body></html>",
+            "<div>正常中文内容卡片</div>".repeat(3000)
+        );
+        assert!(!is_cloudflare_challenge(
+            403,
+            &hdrs(&[("server", "cloudflare")]),
+            &large_soft_block
+        ));
+    }
 }

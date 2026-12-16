@@ -606,7 +606,11 @@ private struct HomeBoardSection: View {
                             Text(e.verifyTarget != nil ? "需要站点验证" : "加载失败").dsFont(13, relativeTo: .footnote).foregroundStyle(STVTheme.secondary)
                             Spacer(minLength: 0)
                             if let t = e.verifyTarget { Button { verify = t } label: { MiniButtonLabel(title: "去验证") } }
-                            Button { feed.load(force: true) } label: { MiniButtonLabel(title: "重试") }
+                            Button {
+                                CFSolver.shared.resetCooldown()
+                                PluginVerifyHost.shared.clearCooldown(for: e.verifyTarget?.source.pluginID)
+                                feed.load(force: true)
+                            } label: { MiniButtonLabel(title: "重试") }
                         }
                         .buttonStyle(PressScale())
                         .padding(.horizontal, layout.pagePadding)
@@ -634,7 +638,12 @@ private struct HomeBoardSection: View {
             }
         }
         .onAppear { feed.load() }
-        .sheet(item: $verify) { t in SiteVerifySheet(target: t, onDone: reloadAll) }
+        .sheet(item: $verify) { t in
+            SiteVerifySheet(target: t) {
+                if let pid = t.source.pluginID { PluginVerifyHost.shared.clearCooldown(for: pid) }
+                reloadAll()
+            }
+        }
     }
 }
 

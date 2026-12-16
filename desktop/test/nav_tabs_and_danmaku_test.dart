@@ -267,5 +267,73 @@ void main() {
       expect(timeline.entries.map((e) => e.text), ['手动切集第三集弹幕']);
       expect(timeline.entries.first.lane, 0);
     });
+
+    test('resolveCompletedAutoNextIndex advances deterministically without double-fire', () {
+      expect(
+        AppController.resolveCompletedAutoNextIndex(
+          completed: true,
+          openingVideo: false,
+          advancingFromCompletion: false,
+          isPlayingLive: false,
+          autoNextEpisode: true,
+          sleepTimerMode: 0,
+          activeEpisodeIndex: 0,
+          episodeCount: 3,
+        ),
+        1,
+      );
+      expect(
+        AppController.resolveCompletedAutoNextIndex(
+          completed: true,
+          openingVideo: false,
+          advancingFromCompletion: true,
+          isPlayingLive: false,
+          autoNextEpisode: true,
+          sleepTimerMode: 0,
+          activeEpisodeIndex: 0,
+          episodeCount: 3,
+        ),
+        isNull,
+      );
+      expect(
+        AppController.resolveCompletedAutoNextIndex(
+          completed: true,
+          openingVideo: false,
+          advancingFromCompletion: false,
+          isPlayingLive: false,
+          autoNextEpisode: true,
+          sleepTimerMode: -1,
+          activeEpisodeIndex: 0,
+          episodeCount: 3,
+        ),
+        isNull,
+      );
+      expect(
+        AppController.resolveCompletedAutoNextIndex(
+          completed: true,
+          openingVideo: false,
+          advancingFromCompletion: false,
+          isPlayingLive: false,
+          autoNextEpisode: true,
+          sleepTimerMode: 0,
+          activeEpisodeIndex: 2,
+          episodeCount: 3,
+        ),
+        isNull,
+      );
+      expect(
+        AppController.resolveCompletedAutoNextIndex(
+          completed: true,
+          openingVideo: false,
+          advancingFromCompletion: false,
+          isPlayingLive: true,
+          autoNextEpisode: true,
+          sleepTimerMode: 0,
+          activeEpisodeIndex: 0,
+          episodeCount: 3,
+        ),
+        isNull,
+      );
+    });
   });
 }

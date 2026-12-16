@@ -1000,9 +1000,13 @@ struct DramaDetailView: View {
             if let sourcesError {
                 Text(sourcesError).dsFont(13, relativeTo: .footnote).foregroundStyle(STVTheme.secondary).padding(.horizontal, 20)
                 if let t = sourcesVerify {
-                    Button { verifySheet = t } label: { PillButtonLabel(title: "去验证", small: true) }.buttonStyle(PressScale())
-                        .padding(.horizontal, 20).padding(.top, 10)
-                        .sheet(item: $verifySheet) { t in SiteVerifySheet(target: t, onDone: retrySources) }
+                    HStack(spacing: 10) {
+                        Button { verifySheet = t } label: { PillButtonLabel(title: "去验证", small: true) }
+                        Button { retrySources() } label: { MiniButtonLabel(title: "重试") }
+                    }
+                    .buttonStyle(PressScale())
+                    .padding(.horizontal, 20).padding(.top, 10)
+                    .sheet(item: $verifySheet) { t in SiteVerifySheet(target: t, onDone: retrySources) }
                 }
             } else {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
@@ -1047,6 +1051,8 @@ struct DramaDetailView: View {
 
     private func retrySources() {
         guard let d = detail else { return }
+        CFSolver.shared.resetCooldown()
+        if let pid = series.source.pluginID { PluginVerifyHost.shared.clearCooldown(for: pid) }
         sourcesError = nil
         sourcesVerify = nil
         Task { await loadSources(d) }

@@ -7,7 +7,7 @@ import WebKit
 struct VerifyTarget: Identifiable, Hashable {
     let source: DramaSource
     let url: String
-    var id: String { url }
+    var id: String { "\(source.rawValue)|\(url)" }
 }
 
 struct SiteVerifySheet: View {
@@ -25,6 +25,24 @@ struct SiteVerifySheet: View {
     private var host: String { URL(string: target.url)?.host ?? "" }
 
     var body: some View {
+        if let pid = target.source.pluginID, let url = URL(string: target.url) {
+            PluginVerifySheet(
+                pluginID: pid,
+                url: url,
+                allowOAuthRedirects: false,
+                autoCloseOnPass: true,
+                onDone: {
+                    PluginVerifyHost.shared.clearCooldown(for: pid)
+                    onDone()
+                }
+            )
+            .presentationDetents([.large])
+        } else {
+            siteSheetBody
+        }
+    }
+
+    private var siteSheetBody: some View {
         DSSheet("\(target.source.label) 站点验证") {
             VStack(spacing: 10) {
                 HStack(alignment: .top, spacing: 10) {
@@ -138,7 +156,7 @@ extension CFCookies {
         for c in HTTPCookieStorage.shared.cookies ?? [] where isSiteCookie(c) { HTTPCookieStorage.shared.deleteCookie(c) }
         let store = WKWebsiteDataStore.default().httpCookieStore
         for c in await store.allCookies() where isSiteCookie(c) { await store.deleteCookie(c) }
-        for s in Sites.all + [.huangguo] { SiteUA.clear(s) }
+        for s in Sites.all + DramaSource.builtins { SiteUA.clear(s) }
         await SiteHTTP.shared.clearPreferred()
         await MissAVSite.shared.reset()
         SiteLog.add("已清除站点 cookie 与 UA")
@@ -204,6 +222,15 @@ private struct VerifyWebView: UIViewRepresentable {
 extension Error {
     /// Non-nil when the failure is a site interstitial the user can clear in `SiteVerifySheet`.
     var verifyTarget: VerifyTarget? {
-        (self as? SiteError)?.verification.map { VerifyTarget(source: $0.0, url: $0.1) }
+        if let v = (self as? SiteError)?.verification {
+            return VerifyTarget(source: v.0, url: v.1)
+        }
+        if let pluginErr = self as? PluginError,
+           case let .runtime(code, message) = pluginErr,
+           code == "E_CF_REQUIRED",
+           let decoded = PluginCF.decodeRequiredTarget(message) {
+            return VerifyTarget(source: .plugin(decoded.pluginID), url: decoded.url)
+        }
+        return nil
     }
 }

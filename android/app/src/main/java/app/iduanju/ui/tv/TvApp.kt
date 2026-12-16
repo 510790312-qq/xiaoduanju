@@ -107,6 +107,8 @@ private fun TvAppShell(m: TvAppModel) {
             TvOverlayLayer(m.overlays)
             TvToastView(m.toast)
             app.iduanju.update.UpdateDialog(app.iduanju.IdjApp.instance.updater)
+            app.iduanju.ui.components.SiteVerifyHostOverlay()
+            app.iduanju.ui.components.DomainAuthHostOverlay()
         }
     }
 }

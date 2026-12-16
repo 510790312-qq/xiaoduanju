@@ -19,6 +19,7 @@ class HuangguoCFTest {
     }
     @Test fun managedChallengeHeader() = assertNotNull(HuangguoClient.challengeError(page, 403, h("cf-mitigated" to "challenge"), "<html></html>"))
     @Test fun justAMoment503() = assertNotNull(HuangguoClient.challengeError(page, 503, h("server" to "cloudflare"), "<html><head><title>Just a moment...</title></head></html>"))
+    @Test fun rateLimited429Cloudflare() = assertNotNull(HuangguoClient.challengeError(page, 429, h("Server" to "cloudflare"), "<html><body>Too Many Requests - Cloudflare</body></html>"))
     @Test fun localizedTitle() = assertTrue(CFDetect.isChallenge(200, h(), "<title>请稍候…</title>"))
 
     @Test fun realPageWithCFScriptIsNotChallenge() {

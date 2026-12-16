@@ -913,6 +913,8 @@ extension PlaybackCoordinator {
 
     /// 重试 from the error card: start over with everything allowed again.
     func retry(_ i: Int) {
+        CFSolver.shared.resetCooldown()
+        if let pid = series.source.pluginID { PluginVerifyHost.shared.clearCooldown(for: pid) }
         attempts[i] = nil
         bypassProxy.remove(i)
         prepared[i] = nil

@@ -125,6 +125,8 @@ class PluginHost(
     @Volatile var onDomainPermissionRequired: ((String) -> Boolean)? = null
     /** Test hook: request → (status, headers, body). */
     @Volatile var fixture: ((String, String) -> Triple<Int, Map<String, String>, ByteArray>?)? = null
+    /** Snapshot of the most recent outgoing HTTP request headers (for verification in unit tests). */
+    @Volatile internal var lastRequestHeaders: Map<String, String> = emptyMap()
 
     fun currentExtraDomains(): List<String> = synchronized(extraDomainsSet) { extraDomainsSet.toList() }
     fun currentMediaPolicy(): DomainPolicy = mediaPolicy
@@ -502,13 +504,14 @@ class PluginHost(
         val direct = if (a.has("direct") && !a.isNull("direct")) a.optBoolean("direct", false) else manifest.prefersDirect
         val extraCookies = sanitizeCookieMap(a.optJSONObject("cookies"))
         val respType = a.optString("responseType", "text")
-        val cfMode = a.optString("cloudflare", "auto")
+        val cfMode = a.optString("cloudflare", "auto").trim().lowercase()
         var hops = 0; var m = method; var bd = body; var retriedCf = false
         if (extraCookies.isNotEmpty()) pendingExtraCookies.set(extraCookies)
         try {
         while (true) {
             rateLimit()
             val start = System.currentTimeMillis()
+            lastRequestHeaders = LinkedHashMap(headers)
             val (status, hdrs, data) = fixture?.invoke(m, url.toString()) ?: run {
                 val rb = Request.Builder().url(url)
                 headers.forEach { (k, v) -> rb.header(k, v) }
@@ -534,16 +537,17 @@ class PluginHost(
                 continue
             }
             val text = if (respType != "base64") decodeText(data, hdrs["content-type"]) else null
-            if (!retriedCf && cfMode != "off" && isCloudflareChallenge(status, hdrs, text)) {
+            if (!retriedCf && cfMode != "off" && app.iduanju.core.util.CFDetect.isChallenge(status, { k -> hdrs[k.lowercase()] }, text.orEmpty())) {
                 val handler = onVerifyRequired
-                if (manifest.cloudflare && handler != null) {
+                if (handler != null) {
                     log("⚠ ${url.host} 触发站点验证，等待用户完成验证")
                     if (handler(url.toString())) {
                         retriedCf = true
+                        headers.keys.removeAll { it.equals("user-agent", ignoreCase = true) }
                         headers["User-Agent"] = learnedUA ?: DEFAULT_UA
                         continue
                     }
-                    throw PluginException("E_CF_REQUIRED", "已取消站点验证")
+                    throw PluginException("E_CF_REQUIRED", "已取消站点验证（$url）")
                 }
             }
             val o = JSONObject().put("status", status).put("url", url.toString()).put("headers", JSONObject(hdrs))
@@ -557,16 +561,6 @@ class PluginHost(
         } finally {
             pendingExtraCookies.remove()
         }
-    }
-
-    private fun isCloudflareChallenge(status: Int, hdrs: Map<String, String>, text: String?): Boolean {
-        if (hdrs["cf-mitigated"]?.contains("challenge", ignoreCase = true) == true) return true
-        if (status != 403 && status != 503) return false
-        val body = text ?: return false
-        return body.contains("Just a moment", ignoreCase = true) ||
-            body.contains("cf-browser-verification", ignoreCase = true) ||
-            body.contains("cdn-cgi/challenge-platform", ignoreCase = true) ||
-            body.contains("Enable JavaScript and cookies to continue", ignoreCase = true)
     }
 
     private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20").replace("%7E", "~")

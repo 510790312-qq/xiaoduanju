@@ -1153,6 +1153,76 @@ import MediaPlayer
         XCTAssertEqual(co.current, 1)
         XCTAssertEqual(co.episodes[1].title, "CCTV-2")
     }
+
+    func testEpisodeSwitchOverlayNeverFlashesAutoAdvanceToastOrChrome() {
+        XCTAssertFalse(
+            EpisodeSwitchOverlayPolicy.shouldShowEpisodeToast(
+                isIOS18OrNewer: true,
+                isLive: false,
+                isChannelList: false,
+                isAutoAdvance: true,
+                hideEpisodeToast: false
+            ),
+            "iOS 18+ auto-advance must not flash center episode toast"
+        )
+        XCTAssertFalse(
+            EpisodeSwitchOverlayPolicy.shouldShowEpisodeToast(
+                isIOS18OrNewer: false,
+                isLive: false,
+                isChannelList: false,
+                isAutoAdvance: true,
+                hideEpisodeToast: false
+            ),
+            "iOS < 18 auto-advance must not flash center episode toast"
+        )
+        XCTAssertTrue(
+            EpisodeSwitchOverlayPolicy.shouldShowEpisodeToast(
+                isIOS18OrNewer: false,
+                isLive: false,
+                isChannelList: false,
+                isAutoAdvance: false,
+                hideEpisodeToast: false
+            )
+        )
+        XCTAssertFalse(
+            EpisodeSwitchOverlayPolicy.shouldShowEpisodeToast(
+                isIOS18OrNewer: true,
+                isLive: true,
+                isChannelList: true,
+                isAutoAdvance: false,
+                hideEpisodeToast: true
+            )
+        )
+        XCTAssertFalse(EpisodeSwitchOverlayPolicy.revealChromeOnEpisodeToast)
+    }
+
+    func testLayoutMetricsIgnoresKeyboardHeightCollapse() {
+        // Standard iPhone portrait viewport (393 x 759) collapses to 393 x 457 when the software keyboard appears.
+        let fullPhone = CGSize(width: 393, height: 759)
+        let withKeyboard = CGSize(width: 393, height: 457)
+        let resolved = LayoutMetrics.resolveViewportSize(stable: fullPhone, fallback: withKeyboard)
+        XCTAssertEqual(resolved.width, 393, accuracy: 0.5)
+        XCTAssertEqual(resolved.height, 759, accuracy: 0.5)
+        let metrics = LayoutMetrics(width: resolved.width, height: resolved.height)
+        XCTAssertGreaterThanOrEqual(metrics.height, 740, "keyboard collapse must not trigger < 740 short-viewport sizing")
+        XCTAssertFalse(metrics.isLandscape)
+
+        // Genuine rotation changes width, so fallback takes effect immediately without 1-frame lag.
+        let rotated = CGSize(width: 759, height: 393)
+        let afterRotate = LayoutMetrics.resolveViewportSize(stable: fullPhone, fallback: rotated)
+        XCTAssertEqual(afterRotate.width, 759, accuracy: 0.5)
+        XCTAssertEqual(afterRotate.height, 393, accuracy: 0.5)
+
+        // Unseeded stable size (first layout pass) falls back cleanly to live geometry.
+        let initial = LayoutMetrics.resolveViewportSize(stable: .zero, fallback: fullPhone)
+        XCTAssertEqual(initial, fullPhone)
+
+        // Genuinely short display (e.g. iPhone SE / folded Duo outer display) still reports < 740.
+        let foldedDuo = CGSize(width: 466, height: 678)
+        let foldedResolved = LayoutMetrics.resolveViewportSize(stable: foldedDuo, fallback: CGSize(width: 466, height: 380))
+        XCTAssertEqual(foldedResolved.height, 678, accuracy: 0.5)
+        XCTAssertLessThan(foldedResolved.height, 740)
+    }
 }
 
 @MainActor private final class TestPlayerEngine: PlayerEngine {

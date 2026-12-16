@@ -1012,9 +1012,7 @@ extension AppControllerSourcesExt on AppController {
       unawaited(_configureMpvProperties(useHardware: next.hardwareDecode));
     }
     if (autoNextChanged) {
-      if (!next.autoNextEpisode) {
-        unawaited(_clearQueuedNextEpisode(trimPlaylist: true));
-      } else if (hasActiveVideo && !floatingVideoActive && !isPlayingLive) {
+      if (next.autoNextEpisode && hasActiveVideo && !floatingVideoActive && !isPlayingLive) {
         _schedulePrebufferNextEpisodes(_playGen);
       }
     }

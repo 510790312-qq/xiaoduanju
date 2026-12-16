@@ -19,13 +19,13 @@ object CFDetect {
 
     /** [header] looks a response header up case-insensitively. */
     fun isChallenge(status: Int, header: (String) -> String?, body: String): Boolean {
-        if (header("cf-mitigated")?.lowercase() == "challenge") return true
+        if (header("cf-mitigated")?.lowercase()?.contains("challenge") == true) return true
         val head = body.take(8000).lowercase()
         if (isChallengeTitle(title(body))) return true
         if (head.contains("window._cf_chl_opt") || head.contains("cf_chl_opt") || head.contains("id=\"challenge-form\"")
             || head.contains("cf-browser-verification") || head.contains("id=\"challenge-stage\"")) return true
         val cfServer = header("server")?.lowercase()?.contains("cloudflare") == true
-        if ((status == 403 || status == 503) && (cfServer || head.contains("cloudflare"))) {
+        if ((status == 403 || status == 503 || status == 429) && (cfServer || head.contains("cloudflare"))) {
             // 403 with real cards is a soft block we can still parse; otherwise it needs the browser.
             return body.length < 30_000 || head.contains("challenge-platform")
         }

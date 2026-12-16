@@ -13,7 +13,6 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.C
-import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -25,7 +24,6 @@ import app.iduanju.BuildConfig
 import app.iduanju.IdjApp
 import app.iduanju.core.hongguo.HGEpisode
 import app.iduanju.core.hongguo.HGPlayLine
-import app.iduanju.core.hongguo.HGResolvedVideo
 import app.iduanju.core.hongguo.HGSeriesDetail
 import app.iduanju.core.hongguo.HGStream
 import app.iduanju.core.tvbox.Programme
@@ -272,17 +270,6 @@ class PlayerSession internal constructor(
     /** The centre transport stays hidden after an episode change until the user taps. */
     var centerSuppressed by mutableStateOf(false)
 
-    private data class QueuedEpisode(
-        val epIndex: Int,
-        val lineIndex: Int,
-        val episode: HGEpisode,
-        val playable: Playable,
-        val resolved: HGResolvedVideo?,
-        val stream: HGStream?,
-    )
-    private val queuedMeta = HashMap<Int, QueuedEpisode>()
-    private var pendingManualQueueSeek = false
-
     private var loadJob: Job? = null
     private var watchJob: Job? = null
     private var stallJob: Job? = null
@@ -361,17 +348,6 @@ class PlayerSession internal constructor(
             }
             if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) seekTick++
             wakePoll()
-        }
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            if (queued || !mediaReady) return
-            if (pendingManualQueueSeek) {
-                pendingManualQueueSeek = false
-                trimPlayedBeforeCurrent()
-                return
-            }
-            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-                onAutoMediaItemTransition(mediaItem)
-            }
         }
         override fun onVideoSizeChanged(size: VideoSize) {
             tags = TechTags.from(player, quality)
@@ -487,159 +463,11 @@ class PlayerSession internal constructor(
         if (index == epIndex && replay != null) { backToLive(); return }
         if (index == epIndex && error == null && mediaReady) return
         if (index !in episodes.indices) return
-        if (index == epIndex + 1 && isNextEpisodeQueued()) {
-            recordProgress(force = true)
-            seekToQueuedNext(index, episodes[index])
-            return
-        }
         recordProgress(force = true)
         moveTo(index)
     }
 
-    /** True when episode `epIndex + 1` is already queued as the immediate next MediaItem in ExoPlayer. */
-    fun isNextEpisodeQueued(): Boolean {
-        if (channelList || queued || fixture || !mediaReady) return false
-        val targetIndex = epIndex + 1
-        val nextEp = episodes.getOrNull(targetIndex) ?: return false
-        val nextItemIdx = player.currentMediaItemIndex + 1
-        if (nextItemIdx !in 0 until player.mediaItemCount) return false
-        return player.getMediaItemAt(nextItemIdx).mediaId == mediaIdFor(lineIndex, targetIndex, nextEp)
-    }
-
     private fun mediaIdFor(line: Int, index: Int, ep: HGEpisode): String = "ep:$line:$index:${ep.vid}"
-
-    private fun parseMediaId(mediaId: String?): Triple<Int, Int, String>? {
-        if (mediaId.isNullOrEmpty() || !mediaId.startsWith("ep:")) return null
-        val parts = mediaId.split(':', limit = 4)
-        if (parts.size != 4) return null
-        val line = parts[1].toIntOrNull() ?: return null
-        val index = parts[2].toIntOrNull() ?: return null
-        val vid = parts[3].takeIf { it.isNotEmpty() } ?: return null
-        return Triple(line, index, vid)
-    }
-
-    private fun canQueueNext(): Boolean =
-        !channelList && !queued && !fixture && !(tvPlayback && multiLine) && autoNext && sleepMode != -1 && mediaReady && detail != null
-
-    private fun trimQueuedAfterCurrent() {
-        if (queued) return
-        val cur = player.currentMediaItemIndex
-        val count = player.mediaItemCount
-        if (cur >= 0 && cur + 1 < count) {
-            player.removeMediaItems(cur + 1, count)
-        }
-        queuedMeta.keys.removeAll { it != epIndex }
-    }
-
-    private fun trimPlayedBeforeCurrent() {
-        if (queued) return
-        val cur = player.currentMediaItemIndex
-        if (cur > 0) {
-            player.removeMediaItems(0, cur)
-        }
-    }
-
-    private fun tryEnqueueNextEpisode(targetIndex: Int, ep: HGEpisode) {
-        if (!canQueueNext()) return
-        if (targetIndex != epIndex + 1) return
-        if (episodes.getOrNull(targetIndex)?.vid != ep.vid) return
-        val expectedId = mediaIdFor(lineIndex, targetIndex, ep)
-        val curIdx = player.currentMediaItemIndex
-        if (curIdx < 0) return
-        if (curIdx + 1 < player.mediaItemCount) {
-            if (player.getMediaItemAt(curIdx + 1).mediaId == expectedId) return
-            trimQueuedAfterCurrent()
-        }
-        val nextPlayable = EpisodeCache.peek(ep.vid) ?: return
-        if (nextPlayable.live) return
-        val resolved = EpisodeCache.peekResolved(ep)
-        val pickedStream = resolved?.streams?.firstOrNull { it.quality == nextPlayable.quality && it.codec == nextPlayable.codec }
-            ?: resolved?.streams?.firstOrNull { it.quality == nextPlayable.quality }
-        val nextSource = PlayerSources.create(ctx, nextPlayable, mediaId = expectedId)
-        queuedMeta[targetIndex] = QueuedEpisode(targetIndex, lineIndex, ep, nextPlayable, resolved, pickedStream)
-        player.addMediaSource(nextSource)
-    }
-
-    private fun applyQueuedEpisodeState(targetIndex: Int, nextEp: HGEpisode, seamless: Boolean, prevDurSec: Double) {
-        loadJob?.cancel(); watchJob?.cancel(); stallJob?.cancel(); prefetchJob?.cancel(); streamsJob?.cancel()
-        val meta = queuedMeta.remove(targetIndex)
-        queuedMeta.keys.removeAll { it <= targetIndex }
-        centerSuppressed = true
-        epIndex = targetIndex
-        watchedMs[0] = 0L
-        resetAttempts()
-        cutAt = -1L
-        ended = false
-        holding = false
-        holdLocked = false
-        error = null
-        status = ""
-        handoff = null
-        shade = false
-        firstFrame = true
-        mediaReady = true
-        loadedAt = System.currentTimeMillis()
-        startedAt = 0L
-
-        val resolved = meta?.resolved ?: EpisodeCache.peekResolved(nextEp)
-        val nextPlayable = meta?.playable ?: EpisodeCache.peek(nextEp.vid)
-        playable = nextPlayable
-        quality = nextPlayable?.quality ?: quality
-        streams = resolved?.streams.orEmpty()
-        stream = meta?.stream ?: resolved?.streams?.firstOrNull { it.quality == quality }
-        danmakuUrl = resolved?.danmaku
-        reused = nextPlayable?.let { it.hls || !it.uri.startsWith("/") } ?: true
-
-        CencStore.focus(nextPlayable?.uri?.takeIf { it.startsWith("$CENC_SCHEME://") }?.removePrefix("$CENC_SCHEME://"))
-        if (nextPlayable != null && !nextPlayable.uri.startsWith("$CENC_SCHEME://")) {
-            seekExtractor.setSource(nextPlayable.uri, nextPlayable.headers, nextPlayable.hls || channelList)
-        } else {
-            seekExtractor.setSource(null)
-        }
-        clock.reset()
-        val newDur = player.duration.takeIf { it > 0L } ?: ((nextEp.duration * 1000L).coerceAtLeast(0L))
-        clock.updateFromPlayer(
-            rawPosMs = player.currentPosition.coerceAtLeast(0L),
-            rawDurMs = newDur,
-            rawBufferedMs = player.bufferedPosition.coerceAtLeast(0L),
-            live = live,
-            buffering = player.playbackState == Player.STATE_BUFFERING,
-        )
-        previousEpisodeDurationSec = if (seamless) prevDurSec else 0.0
-        lastTransitionSeamless = seamless
-        transitionSeq++
-        tags = TechTags.from(player, quality)
-        prefetch(nextEp)
-        wakePoll()
-    }
-
-    private fun onAutoMediaItemTransition(mediaItem: MediaItem?) {
-        val parsed = parseMediaId(mediaItem?.mediaId) ?: return
-        val (targetLine, targetIndex, targetVid) = parsed
-        if (targetLine != lineIndex || targetIndex !in episodes.indices || targetIndex == epIndex) return
-        val nextEp = episodes[targetIndex]
-        if (nextEp.vid != targetVid) return
-
-        val prevIndex = epIndex
-        val prevEp = episode
-        val prevDurMs = clock.dur.takeIf { it > 0L } ?: ((prevEp?.duration ?: 0) * 1000L)
-        val prevDurSec = (prevDurMs / 1000.0).takeIf { it > 0.5 } ?: (prevEp?.duration?.toDouble()?.takeIf { it > 0.5 } ?: 0.0)
-        if (prevEp != null && prevIndex >= 0) {
-            recordEpisodeProgress(prevIndex, prevEp, prevDurMs, prevDurMs, force = true)
-        }
-        trimPlayedBeforeCurrent()
-        applyQueuedEpisodeState(targetIndex, nextEp, seamless = true, prevDurSec = prevDurSec)
-        recordEpisodeProgress(targetIndex, nextEp, 0L, clock.dur, force = false)
-    }
-
-    private fun seekToQueuedNext(targetIndex: Int, nextEp: HGEpisode) {
-        pendingManualQueueSeek = true
-        applyQueuedEpisodeState(targetIndex, nextEp, seamless = false, prevDurSec = 0.0)
-        player.seekToNextMediaItem()
-        if (player.playbackState == Player.STATE_IDLE) player.prepare()
-        if (inForeground()) player.play() else player.playWhenReady = false
-        trimPlayedBeforeCurrent()
-    }
 
     /** Live lists wrap around. */
     fun neighbour(step: Int): Int? {
@@ -656,17 +484,20 @@ class PlayerSession internal constructor(
     private fun fixtureStartIndex(startEp: Int): Int =
         if (seriesId.startsWith(PlayerFixture.TV_PREFIX)) episodes.indexOfFirst { it.ep == startEp }.coerceAtLeast(0) else startEp.coerceIn(0, 47)
 
-    private fun moveTo(index: Int, positionMs: Long? = null) {
+    private fun moveTo(
+        index: Int,
+        positionMs: Long? = null,
+        seamlessAuto: Boolean = false,
+        prevDurSec: Double = 0.0,
+    ) {
         val changingEp = epIndex >= 0 && epIndex != index
         if (changingEp) {
             centerSuppressed = true
-            previousEpisodeDurationSec = 0.0
-            lastTransitionSeamless = false
+            previousEpisodeDurationSec = if (seamlessAuto) prevDurSec else 0.0
+            lastTransitionSeamless = seamlessAuto
             transitionSeq++
         }
         val switching = epIndex >= 0
-        queuedMeta.clear()
-        pendingManualQueueSeek = false
         epIndex = index
         watchedMs[0] = 0L
         resetAttempts()
@@ -676,7 +507,7 @@ class PlayerSession internal constructor(
         replay = null
         holding = false
         holdLocked = false
-        load(positionMs = positionMs, switching = switching)
+        load(positionMs = positionMs, switching = switching, seamlessAuto = seamlessAuto)
     }
 
     // ── 回看 ────────────────────────────────────────────────────────────────────────────────────────────
@@ -796,7 +627,14 @@ class PlayerSession internal constructor(
         return if (sameEpisode && r.seconds > 3 && r.fraction < 0.95f) (r.seconds * 1000).toLong() else 0L
     }
 
-    private fun load(positionMs: Long?, forced: HGStream? = null, forceResolve: Boolean = false, forceSniff: Boolean = false, switching: Boolean = false) {
+    private fun load(
+        positionMs: Long?,
+        forced: HGStream? = null,
+        forceResolve: Boolean = false,
+        forceSniff: Boolean = false,
+        switching: Boolean = false,
+        seamlessAuto: Boolean = false,
+    ) {
         loadJob?.cancel(); watchJob?.cancel(); stallJob?.cancel(); prefetchJob?.cancel(); streamsJob?.cancel()
         val ep = episode ?: return
         EpisodeCache.abandon(ep.vid)
@@ -804,7 +642,7 @@ class PlayerSession internal constructor(
         steadyMs = 0L; stillMs = 0L
         error = null
         firstFrame = false
-        if (switching) shade = true
+        if (switching && !seamlessAuto) shade = true
         clock.reset()
         seekExtractor.setSource(null)
         // Pause instead of stop(): the decoder stays allocated and is reused for the next media.
@@ -830,6 +668,7 @@ class PlayerSession internal constructor(
                     play(ep, quick, startAt)
                     return@launch
                 }
+                if (switching) shade = true
                 status = if (live) "正在连接…" else "取流中…"
                 // Episode 1 of a 播完连刷推荐 drama is usually already prepared; fall back to a fresh resolve on any failure.
                 val prepared = if (useVidCache && forced == null && !forceResolve && !channelList) PlayerNextDrama.takePrepared(ep.vid)?.let { pre ->
@@ -875,8 +714,6 @@ class PlayerSession internal constructor(
         if (!p.uri.startsWith("$CENC_SCHEME://")) seekExtractor.setSource(p.uri, p.headers, p.hls || channelList)
         p.note?.let { android.util.Log.i("IDJ", "hls: $it") }
         CencStore.focus(p.uri.takeIf { it.startsWith("$CENC_SCHEME://") }?.removePrefix("$CENC_SCHEME://"))
-        queuedMeta.clear()
-        pendingManualQueueSeek = false
         val source = PlayerSources.create(ctx, p, mediaId = mediaIdFor(lineIndex, epIndex, ep))
         if (startAt > 0L) player.setMediaSource(source, startAt) else player.setMediaSource(source)
         mediaReady = true
@@ -915,7 +752,7 @@ class PlayerSession internal constructor(
         tags = TechTags.from(player, quality)
     }
 
-    /** Next episodes: resolved, opened and their first bytes local, plus gapless queue append & danmaku prefetch. */
+    /** Next episodes: resolved, opened and their first bytes local, plus danmaku prefetch. */
     private fun prefetch(ep: HGEpisode) {
         // resolving a TVBox episode may open a hidden page or run scripts: not while another one plays
         if (channelList || queued || fixture || (tvPlayback && multiLine) || app.iduanju.data.Catalog.isTVBox(seriesId) || !IdjApp.instance.settings.prefetchEnabled) return
@@ -938,7 +775,6 @@ class PlayerSession internal constructor(
                 EpisodeCache.peekResolved(nextEp)?.danmaku?.let { extUrl ->
                     DanmakuCache.prefetch(seriesId, nextEp.vid, extUrl, lan)
                 }
-                tryEnqueueNextEpisode(index + 1, nextEp)
             }
             if (!long && seriesId.all { it.isDigit() }) {
                 delay(4_500)
@@ -1135,21 +971,6 @@ class PlayerSession internal constructor(
         }
         // A late error of the previous episode while the next one is still being resolved.
         if (queued || !mediaReady) return
-        // If ExoPlayer already advanced to a queued item before failing, align session state to that episode.
-        parseMediaId(player.currentMediaItem?.mediaId)?.let { (line, targetIndex, targetVid) ->
-            if (line == lineIndex && targetIndex in episodes.indices && targetIndex != epIndex && episodes[targetIndex].vid == targetVid) {
-                val meta = queuedMeta.remove(targetIndex)
-                epIndex = targetIndex
-                playable = meta?.playable ?: EpisodeCache.peek(targetVid)
-                streams = meta?.resolved?.streams.orEmpty()
-                stream = meta?.stream
-                danmakuUrl = meta?.resolved?.danmaku
-                previousEpisodeDurationSec = 0.0
-                lastTransitionSeamless = false
-                transitionSeq++
-            }
-        }
-        trimQueuedAfterCurrent()
         android.util.Log.w("IDJ", "playback error ${e.errorCodeName}", e)
         if (live && e.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
             player.seekToDefaultPosition(); player.prepare(); return
@@ -1216,8 +1037,18 @@ class PlayerSession internal constructor(
         val n = episodes.size
         if (epIndex + 1 < n) {
             if (autoNext) {
-                handoff = episodes.getOrNull(epIndex + 1)?.vid?.let { EpisodeCache.peekFirstFrame(it) }
-                next()
+                val prevEp = episode
+                val prevDurMs = clock.dur.takeIf { it > 0L } ?: ((prevEp?.duration ?: 0) * 1000L)
+                val prevDurSec = (prevDurMs / 1000.0).takeIf { it > 0.5 }
+                    ?: (prevEp?.duration?.toDouble()?.takeIf { it > 0.5 } ?: 0.0)
+                if (prevEp != null && epIndex >= 0) {
+                    recordEpisodeProgress(epIndex, prevEp, prevDurMs, prevDurMs, force = true)
+                }
+                val nextIndex = epIndex + 1
+                val nextEp = episodes[nextIndex]
+                val preloaded = EpisodeCache.peek(nextEp.vid) != null
+                handoff = if (preloaded) null else EpisodeCache.peekFirstFrame(nextEp.vid)
+                moveTo(nextIndex, positionMs = 0L, seamlessAuto = true, prevDurSec = prevDurSec)
             }
         } else if (n > 0) {
             ended = true
@@ -1312,23 +1143,11 @@ class PlayerSession internal constructor(
     fun applyAutoNext(on: Boolean) {
         autoNext = on
         PlayerPrefs.setAutoNext(ctx, on)
-        if (!on) {
-            trimQueuedAfterCurrent()
-        } else if (canQueueNext()) {
-            val nextIdx = epIndex + 1
-            episodes.getOrNull(nextIdx)?.let { tryEnqueueNextEpisode(nextIdx, it) }
-        }
     }
 
     fun setSleep(mode: Int, quiet: Boolean = false) {
         sleepMode = mode
         sleepEndMs = if (mode > 0) System.currentTimeMillis() + mode * 60_000L else 0L
-        if (mode == -1) {
-            trimQueuedAfterCurrent()
-        } else if (canQueueNext()) {
-            val nextIdx = epIndex + 1
-            episodes.getOrNull(nextIdx)?.let { tryEnqueueNextEpisode(nextIdx, it) }
-        }
         wakePoll()
         if (!quiet) hint = when (mode) {
             0 -> "定时关闭：已取消"

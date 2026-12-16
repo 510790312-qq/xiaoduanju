@@ -29,7 +29,7 @@ extension DramaSource {
 
     /// Source whose mirrors include `host` (or a subdomain of one).
     static func site(forHost host: String) -> DramaSource? {
-        Sites.all.first { s in s.siteHosts.contains { CFCookies.domain($0, matches: host) } }
+        DramaSource.builtins.first { s in s.siteHosts.contains { CFCookies.domain($0, matches: host) } }
     }
 }
 
@@ -68,13 +68,13 @@ enum CFDetect {
         func header(_ name: String) -> String? {
             headers.first { ($0.key as? String)?.lowercased() == name }.map { "\($0.value)".lowercased() }
         }
-        if header("cf-mitigated") == "challenge" { return true }
+        if header("cf-mitigated")?.trimmingCharacters(in: .whitespacesAndNewlines) == "challenge" { return true }
         let head = String(body.prefix(8000)).lowercased()
         if isChallengeTitle(title(body)) { return true }
         if head.contains("window._cf_chl_opt") || head.contains("cf_chl_opt") || head.contains("id=\"challenge-form\"")
             || head.contains("cf-browser-verification") || head.contains("id=\"challenge-stage\"") { return true }
         let cfServer = header("server")?.contains("cloudflare") ?? false
-        if (status == 403 || status == 503), cfServer || head.contains("cloudflare") {
+        if (status == 403 || status == 503 || status == 429), cfServer || head.contains("cloudflare") {
             // 403 with real cards is a soft block we can still parse; otherwise needs the browser.
             return body.count < 30_000 || head.contains("challenge-platform")
         }
@@ -102,7 +102,7 @@ enum CFCookies {
     }
 
     static func isSiteCookie(_ c: HTTPCookie) -> Bool {
-        (Sites.all + [.huangguo]).contains { s in s.siteHosts.contains { domain(c.domain, matches: $0) || domain($0, matches: c.domain.trimmingCharacters(in: CharacterSet(charactersIn: "."))) } }
+        DramaSource.builtins.contains { s in s.siteHosts.contains { domain(c.domain, matches: $0) || domain($0, matches: c.domain.trimmingCharacters(in: CharacterSet(charactersIn: "."))) } }
     }
 
     /// Copy WebKit cookies into the URLSession jar (all site cookies, not just the verified host,
