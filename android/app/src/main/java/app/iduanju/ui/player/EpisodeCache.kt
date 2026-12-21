@@ -177,7 +177,7 @@ object EpisodeCache {
         if (s.key.isNotEmpty() && s.kind == HGStreamKind.mp4Cenc) return@withContext openCenc(vid, s)
         var kind = if (forceSniff) null else MediaKinds.guess(s.url, s.format, s.kind)
         val sniffed = kind == null
-        if (kind == null) kind = try { runInterruptible { MediaKinds.sniff(s.url, s.headers, s.lan, if (live) 3_000 else 4_000) } } catch (e: CancellationException) { throw e } catch (e: Exception) {
+        if (kind == null) kind = try { runInterruptible { MediaKinds.sniff(s.url, s.headers, s.lan, if (live) 2_500 else 2_500) } } catch (e: CancellationException) { throw e } catch (e: Exception) {
             android.util.Log.i("IDJ", "sniff failed: ${e.javaClass.simpleName}"); MediaKind.Progressive
         }
         if (kind == MediaKind.Hls && !live) {
@@ -293,13 +293,20 @@ object EpisodeCache {
         }
     }
 
+    /** Resolve + open only, no media bytes fetched: for TVBox detail pages, where pulling segment
+     *  bytes ahead of the player can consume/rotate a signed play token. */
+    suspend fun resolveOnly(ep: HGEpisode, prefer: String? = null) {
+        try { get(ep, prefer).await() } catch (e: CancellationException) { throw e } catch (e: Exception) { }
+    }
+
     /** Next-episode warm-up: resolved, opened, and its first bytes local. Cancelling stops the byte prefetch. */
     suspend fun warm(ep: HGEpisode, prefer: String? = null) {
         val p = try { get(ep, prefer).await() } catch (e: CancellationException) { throw e } catch (e: Exception) { return }
         val ctx = IdjApp.instance
         when {
             p.live || p.uri.startsWith("$CENC_SCHEME://") -> Unit
-            p.hls && p.uri.startsWith("/") -> firstSegments(p.uri).forEach { MediaHeadCache.warm(ctx, it, p.headers, 0L) }
+            p.hls && p.uri.startsWith("/") -> withContext(Dispatchers.IO) { firstSegments(p.uri) }
+                .forEach { MediaHeadCache.warm(ctx, it, p.headers, 0L) }
             p.kind == MediaKind.Progressive -> MediaHeadCache.warm(ctx, p.uri, p.headers, WARM_BYTES)
         }
     }
@@ -311,19 +318,10 @@ object EpisodeCache {
         if (p.uri.startsWith("$CENC_SCHEME://")) CencStore.get(p.uri.removePrefix("$CENC_SCHEME://"))?.prefetch(Long.MAX_VALUE)
     }
 
-    /** init segment + the first media segment of a local playlist. */
-    private fun firstSegments(path: String): List<String> = runCatching {
-        val out = ArrayList<String>(3)
-        File(path).useLines { lines ->
-            for (l in lines) {
-                val t = l.trim()
-                if (t.startsWith("#EXT-X-MAP:") || t.startsWith("#EXT-X-KEY:")) Regex("URI=\"([^\"]+)\"").find(t)?.let { out.add(it.groupValues[1]) }
-                else if (t.startsWith("#EXT-X-BYTERANGE")) return@useLines
-                else if (t.isNotEmpty() && !t.startsWith("#")) { out.add(t); return@useLines }
-            }
-        }
-        out.filter { it.startsWith("http", true) }
-    }.getOrDefault(emptyList())
+    /** init segment/key + the first two media segments of a local playlist. */
+    private fun firstSegments(path: String): List<String> =
+        runCatching { playlistHead(File(path).readText(), null) }.getOrDefault(emptyList())
+
 
     /** Preserve the file returned to the player even when it alone exceeds the budget. */
     private fun trim(keep: File) {
@@ -337,3 +335,23 @@ object EpisodeCache {
         }
     }
 }
+
+/** MAP/KEY URIs plus the first two media segments, absolutised against [base] when given. */
+internal fun playlistHead(text: String, base: String?): List<String> {
+    val out = ArrayList<String>(4)
+    var segments = 0
+    for (raw in text.lineSequence()) {
+        val t = raw.trim()
+        when {
+            t.startsWith("#EXT-X-MAP:") || t.startsWith("#EXT-X-KEY:") ->
+                Regex("URI=\"([^\"]+)\"").find(t)?.let { out.add(it.groupValues[1]) }
+            t.startsWith("#EXT-X-BYTERANGE") -> return emptyList()
+            t.isNotEmpty() && !t.startsWith("#") -> { out.add(t); if (++segments >= 2) break }
+        }
+    }
+    val abs = if (base == null) out else out.map { u ->
+        runCatching { java.net.URI(base).resolve(u.replace(" ", "%20")).toString() }.getOrDefault(u)
+    }
+    return abs.filter { it.startsWith("http", true) }
+}
+

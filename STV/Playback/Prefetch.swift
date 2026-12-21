@@ -248,8 +248,8 @@ final class Prefetcher: @unchecked Sendable {
         let s = PrefetchPlanner.startIndex(units, time: seconds)
         let changed = s != start
         start = s
-        if changed { // seek: drop downloads that are now behind the playhead
-            for (i, t) in inFlight where i < s {
+        if changed { // seek: drop downloads outside the new playhead window (both backward and forward jumps)
+            for (i, t) in inFlight where i < s || i >= s + BufferSettings.concurrency {
                 t.cancel(); inFlight[i] = nil
                 if units.indices.contains(i) { feeds[units[i].key]?.cancelIfUnread() }
             }
@@ -289,6 +289,18 @@ final class Prefetcher: @unchecked Sendable {
         lock.lock()
         if feeds[key] === feed { feeds[key] = nil }
         lock.unlock()
+    }
+
+    /// Cancels a `follow` feed if no player connection is still reading it and no active prefetch task owns it.
+    func releaseFollow(_ unit: PrefetchUnit, _ feed: SegmentFeed) {
+        let shouldCancel: Bool = lock.withLock {
+            guard feeds[unit.key] === feed else { return false }
+            if let i = index[unit.key], inFlight[i] != nil { return false }
+            return true
+        }
+        if shouldCancel {
+            feed.cancelIfUnread()
+        }
     }
 
     /// Joins (or starts) the download of a whole segment so its bytes can be relayed as they arrive.

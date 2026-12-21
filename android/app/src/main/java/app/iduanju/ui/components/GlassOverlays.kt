@@ -41,6 +41,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
@@ -113,7 +114,7 @@ fun Modifier.overlaySurface(shape: Shape): Modifier {
     })
     val rim = if (c.dark) Color.White.copy(0.08f) else Color.Black.copy(0.06f)
     return this.clip(shape).background(fill)
-        .border(0.6.dp, rim, shape)
+        .border(0.6.dp, gradientBorderBrush(rim), shape)
 }
 
 // MARK: dialog
@@ -407,7 +408,7 @@ fun GlassMenuItem(
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) c.accentSoft else Color.Transparent)
             .clickable(src, null, enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics { if (selected) this.selected = true }
+            .semantics { if (selected) this.selected = true; contentDescription = text }
             .heightIn(min = 44.dp)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

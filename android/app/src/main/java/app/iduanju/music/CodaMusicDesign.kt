@@ -1,5 +1,7 @@
 package app.iduanju.music
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -274,7 +276,7 @@ fun Modifier.codaGlassSurface(
         .then(if (shadowElevation > 0.dp) Modifier.shadow(shadowElevation, shape, ambientColor = shadowCol, spotColor = shadowCol) else Modifier)
         .clip(shape)
         .background(fill)
-        .border(0.75.dp, rim, shape)
+        .border(0.75.dp, gradientBorderBrush(rim), shape)
 }
 
 // ==================== Fast Direct-Client Blurred Cover (Works identically on API 21-35) ====================
@@ -505,7 +507,7 @@ fun CodaQualityCapsule(
             .height(21.dp)
             .clip(CircleShape)
             .background(bgCol)
-            .border(0.75.dp, rimCol, CircleShape)
+            .border(0.75.dp, gradientBorderBrush(rimCol), CircleShape)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -814,7 +816,7 @@ fun CodaFeaturedCard(
         Box(
             Modifier
                 .fillMaxSize()
-                .border(0.6.dp, Color.White.copy(alpha = 0.16f), shape),
+                .border(0.6.dp, gradientBorderBrush(Color.White.copy(alpha = 0.16f)), shape),
         )
     }
 }
@@ -887,7 +889,7 @@ fun CodaListeningModeCard(
                     ),
                 )
             }
-            .border(0.6.dp, Color.White.copy(alpha = 0.18f), tileShape),
+            .border(0.6.dp, gradientBorderBrush(Color.White.copy(alpha = 0.18f)), tileShape),
     ) {
         Icon(
             imageVector = spec.icon,
@@ -925,7 +927,7 @@ fun CodaListeningModeCard(
                 Modifier
                     .fillMaxSize()
                     .padding(3.dp)
-                    .border(1.5.dp, Color.White.copy(alpha = 0.92f), innerActiveShape),
+                    .border(1.5.dp, gradientBorderBrush(Color.White.copy(alpha = 0.92f)), innerActiveShape),
             )
         }
     }
@@ -1178,7 +1180,7 @@ fun CodaCoverFlowStage(
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .border(0.75.dp, Color.White.copy(alpha = if (isCenter) 0.24f else 0.08f), shape),
+                            .border(0.75.dp, gradientBorderBrush(Color.White.copy(alpha = if (isCenter) 0.24f else 0.08f)), shape),
                     )
                     if (isCenter) {
                         Row(

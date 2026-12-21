@@ -667,6 +667,10 @@ internal class NovelScript(
                 val ua = NovelSources.headers(source).optString("User-Agent").ifBlank { NovelSources.userAgent }
                 val wait = a.optBoolean("wait", false)
                 val body = launcher.open(targetUrl, htmlArg, title, ua, wait)
+                // U20 / iOS parity: LegadoBrowser.openBlocking marks the source web-logged-in when the
+                // browser closes via 完成. Cancel/timeout throw out of open() above, so reaching here
+                // with wait=true means the user finished the in-browser login flow.
+                if (wait) LegadoLogin.markWebLoggedIn(source)
                 if (wait && a.optBoolean("refetch", true) && body.isEmpty() && targetUrl.startsWith("http")) {
                     return runCatching { NovelSources.fetch(targetUrl, source, key, page) }.getOrDefault("")
                 }

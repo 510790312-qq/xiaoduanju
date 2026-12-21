@@ -88,12 +88,26 @@ extension PlaybackCoordinator {
         seek(fraction: t / duration)
     }
 
+    func attachExternalSubtitles(for index: Int) {
+        externalSubtitles.attach(chosen[index]?.subtitles ?? [], lan: chosen[index]?.lan)
+        telemetry.subtitle = nil
+        if !externalSubtitlesDisabled,
+           engine.selectedSubtitle == nil,
+           let preferred = externalSubtitles.preferredTrackID() {
+            externalSubtitles.select(preferred) { _ in }
+        }
+        refreshMediaOptions()
+    }
+
     func refreshMediaOptions() {
         let a = engine.audioTracks, st = engine.subtitleTracks
         if a != audioOptions { audioOptions = a }
         let all = st + externalSubtitles.tracks
         if all != subtitleOptions { subtitleOptions = all }
         if engine.selectedAudio != audioSelected { audioSelected = engine.selectedAudio }
+        if externalSubtitles.selected != nil, engine.selectedSubtitle != nil {
+            engine.selectSubtitle(nil)
+        }
         let sel = externalSubtitles.selected ?? engine.selectedSubtitle
         if sel != subtitleSelected { subtitleSelected = sel }
     }
@@ -102,9 +116,11 @@ extension PlaybackCoordinator {
     func selectAudio(_ id: Int) { engine.selectAudio(id); audioSelected = id }
     func selectSubtitle(_ id: Int?) {
         if let id, externalSubtitles.owns(id) {
+            externalSubtitlesDisabled = false
             engine.selectSubtitle(nil)
             externalSubtitles.select(id) { [weak self] message in self?.notice = message }
         } else {
+            externalSubtitlesDisabled = (id == nil)
             externalSubtitles.select(nil)
             engine.selectSubtitle(id)
             telemetry.subtitle = nil

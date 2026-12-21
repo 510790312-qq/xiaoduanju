@@ -1,4 +1,6 @@
-# 小说插件化落地记录（idj1 `type: "novel"`）
+# 小说与 RSS 插件化落地记录（idj1）
+
+> RSS 阅读复用本文所述共享 QuickJS 实例、导出探测和输出校验边界；其标准契约为 `SPEC_ZH.md` §6.7，必需 `feeds`、`articles`、`article`，可选 `search`、`refresh` 和阅读状态回写。RSS 的订阅、文章元数据、状态与删除墓碑同步不进入小说书架模型。
 
 > 对应评估文档：`novel-plugin-evaluation.md`（2026-11-30）
 > 本文件记录**已落地**的实现与**剩余 UI 阶段**的任务清单，避免二次评估。

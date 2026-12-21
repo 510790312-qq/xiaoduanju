@@ -1,5 +1,7 @@
 package app.iduanju.ui.player
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Paint
@@ -1071,7 +1073,7 @@ fun DanmakuSettingsSheet(
                     else Modifier
                         .clip(RoundedCornerShape(50))
                         .background(Color.White.copy(alpha = 0.08f))
-                        .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50)),
+                        .border(0.8.dp, gradientBorderBrush(Color.White.copy(alpha = 0.14f)), RoundedCornerShape(50)),
                 )
                 .pressClick(0.94f, label = "重置弹幕设置") {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1170,7 +1172,7 @@ fun DanmakuSettingsSheet(
                         else Modifier
                             .clip(RoundedCornerShape(9.dp))
                             .background(if (on) pc.accentSoft else Color.White.copy(alpha = 0.08f))
-                            .border(0.8.dp, if (on) pc.accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.10f), RoundedCornerShape(9.dp)),
+                            .border(0.8.dp, gradientBorderBrush(if (on) pc.accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.10f)), RoundedCornerShape(9.dp)),
                     )
                     .pressClick(0.95f, label = label) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1231,7 +1233,7 @@ fun DanmakuSettingsSheet(
                 .height(38.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(Color.White.copy(alpha = 0.08f))
-                .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                .border(0.8.dp, gradientBorderBrush(Color.White.copy(alpha = 0.14f)), RoundedCornerShape(12.dp))
                 .padding(horizontal = 12.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
@@ -1264,7 +1266,7 @@ fun DanmakuSettingsSheet(
                     else Modifier
                         .clip(RoundedCornerShape(12.dp))
                         .background(if (canAdd) pc.accentSoft else Color.White.copy(alpha = 0.06f))
-                        .border(0.8.dp, if (canAdd) pc.accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp)),
+                        .border(0.8.dp, gradientBorderBrush(if (canAdd) pc.accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.10f)), RoundedCornerShape(12.dp)),
                 )
                 .pressClick(0.95f, enabled = canAdd, label = "添加屏蔽词") { submitWord() }
                 .padding(horizontal = 14.dp),
@@ -1298,7 +1300,7 @@ fun DanmakuSettingsSheet(
                     Modifier
                         .clip(RoundedCornerShape(50))
                         .background(Color.White.copy(alpha = 0.10f))
-                        .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+                        .border(0.8.dp, gradientBorderBrush(Color.White.copy(alpha = 0.14f)), RoundedCornerShape(50))
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             DanmakuPrefs.removeBlockWord(word)
@@ -1379,7 +1381,7 @@ private fun DanmakuStepBar(
                                 else Modifier
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (on) pc.accentSoft else Color.White.copy(alpha = 0.08f))
-                                    .border(0.8.dp, if (on) pc.accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.10f), RoundedCornerShape(10.dp)),
+                                    .border(0.8.dp, gradientBorderBrush(if (on) pc.accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.10f)), RoundedCornerShape(10.dp)),
                             )
                             .pressClick(0.95f, label = title) { if (!on) onSelect(idx) },
                         contentAlignment = Alignment.Center,
@@ -1472,7 +1474,7 @@ private fun DanmakuFilterChip(label: String, selected: Boolean, pc: IdjColors, o
                 else Modifier
                     .clip(RoundedCornerShape(50))
                     .background(if (selected) pc.accentSoft else Color.White.copy(alpha = 0.08f))
-                    .border(0.8.dp, if (selected) pc.accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.12f), RoundedCornerShape(50)),
+                    .border(0.8.dp, gradientBorderBrush(if (selected) pc.accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.12f)), RoundedCornerShape(50)),
             )
             .pressClick(0.95f, label = label, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),

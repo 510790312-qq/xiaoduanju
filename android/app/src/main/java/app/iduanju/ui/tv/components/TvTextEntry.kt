@@ -1,5 +1,7 @@
 package app.iduanju.ui.tv.components
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.Image
@@ -136,7 +138,7 @@ private fun QrInputCard(qrUrl: String?, lanEndpoint: String?) {
     Column(
         Modifier.width(QrCardWidth)
             .background(Color.White.copy(alpha = 0.055f), RoundedCornerShape(TvDimens.cardRadius))
-            .border(1.dp, c.glassBorder, RoundedCornerShape(TvDimens.cardRadius))
+            .border(1.dp, gradientBorderBrush(c.glassBorder), RoundedCornerShape(TvDimens.cardRadius))
             .padding(TvDimens.spaceMd),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(TvDimens.spaceSm),
@@ -195,7 +197,7 @@ private fun EntryFieldButton(session: TvTextEntrySession) {
     val background = if (focus.focused) c.text else Color.White.copy(alpha = 0.07f)
     val tint = if (focus.focused) c.bg else c.text
     Box(
-        focus.modifier.fillMaxWidth().height(36.dp).background(background, KeyShape).border(1.dp, c.glassBorder, KeyShape).padding(horizontal = TvDimens.spaceMd),
+        focus.modifier.fillMaxWidth().height(36.dp).background(background, KeyShape).border(1.dp, gradientBorderBrush(c.glassBorder), KeyShape).padding(horizontal = TvDimens.spaceMd),
         contentAlignment = Alignment.CenterStart,
     ) {
         Text(shown.ifEmpty { session.spec.placeholder.ifEmpty { "系统输入法" } }, color = tint, fontSize = TvDimens.textBody, maxLines = 1)
@@ -270,7 +272,7 @@ private fun RowScope.EntryKey(key: String, label: String, modifier: Modifier, is
         isSelected -> c.accent
         else -> c.text
     }
-    Box(focus.modifier.then(modifier).height(34.dp).background(bg, KeyShape).border(1.dp, c.glassBorder, KeyShape), contentAlignment = Alignment.Center) {
+    Box(focus.modifier.then(modifier).height(34.dp).background(bg, KeyShape).border(1.dp, gradientBorderBrush(c.glassBorder), KeyShape), contentAlignment = Alignment.Center) {
         Text(label, color = tint, fontSize = TvDimens.textBody, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }

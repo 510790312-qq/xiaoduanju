@@ -88,9 +88,10 @@ class M3UImportNativeTest {
                 assertEquals(listOf(name, "video", "file"), listOf(rec.name, rec.type, rec.origin))
 
                 Espresso.pressBack()
+                // U19：频道 tab 的 TalkBack 文案是标题本身，测试钩子改走 testTag。
                 val channel = "home.channel.$name"
-                waitFor(channel, 15000) { ui.onAllNodesWithContentDescription(channel).fetchSemanticsNodes().isNotEmpty() }
-                ui.onNodeWithContentDescription(channel).apply { runCatching { performScrollTo() } }.performClick()
+                waitFor(channel, 15000) { ui.onAllNodesWithTag(channel).fetchSemanticsNodes().isNotEmpty() }
+                ui.onNodeWithTag(channel).apply { runCatching { performScrollTo() } }.performClick()
                 val card = hasClickAction() and hasText(title)
                 waitFor("channel card", 30000) { ui.onAllNodes(card).fetchSemanticsNodes().isNotEmpty() }
                 ui.onAllNodes(card).onFirst().performClick()

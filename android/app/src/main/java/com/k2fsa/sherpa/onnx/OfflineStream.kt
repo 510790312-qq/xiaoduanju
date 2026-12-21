@@ -26,7 +26,7 @@ class OfflineStream(var ptr: Long) {
 
     companion object {
         init {
-            System.loadLibrary("sherpa-onnx-jni")
+            SherpaNative.ensureLoaded()
         }
     }
 }

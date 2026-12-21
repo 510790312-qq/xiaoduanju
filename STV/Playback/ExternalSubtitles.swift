@@ -32,16 +32,32 @@ import Foundation
 
     func owns(_ id: Int) -> Bool { id >= Self.idBase && id - Self.idBase < sources.count }
 
+    /// Preferred default external subtitle track (Chinese first, otherwise first available).
+    func preferredTrackID() -> Int? {
+        guard !tracks.isEmpty else { return nil }
+        if let zh = tracks.first(where: {
+            let lang = ($0.language ?? "").lowercased()
+            return lang.hasPrefix("zh") || lang == "chi" || lang == "zho"
+                || $0.title.contains("中文") || $0.title.contains("简") || $0.title.contains("繁")
+        }) {
+            return zh.id
+        }
+        return tracks.first?.id
+    }
+
     func select(_ id: Int?, onError: @escaping (String) -> Void = { _ in }) {
         loading?.cancel()
         cues = []; cursor = 0
-        guard let id, owns(id), let url = URL(string: sources[id - Self.idBase].url) else { selected = nil; return }
+        guard let id, owns(id) else { selected = nil; return }
+        let sub = sources[id - Self.idBase]
+        guard let url = URL(string: sub.url) else { selected = nil; return }
         selected = id
-        let format = sources[id - Self.idBase].format, lan = lan
+        let format = sub.format, lan = lan, headers = sub.headers
         loading = Task { [weak self] in
             do {
                 var req = URLRequest(url: url)
                 req.timeoutInterval = 15
+                for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
                 let data = try await SegmentFeed.fetch(req, limit: 8 << 20, lan: lan).data
                 let parsed = await Task.detached(priority: .userInitiated) { Self.parse(data, format: format, name: url.lastPathComponent) }.value
                 guard let self, !Task.isCancelled, self.selected == id else { return }

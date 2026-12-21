@@ -26,6 +26,7 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.DefaultAllocator
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
@@ -54,7 +55,8 @@ import java.util.concurrent.TimeUnit
 /** One HTTP client for everything the player fetches (playlists, media, keys, subtitles), so connections are reused. */
 internal object PlayerHttp {
     private val direct = OkHttpClient.Builder().proxy(Proxy.NO_PROXY)
-        .connectionPool(ConnectionPool(8, 3, TimeUnit.MINUTES))
+        .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+        .dispatcher(okhttp3.Dispatcher().apply { maxRequests = 32; maxRequestsPerHost = 10 })
         .retryOnConnectionFailure(true)
         .connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()
     private val system = direct.newBuilder().proxySelector(TVBoxNet.LAN_DIRECT_PROXY_SELECTOR).build()
@@ -119,7 +121,6 @@ internal object MediaKinds {
     /** From the source's hint, the scheme and the path; null = only the response can tell. */
     fun guess(url: String, format: String? = null, kind: HGStreamKind? = null): MediaKind? {
         val scheme = url.substringBefore("://", "").lowercase()
-        if (scheme == app.iduanju.core.tg.TDFileRef.SCHEME) return MediaKind.Progressive
         if (scheme == "rtsp") return MediaKind.Rtsp
         if (scheme.startsWith("rtmp") || scheme == "udp" || scheme == "rtp") return MediaKind.Progressive
         if (kind == HGStreamKind.hls) return MediaKind.Hls
@@ -204,7 +205,7 @@ internal object MediaKinds {
 
 /** First bytes of the next episode, so its start needs no round trip. Playback only reads it, it never fills it. */
 internal object MediaHeadCache {
-    private const val MAX_BYTES = 96L shl 20
+    private const val MAX_BYTES = 256L shl 20
     private var opened = false
     private var cache: SimpleCache? = null
 
@@ -231,6 +232,41 @@ internal object MediaHeadCache {
     }
 }
 
+/**
+ * U17: the long-video prefetch cache. Android equivalent of iOS `PrefetchStore` (same 2 GB LRU cap).
+ */
+internal object LongVideoCache {
+    private var opened = false
+    private var cache: SimpleCache? = null
+
+    @Synchronized fun get(): SimpleCache? {
+        if (!opened) {
+            opened = true
+            val idjApp = IdjApp.instance
+            cache = runCatching {
+                SimpleCache(
+                    File(idjApp.cacheDir, "long-prefetch"),
+                    LeastRecentlyUsedCacheEvictor(app.iduanju.core.playback.PrefetchSettings.CACHE_CAP_BYTES),
+                    StandaloneDatabaseProvider(idjApp),
+                )
+            }.onFailure { android.util.Log.w("IDJ", "long-video prefetch cache unavailable", it) }.getOrNull()
+        }
+        return cache
+    }
+
+    fun totalBytes(): Long = runCatching { get()?.cacheSpace ?: dirSize() }.getOrDefault(0L)
+
+    private fun dirSize(): Long {
+        val dir = File(IdjApp.instance.cacheDir, "long-prefetch")
+        return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
+
+    @Synchronized fun clear() {
+        runCatching { cache?.release() }; cache = null; opened = false
+        runCatching { File(IdjApp.instance.cacheDir, "long-prefetch").deleteRecursively() }
+    }
+}
+
 internal object PlayerSources {
     fun http(headers: Map<String, String>, lan: Boolean = true, targetUrl: String? = null): DataSource.Factory {
         val safe = PlayerHttp.safe(headers)
@@ -240,7 +276,7 @@ internal object PlayerSources {
             .setDefaultRequestProperties(safe.filterKeys { !it.equals("user-agent", true) })
     }
 
-    private fun data(context: Context, headers: Map<String, String>, live: Boolean, lan: Boolean, targetUrl: String? = null): DataSource.Factory {
+    private fun data(context: Context, headers: Map<String, String>, live: Boolean, lan: Boolean, targetUrl: String? = null, longVideo: Boolean = false): DataSource.Factory {
         val http = http(headers, lan, targetUrl)
         val local = DefaultDataSource.Factory(context, http)
         return DataSource.Factory {
@@ -248,8 +284,10 @@ internal object PlayerSources {
                 files = { lan || runCatching { File(it.path.orEmpty()).canonicalPath.startsWith(EpisodeCache.folder) }.getOrDefault(false) },
                 local = { local.createDataSource() },
                 http = {
-                    val c = if (live) null else MediaHeadCache.get()
+                    val c = if (live) null else if (longVideo) LongVideoCache.get() else MediaHeadCache.get()
                     val base = if (c == null) http.createDataSource()
+                    // Read-only: playback never writes the head cache (write-through raced the
+                    // warm-up CacheWriter/evictor on the same SimpleCache and killed live reads).
                     else CacheDataSource.Factory().setCache(c).setCacheWriteDataSinkFactory(null).setUpstreamDataSourceFactory(http)
                         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR).createDataSource()
                     RoUdUnwrappingDataSource(base)
@@ -266,7 +304,7 @@ internal object PlayerSources {
         }
     }
 
-    fun create(context: Context, p: Playable, mediaId: String? = null): MediaSource {
+    fun create(context: Context, p: Playable, mediaId: String? = null, longVideo: Boolean = false): MediaSource {
         val uri = if (p.uri.startsWith("/")) Uri.fromFile(File(p.uri)) else Uri.parse(p.uri)
         val kind = p.kind ?: if (p.hls) MediaKind.Hls else null
         val item = MediaItem.Builder().setUri(uri)
@@ -279,6 +317,10 @@ internal object PlayerSources {
         val extractors = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
             .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES)
+        // DefaultMediaSourceFactory for every kind: chunkless HLS preparation broke sustained
+        // playback on real playlists (reverted); the preparation chunk is the proven path.
+        // 长视频不走 LongVideoCache：上游 U17 预取已隔离关闭（见 PlayerSession.startLongVideoPrefetch），
+        // 播放保持已验证的 MediaHeadCache 只读路径。
         return DefaultMediaSourceFactory(data(context, p.headers, p.live, p.lan, p.uri), extractors)
             .setLoadErrorHandlingPolicy(errorPolicy).createMediaSource(item)
     }
@@ -310,7 +352,6 @@ private class RoutingDataSource(private val files: (Uri) -> Boolean, private val
     override fun open(dataSpec: DataSpec): Long {
         val source = when (dataSpec.uri.scheme?.lowercase()) {
             CENC_SCHEME -> CencDataSource()
-            app.iduanju.core.tg.TDFileRef.SCHEME -> app.iduanju.tg.TDLibDataSource()
             "http", "https" -> http()
             null, "file", "content", "asset", "rawresource", "android.resource" -> if (files(dataSpec.uri)) local() else throw IOException("不支持的播放地址")
             else -> local()
@@ -414,10 +455,28 @@ internal object PlayerWarmup {
     }
 }
 
+/** Playback tuning: first frame fast, rebuffer resume fast, deep buffer against stalls. */
+internal object PlayerTuning {
+    const val MIN_BUFFER_MS = 30_000
+    const val MAX_BUFFER_MS = 90_000
+    const val BUFFER_FOR_PLAYBACK_MS = 500
+    const val BUFFER_AFTER_REBUFFER_MS = 1_500
+    const val BACK_BUFFER_MS = 15_000
+}
+
 /** The tuned player every screen uses. */
 internal object PlayerFactory {
+    // Shared across players/episodes: the measured bandwidth estimate survives episode switches,
+    // so ABR does not restart from a cold guess (and a low first variant) every time.
+    @Volatile private var bandwidthMeter: DefaultBandwidthMeter? = null
+    private fun meter(context: Context): DefaultBandwidthMeter = bandwidthMeter ?: synchronized(this) {
+        bandwidthMeter ?: DefaultBandwidthMeter.Builder(context.applicationContext)
+            .setResetOnNetworkTypeChange(true).build().also { bandwidthMeter = it }
+    }
+
     fun create(context: Context): ExoPlayer = ExoPlayer.Builder(context, DecoderCaps.renderers(context))
         .setLoadControl(loadControl(context))
+        .setBandwidthMeter(meter(context))
         // Within a second a key frame is taken (instant); otherwise the exact position is decoded.
         .setSeekParameters(SeekParameters(1_000_000L, 1_000_000L))
         // ALLOW_CAPTURE_BY_ALL lets 原声识别 capture this app's own playback via system
@@ -428,18 +487,19 @@ internal object PlayerFactory {
         .setWakeMode(C.WAKE_MODE_NETWORK)
         .build()
 
-    /** First frame after ~0.8 s of media, 2 s after a rebuffer; the buffer is sized by the app's memory class. */
+    /** First frame after ~0.5 s of media, 1.5 s after a rebuffer; the buffer is sized by the app's memory class. */
     fun loadControl(context: Context): DefaultLoadControl {
         // 泛型 getSystemService(Class) 是 API 23 才有的，Android 5 上要用字符串版本
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val mb = if (am.isLowRamDevice) 128 else am.memoryClass
-        val target = when { mb < 192 -> 48 shl 20; mb < 384 -> 96 shl 20; else -> 144 shl 20 }
+        val target = when { mb < 192 -> 48 shl 20; mb < 384 -> 128 shl 20; else -> 192 shl 20 }
         return DefaultLoadControl.Builder()
             .setAllocator(DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
-            .setBufferDurationsMs(25_000, 60_000, 800, 3_500)
+            .setBufferDurationsMs(PlayerTuning.MIN_BUFFER_MS, PlayerTuning.MAX_BUFFER_MS,
+                PlayerTuning.BUFFER_FOR_PLAYBACK_MS, PlayerTuning.BUFFER_AFTER_REBUFFER_MS)
             .setTargetBufferBytes(target)
             .setPrioritizeTimeOverSizeThresholds(false)
-            .apply { if (mb >= 384) setBackBuffer(6_000, true) }
+            .apply { if (mb >= 384) setBackBuffer(PlayerTuning.BACK_BUFFER_MS, true) }
             .build()
     }
 }

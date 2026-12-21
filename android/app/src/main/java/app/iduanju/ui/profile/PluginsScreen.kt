@@ -1,5 +1,7 @@
 package app.iduanju.ui.profile
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -85,16 +87,18 @@ internal enum class PluginWorkbenchMode(val label: String) {
 
 internal data class BucketStyle(val key: String, val label: String, val icon: ImageVector, val tint: Color)
 
-internal val BUCKET_ORDER = listOf("shortdrama", "novel", "comic", "music", "video", "live", "other")
+internal val BUCKET_ORDER = listOf("shortdrama", "novel", "rss", "tool", "comic", "music", "video", "live", "other")
 
 internal fun bucketKeyFor(type: String): String = when (type) {
-    "shortdrama", "novel", "comic", "music", "video", "live" -> type
+    "shortdrama", "novel", "rss", "tool", "comic", "music", "video", "live" -> type
     else -> "other"
 }
 
 internal fun bucketStyle(c: IdjColors, key: String): BucketStyle = when (key) {
     "shortdrama" -> BucketStyle(key, "短剧", Icons.Outlined.Bolt, c.accent)
     "novel" -> BucketStyle(key, "小说", Icons.AutoMirrored.Outlined.MenuBook, if (c.dark) Color(0xFF60A5FA) else Color(0xFF2563EB))
+    "rss" -> BucketStyle(key, "RSS 阅读", Icons.Outlined.RssFeed, if (c.dark) Color(0xFFF59E0B) else Color(0xFFD97706))
+    "tool" -> BucketStyle(key, "工具", Icons.Outlined.Build, if (c.dark) Color(0xFF34D399) else Color(0xFF059669))
     "comic" -> BucketStyle(key, "漫画", Icons.Outlined.CollectionsBookmark, if (c.dark) Color(0xFFA78BFA) else Color(0xFF7C3AED))
     "music" -> BucketStyle(key, "音乐", Icons.Outlined.MusicNote, c.favorite)
     "video" -> BucketStyle(key, "长视频", Icons.Outlined.Movie, c.accentWarm)
@@ -117,7 +121,7 @@ fun PluginsScreen(onBack: () -> Unit) {
     val ia = IdjApp.instance
     val store = ia.plugins
     val cms = ia.cms
-    val adult = cms.adultUnlocked
+    val adult = ia.settings.adultVisible
     val accounts = ia.pluginAccounts
     val scope = rememberCoroutineScope()
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -136,6 +140,8 @@ fun PluginsScreen(onBack: () -> Unit) {
     var allowInsecure by remember { mutableStateOf(store.allowInsecureImports) }
     var removing by remember { mutableStateOf<Pair<String, String>?>(null) }
     var confirmBatchDelete by remember { mutableStateOf(false) }
+    /** U12: update whose new version asks for more permissions — shown in a confirm dialog first. */
+    var pendingPermissionUpdate by remember { mutableStateOf<Pair<PluginStore.PendingInstall, String>?>(null) }
     var loginPluginId by remember { mutableStateOf<String?>(null) }
     var viewingLogPlugin by remember { mutableStateOf<Pair<String, String>?>(null) }
     var managingDomainsPlugin by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -166,6 +172,7 @@ fun PluginsScreen(onBack: () -> Unit) {
         busy = true; message = null
         scope.launch {
             try { report(withContext(Dispatchers.IO) { work() }, null) }
+            catch (e: PluginStore.PluginPermissionChangeException) { pendingPermissionUpdate = e.pending to e.origin }
             catch (e: PluginException) { report(null, e.friendly) }
             catch (e: Exception) { report(null, e.message ?: "失败") }
             busy = false
@@ -554,6 +561,21 @@ fun PluginsScreen(onBack: () -> Unit) {
             },
         )
     }
+    // U12: iOS PendingInstall permission prompt — the update is only applied after the user confirms.
+    pendingPermissionUpdate?.let { (pending, origin) ->
+        val m = pending.bundle.manifest
+        GlassConfirm(
+            onDismissRequest = { pendingPermissionUpdate = null },
+            title = "更新「${m.name}」需要新的权限",
+            message = "新版本 v${m.version} 申请了以下权限，确认后才会更新：\n" +
+                (pending.diff?.describeLines()?.joinToString("\n") ?: ""),
+            confirmText = "仍要更新",
+            onConfirm = {
+                pendingPermissionUpdate = null
+                run { val r = store.commitInstall(pending, origin); "已安装「${r.name}」${r.version}" }
+            },
+        )
+    }
 }
 
 @Composable
@@ -916,7 +938,9 @@ private fun LazyListScope.channelWorkbenchItems(
                         else -> "支持账号登录"
                     }
                     val subText = listOfNotNull(
-                        "v${p.version} · ${originLabel(p.origin)} · ${if (p.enabled) "已启用" else "已停用"}",
+                        "v${p.version} · ${originLabel(p.origin)} · ${if (p.enabled) "已启用" else "已停用"}" +
+                            // U21: 未固定签名公钥的插件（无签名旧插件 / M3U 导入）明确标注。
+                            if (p.signedBy == null) " · 未签名" else "",
                         updatePair?.second?.version?.let { "可更新至 v$it" },
                         accountPart,
                     ).joinToString("\n")
@@ -926,7 +950,7 @@ private fun LazyListScope.channelWorkbenchItems(
                             .padding(bottom = if (isLast) 6.dp else 0.dp)
                             .clip(rowShape)
                             .background(if (selected) c.accentSoft else c.card)
-                            .border(0.8.dp, c.cardBorder, rowShape)
+                            .border(0.8.dp, gradientBorderBrush(c.cardBorder), rowShape)
                             .then(
                                 if (batchMode) Modifier.clickable {
                                     if (selected) selectedIds.remove(p.id) else selectedIds.add(p.id)

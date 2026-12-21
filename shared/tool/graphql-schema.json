@@ -1,0 +1,26 @@
+{
+  "data": {
+    "__schema": {
+      "queryType": { "name": "Query" },
+      "mutationType": { "name": "Mutation" },
+      "types": [
+        {
+          "name": "Query", "kind": "OBJECT", "fields": [
+            { "name": "items", "args": [{ "name": "limit", "type": { "kind": "SCALAR", "name": "Int" } }], "type": { "kind": "OBJECT", "name": "Item", "ofType": null } }
+          ]
+        },
+        {
+          "name": "Mutation", "kind": "OBJECT", "fields": [
+            { "name": "createItem", "args": [{ "name": "title", "type": { "kind": "SCALAR", "name": "String" } }], "type": { "kind": "OBJECT", "name": "Item", "ofType": null } }
+          ]
+        },
+        {
+          "name": "Item", "kind": "OBJECT", "fields": [
+            { "name": "id", "args": [], "type": { "kind": "SCALAR", "name": "ID", "ofType": null } },
+            { "name": "title", "args": [], "type": { "kind": "SCALAR", "name": "String", "ofType": null } }
+          ]
+        }
+      ]
+    }
+  }
+}

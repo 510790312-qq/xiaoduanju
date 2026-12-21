@@ -15,7 +15,16 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.*
@@ -251,7 +260,8 @@ private fun MangaHomeContent(onOpen: (String) -> Unit, showSearch: Boolean, onPi
     val metrics = LocalLayoutMetrics.current
     val store = IdjApp.instance.manga
     val go = app.iduanju.ui.LocalNavigate.current
-    val adult = IdjApp.instance.cms.adultUnlocked
+    // 成人漫画只看分开关（总开关 AND 漫画分开关，5 连点同步切换）。
+    val adult = IdjApp.instance.settings.showAdultManga
     val pluginSig = IdjApp.instance.plugins.plugins.joinToString(",") { "${it.id}:${it.enabled}:${it.type}" }
     val providers = remember(pluginSig, adult) { store.providers }
     val adultSourceIds = remember(pluginSig) {
@@ -274,6 +284,11 @@ private fun MangaHomeContent(onOpen: (String) -> Unit, showSearch: Boolean, onPi
             if (recent.isNotEmpty()) {
                 item("recent") {
                     MangaContinueSection(recent = recent, totalCount = recentAll.size, allIds = recentAll.map { it.item.id }, store = store, onOpen = onOpen)
+                }
+            }
+            if (store.offlineList.isNotEmpty()) {
+                item("offline") {
+                    MangaOfflineSection(offline = store.offlineList, store = store, onOpen = onOpen)
                 }
             }
             item("empty") {
@@ -401,6 +416,9 @@ private fun MangaHomeContent(onOpen: (String) -> Unit, showSearch: Boolean, onPi
                         MangaContinueSection(recent = recent, totalCount = recentAll.size, allIds = recentAll.map { it.item.id }, store = store, onOpen = onOpen)
                     }
                 }
+                if (store.offlineList.isNotEmpty() && searching == null) {
+                    MangaOfflineSection(offline = store.offlineList, store = store, onOpen = onOpen)
+                }
             }
         }
         if (allSearching) {
@@ -419,7 +437,7 @@ private fun MangaHomeContent(onOpen: (String) -> Unit, showSearch: Boolean, onPi
             // 全部站按条目自己的 source 取站名/图片头；id = source:mangaId，详情也按 item.source
             // 取 provider，所以点哪站的书就进哪站，不串源。
             val mp = if (allSearching) providers.firstOrNull { it.source == m.source } else p
-            Column(Modifier.testTag("manga.cell." + m.id).pressClick(0.97f) { onOpen(store.put(m)) }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.testTag("manga.cell." + m.id).pressClick(0.97f, label = m.title) { onOpen(store.put(m)) }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Cover(m.cover, mp?.imageHeaders ?: emptyMap(), Modifier.fillMaxWidth().aspectRatio(3f / 4))
                 Text(m.title, color = c.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (allSearching) {
@@ -566,6 +584,50 @@ private fun MangaContinueSection(
     }
 }
 
+/** iOS MangaHomeView "已下载章节" section: tap opens the title, trash deletes the download. */
+@Composable
+private fun MangaOfflineSection(
+    offline: List<MangaOfflineRecord>,
+    store: MangaStore,
+    onOpen: (String) -> Unit,
+) {
+    val c = IdjThemeColors
+    var deleting by remember { mutableStateOf<MangaOfflineRecord?>(null) }
+    val target = deleting
+    if (target != null) GlassConfirm(
+        onDismissRequest = { deleting = null },
+        title = "删除已下载的章节？",
+        message = "${target.item.title} · ${target.chapter.title}",
+        confirmText = "删除",
+        destructive = true,
+        onConfirm = {
+            store.deleteOffline(target.item, target.chapter)
+            deleting = null
+            GlassToast.show("已删除下载")
+        },
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("已下载章节（${offline.size}）", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        offline.forEach { o ->
+            Row(Modifier.fillMaxWidth().pressClick(0.985f, label = "${o.item.title} · ${o.chapter.title}") { onOpen(store.put(o.item)) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(o.item.title, color = c.text, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        o.chapter.title + " · " + when (o.state) {
+                            MangaOfflineState.DONE -> "${o.files.size} 页"
+                            MangaOfflineState.RUNNING -> "下载中 ${o.files.size}/${maxOf(o.total, 1)}"
+                            MangaOfflineState.FAILED -> o.error ?: "失败"
+                        },
+                        color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                GlassIconButton(Icons.Outlined.Delete, "删除 ${o.chapter.title}", size = 40.dp, iconSize = 18.dp, tint = c.danger) { deleting = o }
+            }
+            Hairline()
+        }
+    }
+}
+
 /** iOS MangaDetailView: cover + meta, 收藏 / 开始阅读 (续读), desc, chapter list with 正序/倒序. */
 @Composable
 fun MangaDetailScreen(id: String, onBack: () -> Unit, onRead: (String, Int, Int) -> Unit) {
@@ -633,9 +695,19 @@ fun MangaDetailScreen(id: String, onBack: () -> Unit, onRead: (String, Int, Int)
                     }
                     items(chapters, key = { "${it.index}|${it.chapterId}" }, contentType = { "chapter" }) { ch ->
                         val reading = prog?.chapterId == ch.chapterId
+                        val off = store.offlineState(shown, ch)
                         Column {
-                            Box(Modifier.fillMaxWidth().pressClick(0.985f) { onRead(id, ch.index, if (reading) prog!!.page else 0) }.heightIn(min = 48.dp).padding(vertical = 11.dp), contentAlignment = Alignment.CenterStart) {
-                                Text(ch.title, color = if (reading) c.accent else c.text, fontSize = 15.sp, fontWeight = if (reading) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.weight(1f).pressClick(0.985f, label = ch.title) { onRead(id, ch.index, if (reading) prog!!.page else 0) }.padding(vertical = 11.dp), contentAlignment = Alignment.CenterStart) {
+                                    Text(ch.title, color = if (reading) c.accent else c.text, fontSize = 15.sp, fontWeight = if (reading) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                // iOS MangaDetailView chapter row: done → delete, running → x/y, failed → retry, none → download.
+                                when {
+                                    off == null -> GlassIconButton(Icons.Filled.Download, "下载", size = 44.dp, iconSize = 20.dp, tint = c.tertiary) { store.download(shown, ch) }
+                                    off.state == MangaOfflineState.DONE -> GlassIconButton(Icons.Filled.CheckCircle, "删除下载", size = 44.dp, iconSize = 20.dp, tint = c.ok) { store.deleteOffline(shown, ch) }
+                                    off.state == MangaOfflineState.RUNNING -> Text("${off.files.size}/${maxOf(off.total, 1)}", color = c.secondary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp))
+                                    else -> GlassIconButton(Icons.Filled.Refresh, "重新下载", size = 44.dp, iconSize = 20.dp, tint = c.accentWarm) { store.download(shown, ch) }
+                                }
                             }
                             Hairline()
                         }
@@ -698,12 +770,52 @@ fun MangaReaderScreen(id: String, startIndex: Int, startPage: Int, onBack: () ->
     var error by remember(index) { mutableStateOf<String?>(null) }
     var attempt by remember(index) { mutableIntStateOf(0) }
     var chrome by remember { mutableStateOf(true) }
+    // U16 缩放（对标 iOS MangaReaderView：1–3× 捏合 + 双击 2×；切章重置，见下方 LaunchedEffect(index)）。
+    // 纵向模式用“内容宽度 = 基准宽度 × 倍率 + 横向滚动”实现 iOS 的宽内容双向滚动；
+    // 横向翻页模式用同样宽度的单页 + 横向/纵向滚动，放大时禁掉翻页手势。
+    var scale by remember { mutableFloatStateOf(1f) }
+    val zoomed = MangaZoom.isZoomed(scale)
+    val hScroll = rememberScrollState()
+    val vScroll = rememberScrollState()
+    val zoomScope = rememberCoroutineScope()
+    LaunchedEffect(index) {
+        scale = 1f
+        hScroll.scrollTo(0)
+        vScroll.scrollTo(0)
+    }
+    LaunchedEffect(vertical) {
+        hScroll.scrollTo(0)
+        vScroll.scrollTo(0)
+    }
+    /** 双击切换 1×↔2×：放大时让点按处尽量留在原位，缩回 1× 时滚动归零。 */
+    fun toggleZoom(tapX: Float, viewportPx: Float, basePx: Float) {
+        val old = scale
+        val next = MangaZoom.doubleTapToggle(old)
+        scale = next
+        zoomScope.launch {
+            if (!MangaZoom.isZoomed(next)) {
+                hScroll.scrollTo(0)
+                vScroll.scrollTo(0)
+            } else {
+                val maxH = ((basePx * next) - viewportPx).coerceAtLeast(0f).toInt()
+                hScroll.scrollTo(MangaZoom.keepFocalScroll(hScroll.value, tapX, old, next, maxH))
+            }
+        }
+    }
     var current by remember(index) { mutableIntStateOf(0) }
     val ratios = remember(index) { HashMap<String, Float>() }
     val chapterPagesCache = remember(id) { HashMap<String, List<String>>() }
     val prefetchingChapters = remember(id) { HashSet<String>() }
     val chapter = d.chapters[index]
     LaunchedEffect(index, attempt) {
+        // Offline first (U10, iOS MangaReaderView reads `localPages` when the chapter is downloaded):
+        // a fully downloaded chapter renders from disk with no network at all.
+        val local = withContext(Dispatchers.IO) { store.localPages(d.item, chapter) }
+        if (local != null && attempt == 0) {
+            chapterPagesCache[chapter.chapterId] = local
+            pages = local
+            return@LaunchedEffect
+        }
         val cached = chapterPagesCache[chapter.chapterId]
         if (!cached.isNullOrEmpty() && attempt == 0) {
             pages = cached
@@ -777,24 +889,98 @@ fun MangaReaderScreen(id: String, startIndex: Int, startPage: Int, onBack: () ->
                         GlassButton("重试", tone = ButtonTone.Tinted, colors = IdjDarkColors) { error = null; attempt++ }
                     } else GlassSpinner(color = Color.White)
                 }
-            } else if (vertical) {
-                val mangaMax = LocalLayoutMetrics.current.mangaMaxWidth
-                val list = rememberLazyListState(initialFirstVisibleItemIndex = if (index == startIndex) startPage.coerceIn(0, pages.size - 1) else 0)
-                LaunchedEffect(list) { snapshotFlow { list.firstVisibleItemIndex }.collect { current = it.coerceAtMost(pages.size - 1) } }
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                    LazyColumn(
-                        Modifier.widthIn(max = mangaMax).fillMaxSize().clickable(interactionSource = null, indication = null) { chrome = !chrome },
-                        state = list,
-                    ) {
-                        itemsIndexed(pages, key = { i, u -> "$i$u" }, contentType = { _, _ -> "page" }) { _, u -> PageImage(u, p.imageHeaders, ratios) }
-                        item(key = "end", contentType = "end") { ChapterEnd(d, index) { index = it } }
-                    }
-                }
             } else {
-                val pager = rememberPagerState(if (index == startIndex) startPage.coerceIn(0, pages.size - 1) else 0) { pages.size + 1 }
-                LaunchedEffect(pager) { snapshotFlow { pager.currentPage }.collect { current = it.coerceAtMost(pages.size - 1) } }
-                HorizontalPager(pager, Modifier.fillMaxSize().clickable(interactionSource = null, indication = null) { chrome = !chrome }) { i ->
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { if (i < pages.size) PageImage(pages[i], p.imageHeaders, ratios) else ChapterEnd(d, index) { index = it } }
+                // U16：两种模式共用同一套缩放手势（对标 TGImageViewer.ZoomablePhotoPage 的两段式
+                // pointerInput：detectTapGestures 在外层、捏合循环在内层；捏合只在双指时消费，
+                // 单指滑动留给 LazyColumn / HorizontalPager；放大后双向滚动、翻页手势禁掉）。
+                BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                    val viewportW = maxWidth
+                    val mangaMax = LocalLayoutMetrics.current.mangaMaxWidth
+                    val baseW = if (mangaMax != Dp.Unspecified) minOf(viewportW, mangaMax) else viewportW
+                    val density = LocalDensity.current
+                    val viewportPx = with(density) { viewportW.toPx() }
+                    val basePx = with(density) { baseW.toPx() }
+                    val contentW = baseW * scale
+                    val zoomScope = rememberCoroutineScope()
+                    val readerGestures = Modifier
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onDoubleTap = { tap -> toggleZoom(tap.x, viewportPx, basePx) },
+                                onTap = { chrome = !chrome },
+                            )
+                        }
+                        .pointerInput(viewportPx, basePx) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                do {
+                                    val event = awaitPointerEvent()
+                                    if (event.changes.count { it.pressed } >= 2) {
+                                        val zoomChange = event.calculateZoom()
+                                        if (zoomChange != 1f) {
+                                            val old = scale
+                                            val next = MangaZoom.applyPinch(old, zoomChange)
+                                            if (next != old) {
+                                                scale = next
+                                                if (MangaZoom.isZoomed(next)) {
+                                                    // 捏合中心点在画面上不动：按新倍率重算横向滚动偏移。
+                                                    val centroid = event.calculateCentroid()
+                                                    val maxH = ((basePx * next) - viewportPx).coerceAtLeast(0f).toInt()
+                                                    val targetH = MangaZoom.keepFocalScroll(hScroll.value, centroid.x, old, next, maxH)
+                                                    zoomScope.launch { hScroll.scrollTo(targetH) }
+                                                } else {
+                                                    zoomScope.launch {
+                                                        hScroll.scrollTo(0)
+                                                        vScroll.scrollTo(0)
+                                                    }
+                                                }
+                                            }
+                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                        }
+                                    }
+                                } while (event.changes.any { it.pressed })
+                            }
+                        }
+                    if (vertical) {
+                        val list = rememberLazyListState(initialFirstVisibleItemIndex = if (index == startIndex) startPage.coerceIn(0, pages.size - 1) else 0)
+                        LaunchedEffect(list) { snapshotFlow { list.firstVisibleItemIndex }.collect { current = it.coerceAtMost(pages.size - 1) } }
+                        Box(
+                            Modifier.fillMaxSize().clipToBounds().then(readerGestures)
+                                .then(if (zoomed) Modifier.horizontalScroll(hScroll) else Modifier),
+                            contentAlignment = Alignment.TopCenter,
+                        ) {
+                            LazyColumn(
+                                Modifier.width(contentW).fillMaxHeight(),
+                                state = list,
+                            ) {
+                                itemsIndexed(pages, key = { i, u -> "$i$u" }, contentType = { _, _ -> "page" }) { _, u -> PageImage(u, p.imageHeaders, ratios) }
+                                item(key = "end", contentType = "end") { ChapterEnd(d, index) { index = it } }
+                            }
+                        }
+                    } else {
+                        val pager = rememberPagerState(if (index == startIndex) startPage.coerceIn(0, pages.size - 1) else 0) { pages.size + 1 }
+                        LaunchedEffect(pager) { snapshotFlow { pager.currentPage }.collect { current = it.coerceAtMost(pages.size - 1) } }
+                        // 切页时放大平移归零（每页的平移互不干扰；放大时本就翻不了页，缩回 1× 也归零）。
+                        LaunchedEffect(current) { hScroll.scrollTo(0); vScroll.scrollTo(0) }
+                        HorizontalPager(
+                            pager,
+                            Modifier.fillMaxSize().clipToBounds().then(readerGestures),
+                            userScrollEnabled = !zoomed,
+                        ) { i ->
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                if (i < pages.size) {
+                                    Box(
+                                        Modifier.fillMaxSize()
+                                            .then(if (zoomed) Modifier.horizontalScroll(hScroll).verticalScroll(vScroll) else Modifier)
+                                            .clipToBounds(),
+                                        // 未放大时与原来一样居中；放大后顶对齐，纵向滚动从顶开始。
+                                        contentAlignment = if (zoomed) Alignment.TopCenter else Alignment.Center,
+                                    ) {
+                                        PageImage(pages[i], p.imageHeaders, ratios, contentWidth = if (zoomed) contentW else null)
+                                    }
+                                } else ChapterEnd(d, index) { index = it }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -840,9 +1026,11 @@ private fun mangaPageTargetSize(ctx: android.content.Context): coil.size.Size {
     return coil.size.Size(coil.size.Dimension.Pixels(w), coil.size.Dimension.Undefined)
 }
 
-/** Full-width page. [ratios] keeps the aspect of pages already seen, so scrolling back never changes their height. */
+/** Full-width page. [ratios] keeps the aspect of pages already seen, so scrolling back never changes their height.
+ * [contentWidth] is only set in paged mode while zoomed (U16): the page is wider than the viewport and the
+ * surrounding horizontal/vertical scroll handles panning; vertical mode widens the LazyColumn instead. */
 @Composable
-private fun PageImage(url: String, headers: Map<String, String>, ratios: MutableMap<String, Float>) {
+private fun PageImage(url: String, headers: Map<String, String>, ratios: MutableMap<String, Float>, contentWidth: Dp? = null) {
     val ctx = LocalContext.current
     var retry by remember { mutableIntStateOf(0) }
     var phase by remember(url, retry) { mutableStateOf(PagePhase.Loading) }
@@ -851,7 +1039,7 @@ private fun PageImage(url: String, headers: Map<String, String>, ratios: Mutable
         ImageRequest.Builder(ctx).data(url).size(mangaPageTargetSize(ctx)).apply { headers.forEach { (k, v) -> addHeader(k, v) } }.build()
     }
     val known = ratio
-    Box(Modifier.fillMaxWidth().then(if (known != null) Modifier.aspectRatio(known) else Modifier.heightIn(min = 420.dp)), contentAlignment = Alignment.Center) {
+    Box(Modifier.then(if (contentWidth != null) Modifier.width(contentWidth) else Modifier.fillMaxWidth()).then(if (known != null) Modifier.aspectRatio(known) else Modifier.heightIn(min = 420.dp)), contentAlignment = Alignment.Center) {
         AsyncImage(
             req, null, Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth,
             onSuccess = { s ->
@@ -863,7 +1051,7 @@ private fun PageImage(url: String, headers: Map<String, String>, ratios: Mutable
         )
         when (phase) {
             PagePhase.Loading -> GlassSpinner(color = Color.White)
-            PagePhase.Failed -> Box(Modifier.matchParentSize().clickable(remember { MutableInteractionSource() }, null, role = Role.Button) { retry++ }, contentAlignment = Alignment.Center) { Text("加载失败，点我重试", color = Color.White.copy(0.6f), fontSize = 14.sp) }
+            PagePhase.Failed -> Box(Modifier.matchParentSize().clickable(remember { MutableInteractionSource() }, null, role = Role.Button) { retry++ }.semantics { contentDescription = "加载失败，点我重试" }, contentAlignment = Alignment.Center) { Text("加载失败，点我重试", color = Color.White.copy(0.6f), fontSize = 14.sp) }
             PagePhase.Shown -> {}
         }
     }

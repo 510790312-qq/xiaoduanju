@@ -1,5 +1,7 @@
 package app.iduanju.ui.tv.detail
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -167,7 +169,7 @@ private fun DetailHero(d: HGSeriesDetail, onPlay: (Int) -> Unit) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(TvDimens.spaceSm)) {
             Text(d.source.ifEmpty { "本地样例" }, color = IdjThemeColors.text, fontSize = TvDimens.textSmall,
                 modifier = Modifier.background(Color.Black.copy(alpha = 0.32f), RoundedCornerShape(TvDimens.tagRadius))
-                    .border(1.dp, c0.glassBorder, RoundedCornerShape(TvDimens.tagRadius))
+                    .border(1.dp, gradientBorderBrush(c0.glassBorder), RoundedCornerShape(TvDimens.tagRadius))
                     .padding(horizontal = 7.dp, vertical = 2.dp))
             Text(d.title, color = IdjThemeColors.text, fontSize = TvDimens.textDisplay, fontWeight = FontWeight.ExtraBold)
             DetailMeta(d)

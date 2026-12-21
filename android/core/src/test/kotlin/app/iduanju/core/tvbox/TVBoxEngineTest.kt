@@ -130,7 +130,8 @@ class TVBoxEngineTest {
         val parsed = engine.resolve(d.lines[1].episodes[0])
         assertEquals("https://sniff.example/v.m3u8", parsed.url); assertEquals("https://jx.example/?url=https://v.qq.example/x.html", sniffed.single().url); assertEquals("https://jx.example/?url=https://v.qq.example/x.html", parsed.streams.single().headers["Referer"])
         assertEquals("纪录片", engine.home(u["x"]!!).toList().last().value.categories.single().name)
-        assertEquals("videolist", seen.last { it.path!!.startsWith("/xml") }.requestUrl!!.queryParameter("ac"))
+        // categories and the recommended rail are fetched in parallel for CMS: either order is fine
+        assertEquals(setOf("list", "videolist"), seen.filter { it.path!!.startsWith("/xml") }.map { it.requestUrl!!.queryParameter("ac") }.toSet())
     }
 
     @Test fun cachedHomeAppearsFirstAndSurvivesFailures() = runBlocking<Unit> {

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import app.iduanju.core.theme.AppAppearanceMode
 
 data class HomeFolder(
     val id: String,
@@ -24,6 +25,8 @@ object BottomTabPrefs {
     const val KEY_DISCOVER = "discover"
     const val KEY_MUSIC = "music"
     const val KEY_NOVEL = "novel"
+    const val KEY_RSS = "rss"
+    const val KEY_TOOLS = "tools"
     const val KEY_PROFILE = "profile"
     /** 定制漫画底栏；键名与桌面端同步键 "comic" 对齐，路由仍是 "manga"。 */
     const val KEY_MANGA = "comic"
@@ -31,12 +34,14 @@ object BottomTabPrefs {
     const val KEY_TVBOX = "tvbox"
     const val MAX_LABEL_LENGTH = 12
 
-    val DEFAULT_ORDER: List<String> = listOf(KEY_HOME, KEY_DISCOVER, KEY_MUSIC, KEY_NOVEL, KEY_PROFILE)
+    val DEFAULT_ORDER: List<String> = listOf(KEY_HOME, KEY_TVBOX, KEY_DISCOVER, KEY_MUSIC, KEY_NOVEL, KEY_MANGA, KEY_RSS, KEY_TOOLS, KEY_PROFILE)
     val DEFAULT_LABELS: Map<String, String> = mapOf(
         KEY_HOME to "首页",
         KEY_DISCOVER to "找剧",
         KEY_MUSIC to "音乐",
         KEY_NOVEL to "小说",
+        KEY_RSS to "阅读",
+        KEY_TOOLS to "工具",
         KEY_PROFILE to "我的",
         KEY_MANGA to "漫画",
         KEY_TVBOX to "TVBox",
@@ -48,6 +53,8 @@ object BottomTabPrefs {
         KEY_DISCOVER -> "category"
         KEY_MUSIC -> "music"
         KEY_NOVEL -> "novel"
+        KEY_RSS -> "rss"
+        KEY_TOOLS -> "tools"
         KEY_PROFILE -> "profile"
         KEY_MANGA -> "manga"
         KEY_TVBOX -> "tvbox"
@@ -59,6 +66,8 @@ object BottomTabPrefs {
         "category" -> KEY_DISCOVER
         "music" -> KEY_MUSIC
         "novel" -> KEY_NOVEL
+        "rss" -> KEY_RSS
+        "tools" -> KEY_TOOLS
         "profile" -> KEY_PROFILE
         "manga" -> KEY_MANGA
         "tvbox" -> KEY_TVBOX
@@ -71,6 +80,8 @@ object BottomTabPrefs {
         showNovel: Boolean,
         showManga: Boolean = false,
         showTVBox: Boolean = false,
+        showRss: Boolean = false,
+        showTools: Boolean = false,
     ): List<String> {
         val visible = buildList {
             add(KEY_HOME)
@@ -79,6 +90,8 @@ object BottomTabPrefs {
             if (showMusic) add(KEY_MUSIC)
             if (showNovel) add(KEY_NOVEL)
             if (showManga) add(KEY_MANGA)
+            if (showRss) add(KEY_RSS)
+            if (showTools) add(KEY_TOOLS)
             add(KEY_PROFILE)
         }
         if (savedOrder.isEmpty()) return visible
@@ -147,8 +160,6 @@ object BottomTabPrefs {
 class SettingsStore(ctx: Context) {
     private val sp = ctx.getSharedPreferences("idj", Context.MODE_PRIVATE)
 
-    var showChannelsTab by mutableStateOf(sp.getBoolean("stv.home.showChannels", true))
-        private set
     var showMangaTab by mutableStateOf(sp.getBoolean("stv.home.showManga", true))
         private set
     var showNovelTab by mutableStateOf(sp.getBoolean("stv.home.showNovel", true))
@@ -165,6 +176,10 @@ class SettingsStore(ctx: Context) {
     /** Default ON: blocks TVBox JAR archives that bundle native .so / ELF binaries. */
     var blockTVBoxJarSo by mutableStateOf(sp.getBoolean("stv.tvbox.blockJarSo", true))
         private set
+    var showRssTab by mutableStateOf(sp.getBoolean("stv.home.showRss", true))
+        private set
+    var showToolsTab by mutableStateOf(sp.getBoolean("stv.home.showTools", true))
+        private set
     var autoRefreshSubscriptions by mutableStateOf(sp.getBoolean(KEY_AUTO_REFRESH_SUBS, true))
         private set
     var lastAutoRefreshSubsAt: Long
@@ -175,21 +190,96 @@ class SettingsStore(ctx: Context) {
     private val bottomTabLabelsState = mutableStateOf<Map<String, String>>(readRawStringMap(KEY_BOTTOM_TAB_LABELS))
     val bottomTabLabels: Map<String, String> get() = bottomTabLabelsState.value
     private val adultState = mutableStateOf(sp.getBoolean("gate.adult", false))
-    /** Compose state so home / search / 频道 / 漫画 re-filter as soon as the gate changes in 我的. */
+    /** Compose state so home / search / 漫画 re-filter as soon as the gate changes in 我的. */
     var adultUnlocked: Boolean
         get() = adultState.value
         set(v) { adultState.value = v; sp.edit().putBoolean("gate.adult", v).apply() }
+    // U14 成人开关拆分（对标 iOS SourceGate：adultChannels / adultManga / huangguo）
+    private val adultChannelsState = mutableStateOf(sp.getBoolean(KEY_ADULT_CHANNELS, adultState.value))
+    var adultChannels: Boolean
+        get() = adultChannelsState.value
+        set(v) { adultChannelsState.value = v; sp.edit().putBoolean(KEY_ADULT_CHANNELS, v).apply() }
+    private val adultMangaState = mutableStateOf(sp.getBoolean(KEY_ADULT_MANGA, adultState.value))
+    var adultManga: Boolean
+        get() = adultMangaState.value
+        set(v) { adultMangaState.value = v; sp.edit().putBoolean(KEY_ADULT_MANGA, v).apply() }
+    private val adultHuangguoState = mutableStateOf(sp.getBoolean(KEY_ADULT_HUANGGUO, adultState.value))
+    var adultHuangguo: Boolean
+        get() = adultHuangguoState.value
+        set(v) { adultHuangguoState.value = v; sp.edit().putBoolean(KEY_ADULT_HUANGGUO, v).apply() }
+    val showAdultChannels: Boolean get() = adultUnlocked && adultChannels && sourceLockUnlocked
+    val showAdultManga: Boolean get() = adultUnlocked && adultManga && sourceLockUnlocked
+    val showHuangguo: Boolean get() = adultUnlocked && adultHuangguo && sourceLockUnlocked
+
+    // U15 隐藏片源锁（源级锁，对标 iOS SourceGate `stv.sources.lock`）
+    private val lockEnabledState = mutableStateOf(sp.getBoolean(KEY_SOURCE_LOCK, false))
+    var lockEnabled: Boolean
+        get() = lockEnabledState.value
+        private set(v) { lockEnabledState.value = v; sp.edit().putBoolean(KEY_SOURCE_LOCK, v).apply() }
+    private val sourceLockUnlockedState = mutableStateOf(!sp.getBoolean(KEY_SOURCE_LOCK, false))
+    var sourceLockUnlocked: Boolean
+        get() = sourceLockUnlockedState.value
+        private set(v) { sourceLockUnlockedState.value = v }
+    val adultVisible: Boolean get() = adultUnlocked && sourceLockUnlocked
+    val needsAuthToTurnOffSourceLock: Boolean get() = lockEnabled && !sourceLockUnlocked
+
+    fun setSourceLock(on: Boolean) {
+        val next = app.iduanju.core.adult.SourceLockState(lockEnabled, sourceLockUnlocked).setLock(on)
+        lockEnabled = next.lockEnabled
+        sourceLockUnlocked = next.unlocked
+    }
+
+    fun unlockSources() {
+        sourceLockUnlocked = true
+    }
+
+    fun relockSources() {
+        if (lockEnabled) sourceLockUnlocked = false
+    }
+
+    // U18 外观三档（跟随系统 / 浅色 / 深色）
+    // 定制迁移：旧手动浅/深（ui.theme.mode）未迁到三档时按它初始化，不回落跟随系统。
+    private val appearanceState = mutableStateOf(
+        if (sp.contains(AppAppearanceMode.KEY)) AppAppearanceMode.fromRaw(sp.getString(AppAppearanceMode.KEY, null))
+        else when (sp.getString("ui.theme.mode", null)) {
+            "LIGHT" -> AppAppearanceMode.LIGHT
+            "DARK" -> AppAppearanceMode.DARK
+            else -> AppAppearanceMode.SYSTEM
+        },
+    )
+    var appearance: AppAppearanceMode
+        get() = appearanceState.value
+        set(v) { appearanceState.value = v; sp.edit().putString(AppAppearanceMode.KEY, v.raw).apply() }
+    fun isDarkTheme(systemDark: Boolean): Boolean = appearance.isDark(systemDark)
+
+    init {
+        if (!sp.contains(KEY_ADULT_CHANNELS) && !sp.contains(KEY_ADULT_MANGA) && !sp.contains(KEY_ADULT_HUANGGUO)) {
+            val master = adultState.value
+            sp.edit()
+                .putBoolean(KEY_ADULT_CHANNELS, master)
+                .putBoolean(KEY_ADULT_MANGA, master)
+                .putBoolean(KEY_ADULT_HUANGGUO, master)
+                .apply()
+        }
+    }
+
+    fun setAdultGate(state: app.iduanju.core.adult.AdultGateState) {
+        adultUnlocked = state.master
+        adultChannels = state.channels
+        adultManga = state.manga
+        adultHuangguo = state.huangguo
+    }
     var liveFavoriteChannels by mutableStateOf<Set<String>>(readStringList(KEY_LIVE_FAVORITES).toSet())
         private set
-    var homeOrder by mutableStateOf<List<String>>(readStringList(KEY_HOME_ORDER))
+    var homeOrder by mutableStateOf<List<String>>(readStringList(KEY_HOME_ORDER).filterNot { it == "channels" || it == "telegram" })
         private set
-    var homeHidden by mutableStateOf<Set<String>>(readStringList(KEY_HOME_HIDDEN).toSet() - "hongguo")
+    var homeHidden by mutableStateOf<Set<String>>(readStringList(KEY_HOME_HIDDEN).toSet() - "hongguo" - "channels" - "telegram")
         private set
     var homeFolders by mutableStateOf<List<HomeFolder>>(readFolders())
         private set
     var homeAliases by mutableStateOf<Map<String, String>>(readStringMap(KEY_HOME_ALIASES))
         private set
-    var pinnedSearchSources by mutableStateOf<List<String>>(readStringList(KEY_PINNED_SEARCH))
+    var pinnedSearchSources by mutableStateOf<List<String>>(readStringList(KEY_PINNED_SEARCH).filterNot { it == "channels" || it == "telegram" })
         private set
     var unlockedFolderIds by mutableStateOf<Set<String>>(emptySet())
         private set
@@ -199,7 +289,6 @@ class SettingsStore(ctx: Context) {
 
     fun updateAdultEyeOpen(open: Boolean) { adultEyeOpen = open; sp.edit().putBoolean(KEY_ADULT_EYE_OPEN, open).apply() }
 
-    fun updateShowChannelsTab(on: Boolean) { showChannelsTab = on; sp.edit().putBoolean("stv.home.showChannels", on).apply() }
     fun updateShowMangaTab(on: Boolean) { showMangaTab = on; sp.edit().putBoolean("stv.home.showManga", on).apply() }
     fun updateShowNovelTab(on: Boolean) { showNovelTab = on; sp.edit().putBoolean("stv.home.showNovel", on).apply() }
     fun updateShowMusicTab(on: Boolean) { showMusicTab = on; sp.edit().putBoolean("stv.home.showMusic", on).apply() }
@@ -207,6 +296,8 @@ class SettingsStore(ctx: Context) {
     fun updateEnableCMS(on: Boolean) { enableCMS = on; sp.edit().putBoolean("stv.sources.enableCMS", on).apply() }
     fun updateAllowTVBoxJar(on: Boolean) { allowTVBoxJar = on; sp.edit().putBoolean("stv.tvbox.allowJar", on).apply() }
     fun updateBlockTVBoxJarSo(on: Boolean) { blockTVBoxJarSo = on; sp.edit().putBoolean("stv.tvbox.blockJarSo", on).apply() }
+    fun updateShowRssTab(on: Boolean) { showRssTab = on; sp.edit().putBoolean("stv.home.showRss", on).apply() }
+    fun updateShowToolsTab(on: Boolean) { showToolsTab = on; sp.edit().putBoolean("stv.home.showTools", on).apply() }
     fun updateAutoRefreshSubscriptions(on: Boolean) {
         autoRefreshSubscriptions = on
         sp.edit().putBoolean(KEY_AUTO_REFRESH_SUBS, on).apply()
@@ -217,7 +308,17 @@ class SettingsStore(ctx: Context) {
         showNovel: Boolean = showNovelTab,
         showManga: Boolean = showMangaTab,
         showTVBox: Boolean = showTVBoxTab,
-    ): List<String> = BottomTabPrefs.orderedKeys(bottomTabOrder, showMusic, showNovel, showManga, showTVBox)
+        showRss: Boolean = showRssTab,
+        showTools: Boolean = showToolsTab,
+    ): List<String> = BottomTabPrefs.orderedKeys(
+        bottomTabOrder,
+        showMusic = showMusic,
+        showNovel = showNovel,
+        showManga = showManga,
+        showTVBox = showTVBox,
+        showRss = showRss,
+        showTools = showTools,
+    )
 
     fun bottomTabDisplayLabel(key: String, defaultLabel: String = BottomTabPrefs.DEFAULT_LABELS[key] ?: key): String =
         BottomTabPrefs.displayLabel(bottomTabLabels, key, defaultLabel)
@@ -298,9 +399,10 @@ class SettingsStore(ctx: Context) {
     }
 
     fun updateHomeOrder(orderedVisibleKeys: List<String>) {
-        val visibleSet = orderedVisibleKeys.toHashSet()
-        val hiddenSaved = homeOrder.filter { it !in visibleSet }
-        val merged = orderedVisibleKeys + hiddenSaved
+        val visible = orderedVisibleKeys.filterNot { it == "channels" || it == "telegram" }
+        val visibleSet = visible.toHashSet()
+        val hiddenSaved = homeOrder.filter { it !in visibleSet && it != "channels" && it != "telegram" }
+        val merged = visible + hiddenSaved
         if (merged == homeOrder) return
         homeOrder = merged
         writeStringList(KEY_HOME_ORDER, merged)
@@ -322,7 +424,6 @@ class SettingsStore(ctx: Context) {
     }
 
     fun reloadFromPrefs() {
-        showChannelsTab = sp.getBoolean("stv.home.showChannels", true)
         showMangaTab = sp.getBoolean("stv.home.showManga", true)
         showNovelTab = sp.getBoolean("stv.home.showNovel", true)
         showMusicTab = sp.getBoolean("stv.home.showMusic", true)
@@ -330,16 +431,23 @@ class SettingsStore(ctx: Context) {
         enableCMS = sp.getBoolean("stv.sources.enableCMS", false)
         allowTVBoxJar = sp.getBoolean("stv.tvbox.allowJar", false)
         blockTVBoxJarSo = sp.getBoolean("stv.tvbox.blockJarSo", true)
+        showRssTab = sp.getBoolean("stv.home.showRss", true)
+        showToolsTab = sp.getBoolean("stv.home.showTools", true)
         autoRefreshSubscriptions = sp.getBoolean(KEY_AUTO_REFRESH_SUBS, true)
         bottomTabOrderState.value = readStringList(KEY_BOTTOM_TAB_ORDER)
         bottomTabLabelsState.value = readRawStringMap(KEY_BOTTOM_TAB_LABELS)
         adultState.value = sp.getBoolean("gate.adult", false)
+        adultChannelsState.value = sp.getBoolean(KEY_ADULT_CHANNELS, adultState.value)
+        adultMangaState.value = sp.getBoolean(KEY_ADULT_MANGA, adultState.value)
+        adultHuangguoState.value = sp.getBoolean(KEY_ADULT_HUANGGUO, adultState.value)
+        lockEnabledState.value = sp.getBoolean(KEY_SOURCE_LOCK, false)
+        appearanceState.value = AppAppearanceMode.fromRaw(sp.getString(AppAppearanceMode.KEY, null))
         liveFavoriteChannels = readStringList(KEY_LIVE_FAVORITES).toSet()
-        homeOrder = readStringList(KEY_HOME_ORDER)
-        homeHidden = readStringList(KEY_HOME_HIDDEN).toSet() - "hongguo"
+        homeOrder = readStringList(KEY_HOME_ORDER).filterNot { it == "channels" || it == "telegram" }
+        homeHidden = readStringList(KEY_HOME_HIDDEN).toSet() - "hongguo" - "channels" - "telegram"
         homeFolders = readFolders()
         homeAliases = readStringMap(KEY_HOME_ALIASES)
-        pinnedSearchSources = readStringList(KEY_PINNED_SEARCH)
+        pinnedSearchSources = readStringList(KEY_PINNED_SEARCH).filterNot { it == "channels" || it == "telegram" }
         adultEyeOpen = sp.getBoolean(KEY_ADULT_EYE_OPEN, false)
     }
 
@@ -427,7 +535,7 @@ class SettingsStore(ctx: Context) {
 
     fun moveSourceToFolder(sourceKey: String, folderId: String) {
         val norm = normalizeHomeKey(sourceKey)
-        if (homeFolders.none { it.id == folderId }) return
+        if (norm.isEmpty() || homeFolders.none { it.id == folderId }) return
         val next = homeFolders.mapNotNull { f ->
             if (f.id == folderId) {
                 val keys = (f.sourceKeys.filterNot { it == norm } + norm).distinct()
@@ -465,6 +573,7 @@ class SettingsStore(ctx: Context) {
 
     fun setFolderLastActive(folderId: String, sourceKey: String) {
         val norm = normalizeHomeKey(sourceKey)
+        if (norm.isEmpty()) return
         val next = homeFolders.map { f ->
             if (f.id == folderId && f.lastActiveKey != norm) f.copy(lastActiveKey = norm) else f
         }
@@ -516,7 +625,7 @@ class SettingsStore(ctx: Context) {
     }
 
     fun setPinnedSearchSourcesBulk(list: List<String>) {
-        pinnedSearchSources = list.distinct()
+        pinnedSearchSources = list.filterNot { it == "channels" || it == "telegram" }.distinct()
         writeStringList(KEY_PINNED_SEARCH, pinnedSearchSources)
     }
 
@@ -529,10 +638,10 @@ class SettingsStore(ctx: Context) {
                 val name = o.optString("name").trim()
                 if (id.isEmpty() || name.isEmpty()) continue
                 val ks = o.optJSONArray("sourceKeys")?.let { ka ->
-                    (0 until ka.length()).mapNotNull { ka.optString(it).takeIf(String::isNotBlank)?.let(::normalizeHomeKey) }.distinct()
+                    (0 until ka.length()).mapNotNull { ka.optString(it).takeIf(String::isNotBlank)?.let(::normalizeHomeKey)?.takeIf(String::isNotBlank) }.distinct()
                 }.orEmpty()
                 if (ks.isEmpty()) continue
-                val last = o.optString("lastActiveKey").takeIf { it.isNotBlank() }?.let(::normalizeHomeKey)
+                val last = o.optString("lastActiveKey").takeIf { it.isNotBlank() }?.let(::normalizeHomeKey)?.takeIf { it in ks }
                 add(HomeFolder(id = id, name = name, icon = o.optString("icon", "folder").ifBlank { "folder" }, sourceKeys = ks, lastActiveKey = last ?: ks.first(), locked = o.optBoolean("locked", false)))
             }
         }
@@ -571,7 +680,8 @@ class SettingsStore(ctx: Context) {
         while (iter.hasNext()) {
             val k = iter.next()
             val v = obj.optString(k).trim()
-            if (k.isNotBlank() && v.isNotBlank()) out[normalizeHomeKey(k)] = v
+            val nk = normalizeHomeKey(k)
+            if (nk.isNotBlank() && v.isNotBlank()) out[nk] = v
         }
         out
     }.getOrDefault(emptyMap())
@@ -583,6 +693,10 @@ class SettingsStore(ctx: Context) {
     }
 
     companion object {
+        private const val KEY_ADULT_CHANNELS = "stv.sources.adultChannels"
+        private const val KEY_ADULT_MANGA = "stv.sources.adultManga"
+        private const val KEY_ADULT_HUANGGUO = "stv.sources.huangguo"
+        private const val KEY_SOURCE_LOCK = "stv.sources.lock"
         private const val KEY_HOME_ORDER = "stv.home.sourceOrder"
         private const val KEY_HOME_HIDDEN = "stv.home.hiddenSources"
         private const val KEY_HOME_FOLDERS = "stv.home.folders"
@@ -598,12 +712,17 @@ class SettingsStore(ctx: Context) {
         fun normalizeHomeKey(raw: String): String {
             val t = raw.trim()
             if (t.startsWith("folder:")) return t
-            if (t.startsWith("site:")) return t.removePrefix("site:")
-            if (t.startsWith("builtin:")) return t.removePrefix("builtin:")
-            if (t.startsWith("plugin:") || t.startsWith("cms:")) return t
-            if (t in setOf("hongguo", "channels", "manga", "novel", "music")) return t
-            if (t.startsWith("cms_")) return "cms:$t"
-            return "plugin:$t"
+            val bare = when {
+                t.startsWith("site:") -> t.removePrefix("site:")
+                t.startsWith("builtin:") -> t.removePrefix("builtin:")
+                else -> t
+            }
+            // 已移除的 Telegram「频道」首页键：旧排序/文件夹/别名里残留时过滤掉，不再生成入口
+            if (bare == "channels" || bare == "telegram") return ""
+            if (bare.startsWith("plugin:") || bare.startsWith("cms:")) return bare
+            if (bare in setOf("hongguo", "manga", "novel", "music")) return bare
+            if (bare.startsWith("cms_")) return "cms:$bare"
+            return "plugin:$bare"
         }
     }
 
@@ -634,6 +753,11 @@ class SettingsStore(ctx: Context) {
     var playbackCacheMB: Int
         get() = sp.getInt("playbackCacheMB", 600).coerceIn(100, 2000)
         set(v) { sp.edit().putInt("playbackCacheMB", v.coerceIn(100, 2000)).apply() }
+
+    /** U17：长视频字节预算预缓冲（对标 iOS `BufferSettings`，独立磁盘池 `LongVideoCache` 2 GB LRU）。 */
+    var longVideoPrefetchMB: Int
+        get() = app.iduanju.core.playback.PrefetchSettings.sanitize(sp.getInt(app.iduanju.core.playback.PrefetchSettings.KEY, app.iduanju.core.playback.PrefetchSettings.DEFAULT_MB))
+        set(v) { sp.edit().putInt(app.iduanju.core.playback.PrefetchSettings.KEY, app.iduanju.core.playback.PrefetchSettings.sanitize(v)).apply() }
 
     var danmakuArea: Float
         get() = sp.getFloat("danmakuArea", 1f / 3f)

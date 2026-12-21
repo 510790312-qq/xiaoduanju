@@ -1,5 +1,7 @@
 package app.iduanju.ui.tv.detail
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -143,7 +145,7 @@ private fun EpisodeCell(key: String, number: Int, isCurrent: Boolean, zone: Stri
     val focus = tvFocus(key = key, onClick = onClick, modifier = modifier, shape = CellShape, zone = zone, scaleOnFocus = false)
     val colors = cellColors(focus.focused, isCurrent)
     val cellModifier = focus.modifier.height(CELL_HEIGHT_DP.dp).background(colors.first, CellShape)
-        .then(colors.third?.let { Modifier.border(TvDimens.focusRing, it, CellShape) } ?: Modifier)
+        .then(colors.third?.let { Modifier.border(TvDimens.focusRing, gradientBorderBrush(it), CellShape) } ?: Modifier)
     Box(cellModifier, contentAlignment = Alignment.Center) {
         Text(number.toString(), color = colors.second, fontSize = TvDimens.textBody, fontWeight = FontWeight.SemiBold)
         if (isCurrent) Box(Modifier.align(Alignment.TopEnd).padding(4.dp).size(5.dp).background(IdjThemeColors.accent, RoundedCornerShape(50)))

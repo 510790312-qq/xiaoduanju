@@ -1,5 +1,7 @@
 package app.iduanju.ui.library
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.unit.IntOffset
@@ -17,6 +19,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.rounded.Close
@@ -256,7 +259,7 @@ internal fun FavoriteManageCell(
                 Modifier.fillMaxWidth().aspectRatio(0.75f)
                     .then(if (seriesId.isNotEmpty()) Modifier.continuitySharedElement("poster-$seriesId") else Modifier)
                     .clip(PosterShape).background(c.glass)
-                    .then(if (editing && selected) Modifier.border(2.dp, c.accent, PosterShape) else Modifier),
+                    .then(if (editing && selected) Modifier.border(2.dp, gradientBorderBrush(c.accent), PosterShape) else Modifier),
             ) {
                 AsyncImage(cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 if (editing) {
@@ -265,7 +268,7 @@ internal fun FavoriteManageCell(
                         Modifier.align(Alignment.TopStart).padding(6.dp).size(22.dp)
                             .clip(CircleShape)
                             .background(if (selected) c.accent else Color.Black.copy(0.45f))
-                            .border(1.2.dp, if (selected) c.accent else Color.White.copy(0.78f), CircleShape),
+                            .border(1.2.dp, gradientBorderBrush(if (selected) c.accent else Color.White.copy(0.78f)), CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (selected) Icon(Icons.Filled.Check, null, tint = c.onAccent, modifier = Modifier.size(14.dp))
@@ -302,6 +305,7 @@ private fun HistoryRow(p: WatchProgress, onOpen: (String) -> Unit, onRemove: (St
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(Modifier.size(64.dp, 86.dp).continuitySharedElement("poster-${p.seriesId}").clip(RoundedCornerShape(8.dp)).background(c.glass)) {
+                Icon(Icons.Outlined.Movie, null, tint = c.secondary.copy(alpha = 0.45f), modifier = Modifier.align(Alignment.Center).size(22.dp))
                 AsyncImage(p.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {

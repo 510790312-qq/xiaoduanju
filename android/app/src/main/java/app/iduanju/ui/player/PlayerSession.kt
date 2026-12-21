@@ -27,6 +27,8 @@ import app.iduanju.core.hongguo.HGPlayLine
 import app.iduanju.core.hongguo.HGSeriesDetail
 import app.iduanju.core.hongguo.HGStream
 import app.iduanju.core.tvbox.Programme
+import app.iduanju.core.huangguo.HuangguoClient
+import app.iduanju.data.Catalog
 import app.iduanju.data.WatchProgress
 import app.iduanju.ui.UiEvidence
 import kotlinx.coroutines.CancellationException
@@ -277,6 +279,8 @@ class PlayerSession internal constructor(
     private var streamsJob: Job? = null
     private var pollJob: Job? = null
     private var completedJob: Job? = null
+    /** U17: the running long-video byte-budget prefetcher, if any. */
+    private var longVideoPrefetch: LongVideoPrefetchDriver? = null
     private var mediaReady = false
     private var loadedAt = 0L
     /** When this stream began to be opened: the first-frame limit counts from here. */
@@ -378,6 +382,8 @@ class PlayerSession internal constructor(
 
     internal fun release() {
         recordProgress(force = true)
+        longVideoPrefetch?.stop()
+        longVideoPrefetch = null
         listOf(loadJob, watchJob, stallJob, prefetchJob, streamsJob, pollJob, completedJob).forEach { it?.cancel() }
         player.removeListener(listener)
         seekExtractor.release()
@@ -651,7 +657,7 @@ class PlayerSession internal constructor(
         startedAt = startAt
         loadJob = scope.launch {
             // Flipping through channels: only the one the user stops at is opened.
-            if (live && switching) delay(220)
+            if (live && switching) delay(120)
             try {
                 if (fixture) { playFixture(); return@launch }
                 val prefer = if (channelList) null else lib.preferredQuality(seriesId)
@@ -714,6 +720,7 @@ class PlayerSession internal constructor(
         if (!p.uri.startsWith("$CENC_SCHEME://")) seekExtractor.setSource(p.uri, p.headers, p.hls || channelList)
         p.note?.let { android.util.Log.i("IDJ", "hls: $it") }
         CencStore.focus(p.uri.takeIf { it.startsWith("$CENC_SCHEME://") }?.removePrefix("$CENC_SCHEME://"))
+        // 不传 longVideo：播放走已验证的 MediaHeadCache 只读路径（U17 预取隔离，见 startLongVideoPrefetch）。
         val source = PlayerSources.create(ctx, p, mediaId = mediaIdFor(lineIndex, epIndex, ep))
         if (startAt > 0L) player.setMediaSource(source, startAt) else player.setMediaSource(source)
         mediaReady = true
@@ -723,6 +730,7 @@ class PlayerSession internal constructor(
         if (inForeground()) player.play() else player.playWhenReady = false
         watchFirstFrame()
         prefetch(ep)
+        startLongVideoPrefetch(p)
         if (channelList) recordProgress(force = true)
     }
 
@@ -754,7 +762,8 @@ class PlayerSession internal constructor(
 
     /** Next episodes: resolved, opened and their first bytes local, plus danmaku prefetch. */
     private fun prefetch(ep: HGEpisode) {
-        // resolving a TVBox episode may open a hidden page or run scripts: not while another one plays
+        // resolving a TVBox episode may open a hidden page or run scripts, and many sites bind the
+        // play token/session to the latest resolve: never while another one plays (5-6s IO failure).
         if (channelList || queued || fixture || (tvPlayback && multiLine) || app.iduanju.data.Catalog.isTVBox(seriesId) || !IdjApp.instance.settings.prefetchEnabled) return
         val index = epIndex
         prefetchJob = scope.launch {
@@ -781,6 +790,33 @@ class PlayerSession internal constructor(
                 if (epIndex == index) episodes.getOrNull(index + 2)?.let { EpisodeCache.warm(it, prefer) }
             }
         }
+    }
+
+    /**
+     * U17: is this a long video in iOS `DramaSource.isLongVideo` terms — a single long stream, not a
+     * short drama. Hongguo / Huangguo / Telegram / live / fixtures / queued chapters are not; a plugin
+     * video is long unless its manifest type is `shortdrama`; a direct video (no plugin) is long.
+     */
+    private val isLongVideo: Boolean
+        get() {
+            if (channelList || fixture || queued) return false
+            if (Catalog.isHongguo(seriesId)) return false
+            if (HuangguoClient.isHuangguo(seriesId)) return false
+            return !PlayerNextDrama.isPluginShortDrama(seriesId)
+        }
+
+    /**
+     * 定制隔离：上游 U17 长视频字节预取不在此启动。默认 128MB 预算会在 play() 后立即并发
+     * 下载后续分片（CacheWriter 写同一 SimpleCache），与本地已回退的激进预取同类——曾致
+     * 播 5-6 秒失败、缓存写穿与播放读竞争。未经真机证明持续播放不受影响前保持关闭；
+     * LongVideoPrefetchDriver / LongVideoCache 代码保留，验证后再开启。下一集预取仍走
+     * 上面带守卫与延迟的 [prefetch]（TVBox 排除、首帧后、长视频近结尾）。
+     */
+    private fun startLongVideoPrefetch(p: Playable) {
+        longVideoPrefetch?.stop()
+        longVideoPrefetch = null
+        if (!isLongVideo || p.live) return
+        return
     }
 
     // ── watchdog / failover ─────────────────────────────────────────────────────────────────────────────

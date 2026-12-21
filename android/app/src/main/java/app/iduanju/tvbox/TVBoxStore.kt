@@ -115,6 +115,10 @@ class TVBoxStore(private val ctx: Context) {
         blockNativeSo = { app.iduanju.IdjApp.instance.settings.blockTVBoxJarSo },
     )
     val engine: TVBoxEngine get() = engineRef
+    private lateinit var snifferRef: WebSniffer
+
+    /** Pay the WebView provider init while browsing TVBox, not during the first sniffed play. */
+    fun warmSniffer() { if (::snifferRef.isInitialized) snifferRef.warm() }
 
     var state by mutableStateOf(TVBoxState())
         private set
@@ -137,7 +141,7 @@ class TVBoxStore(private val ctx: Context) {
 
     init {
         val storage = PrefsStorage(ctx)
-        val sniffer = WebSniffer(ctx.applicationContext) { engineRef.runningPort }
+        val sniffer = WebSniffer(ctx.applicationContext) { engineRef.runningPort }.also { snifferRef = it }
         val assets = ctx.applicationContext.assets
         val platform = TVBoxPlatform(
             js = { QuickJsTvEngine() }, python = PyRuntime.create(ctx), jar = jar, sniffer = sniffer,

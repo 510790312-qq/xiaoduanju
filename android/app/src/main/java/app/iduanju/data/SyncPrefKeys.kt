@@ -3,7 +3,6 @@ package app.iduanju.data
 import app.iduanju.music.MusicStore
 import app.iduanju.novel.NovelProgressStore
 import app.iduanju.plugin.PluginStore
-import app.iduanju.tg.TGStore
 
 /**
  * 原生设置（归档里的 `androidPrefsBase64`）中各键在 WebDAV 同步里的归属：
@@ -17,17 +16,18 @@ internal object SyncPrefKeys {
     private const val PREFS_LIBRARY = "library"
     private const val PREFS_NOVEL = "novel"
 
-    /** 设备 ID、引导页、更新检查、缓存与本机网络探测结果、页面选中记忆。 */
+    /** 设备 ID、引导页、更新检查、缓存与本机网络探测结果、页面选中记忆；已移除的 Telegram 旧键一并归此，不导出/不导入/不同步。 */
     private val deviceLocalKeys = mapOf(
         PREFS_IDJ to setOf(
             "stv.onboarding.done", "update.lastCheck", "update.ignoredTag", "stv.danmaku.did", "stv.danmaku.iid",
-            "hg.purePlayerDevice", "dev.playerSystemProxy", "playbackCacheMB", MusicStore.CLOUD_PLAYLISTS_KEY,
+            "hg.purePlayerDevice", "dev.playerSystemProxy", "playbackCacheMB", "stv.buffer.longVideoMB", MusicStore.CLOUD_PLAYLISTS_KEY,
             SettingsStore.KEY_LAST_AUTO_REFRESH_SUBS_AT,
+            "stv.home.showChannels",
         ),
         PREFS_NOVEL to setOf("rankSource"),
     )
     private val deviceLocalPrefixes = mapOf(
-        PREFS_IDJ to listOf("stv.huangguo."),
+        PREFS_IDJ to listOf("stv.huangguo.", "stv.tg."),
         PREFS_NOVEL to listOf("cloudShelf."),
     )
 
@@ -46,9 +46,11 @@ internal object SyncPrefKeys {
     /** 插件索引例外：超过便携大小上限的插件只在原生索引里，这部分仍走原生段，见 [ConfigDocWriter]。 */
     private val portableOwnedKeys = mapOf(
         PREFS_IDJ to setOf(
-            PluginStore.KEY, PluginStore.SUBS, CMSStore.KEY, TGStore.KEY, TGStore.RULES,
-            "gate.adult", "stv.hls.adstrip", "adStrip",
-            "stv.home.showChannels", "stv.home.showManga", "stv.home.showNovel", "stv.home.showMusic", "stv.home.showTVBox",
+            PluginStore.KEY, PluginStore.SUBS, CMSStore.KEY,
+            "gate.adult", "stv.sources.adultChannels", "stv.sources.adultManga", "stv.sources.huangguo",
+            "stv.hls.adstrip", "adStrip",
+            "stv.home.showManga", "stv.home.showNovel", "stv.home.showMusic", "stv.home.showTVBox",
+            "stv.home.showRss", "stv.home.showTools",
             "stv.sources.enableCMS", "stv.home.sourceOrder", "stv.home.hiddenSources", "stv.home.folders",
             "stv.home.sourceAliases", "stv.search.pinnedSources",
             SettingsStore.KEY_BOTTOM_TAB_ORDER, SettingsStore.KEY_BOTTOM_TAB_LABELS,

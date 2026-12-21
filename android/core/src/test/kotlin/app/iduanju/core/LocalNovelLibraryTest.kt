@@ -79,6 +79,67 @@ class LocalNovelLibraryTest {
     }
 
     @Test
+    fun `importing an epub stores author chapters format and cover on disk`() {
+        val root = Files.createTempDirectory("local-novel-epub").toFile()
+        val lib = LocalNovelLibrary(root)
+
+        val loaded = lib.import(buildEpub(), "雾港夜航.epub", nowMs = 1000L)
+
+        assertEquals("雾港夜航", loaded.entry.title)
+        assertEquals("林晚", loaded.entry.author)
+        assertEquals("EPUB", loaded.entry.format)
+        assertEquals(listOf("第一章 雨夜", "第二章 渡口"), loaded.entry.chapters.map { it.title })
+        assertTrue(loaded.text.contains("雨落雾港，灯火未熄。"))
+        assertTrue(loaded.entry.coverPath.isNotBlank())
+        assertTrue(File(loaded.entry.coverPath).isFile)
+        assertEquals("cover.jpg", File(loaded.entry.coverPath).name)
+
+        // Survives a fresh library instance reading the same root (meta.json round-trip).
+        val reloaded = LocalNovelLibrary(root).list()
+        assertEquals(1, reloaded.size)
+        assertEquals("EPUB", reloaded.single().format)
+        assertEquals(loaded.entry.coverPath, reloaded.single().coverPath)
+        assertTrue(LocalNovelLibrary(root).load(loaded.entry.id)!!.text.contains("渡口的雾比雨更重。"))
+    }
+
+    private fun buildEpub(): ByteArray {
+        val container = """<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>"""
+        val opf = """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>雾港夜航</dc:title>
+    <dc:creator>林晚</dc:creator>
+    <meta name="cover" content="cover-img"/>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="cover-img" href="cover.jpg" media-type="image/jpeg"/>
+  </manifest>
+  <spine><itemref idref="ch1"/><itemref idref="ch2"/></spine>
+</package>"""
+        val out = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(out).use { zip ->
+            for ((name, bytes) in listOf(
+                "mimetype" to "application/epub+zip".toByteArray(Charsets.UTF_8),
+                "META-INF/container.xml" to container.toByteArray(Charsets.UTF_8),
+                "OEBPS/content.opf" to opf.toByteArray(Charsets.UTF_8),
+                "OEBPS/ch1.xhtml" to "<html><body><h1>第一章 雨夜</h1><p>雨落雾港，灯火未熄。</p></body></html>".toByteArray(Charsets.UTF_8),
+                "OEBPS/ch2.xhtml" to "<html><body><h1>第二章 渡口</h1><p>渡口的雾比雨更重。</p></body></html>".toByteArray(Charsets.UTF_8),
+                "OEBPS/cover.jpg" to byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2, 3),
+            )) {
+                zip.putNextEntry(java.util.zip.ZipEntry(name))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+        }
+        return out.toByteArray()
+    }
+
+    @Test
     fun `resolveProgress restores per-book chapter and offset instead of resetting to chapter zero`() {
         val byBook = LocalNovelLibrary.SavedPos(chapter = 4, offset = 320, updatedAt = 2000L)
         val byTitle = LocalNovelLibrary.SavedPos(chapter = 2, offset = 50, updatedAt = 3000L)

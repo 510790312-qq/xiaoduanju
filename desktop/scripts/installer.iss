@@ -1,6 +1,6 @@
 ; Inno Setup script for iDuanJu Windows x64 installer (supports silent auto-update & version rollback)
 #ifndef AppVersion
-  #define AppVersion "1.0.5"
+  #define AppVersion "1.0.6"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\build\windows\x64\runner\Release"

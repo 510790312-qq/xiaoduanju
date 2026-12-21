@@ -242,7 +242,7 @@ fun DomainAuthHostOverlay() {
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(c.bg.copy(alpha = 0.65f))
-                    .border(0.8.dp, c.cardBorder, RoundedCornerShape(12.dp))
+                    .border(0.8.dp, gradientBorderBrush(c.cardBorder), RoundedCornerShape(12.dp))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {

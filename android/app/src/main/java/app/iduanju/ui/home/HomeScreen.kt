@@ -1,5 +1,7 @@
 package app.iduanju.ui.home
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
@@ -135,7 +137,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Mirrors iOS HomeSource / HomeTab (HomeView.swift). */
-enum class HomeSource(val label: String) { hongguo("红果"), huangguo("黄果"), ai("AI剧"), channels("频道"), manga("漫画"), novel("小说") }
+enum class HomeSource(val label: String) { hongguo("红果"), huangguo("黄果"), ai("AI剧"), manga("漫画"), novel("小说") }
 
 sealed class HomeTab(val subLabel: String) {
     data class Hongguo(val g: HGRankGenre) : HomeTab(
@@ -371,18 +373,12 @@ fun HomeScreen(onOpenDetail: (String) -> Unit, onSearch: () -> Unit = {}, onPlay
                 val selectedPage = pager.currentPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
                 val hasCustomChannels = allManageable.size > 7 || allManageable.size > pages.size || settings.homeFolders.isNotEmpty()
                 val channelBtnLabel = if (hasCustomChannels) "频道 · ${allManageable.size}" else "频道"
-                var pendingAuthAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-                val credentialLauncher = rememberLauncherForActivityResult(
-                    ActivityResultContracts.StartActivityForResult(),
-                ) { result ->
-                    val action = pendingAuthAction
-                    pendingAuthAction = null
-                    if (result.resultCode == Activity.RESULT_OK) {
-                        action?.invoke()
-                    } else {
-                        homeToast = "身份验证未通过，文件夹保持锁定"
-                    }
-                }
+                val deviceAuth = rememberDeviceAuth(
+                    onUnavailable = { homeToast = it },
+                    onFailed = { homeToast = "身份验证未通过，文件夹保持锁定" },
+                )
+                fun requireDeviceAuth(title: String, desc: String, onVerified: () -> Unit) =
+                    deviceAuth(title, desc, onVerified)
                 val lifecycleOwner = LocalLifecycleOwner.current
                 DisposableEffect(lifecycleOwner) {
                     val obs = LifecycleEventObserver { _, event ->
@@ -392,22 +388,6 @@ fun HomeScreen(onOpenDetail: (String) -> Unit, onSearch: () -> Unit = {}, onPlay
                     }
                     lifecycleOwner.lifecycle.addObserver(obs)
                     onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
-                }
-                fun requireDeviceAuth(title: String, desc: String, onVerified: () -> Unit) {
-                    val km = ctx.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-                    @Suppress("DEPRECATION")
-                    val intent = if (km?.isDeviceSecure == true) {
-                        km.createConfirmDeviceCredentialIntent(title, desc)
-                    } else {
-                        null
-                    }
-                    if (intent != null) {
-                        pendingAuthAction = onVerified
-                        credentialLauncher.launch(intent)
-                    } else {
-                        homeToast = "设备未设置锁屏密码，已直接通过验证"
-                        onVerified()
-                    }
                 }
                 fun enterFolder(f: app.iduanju.data.HomeFolder, members: List<HomePageRef>) {
                     if (members.any { it.key == current.key }) {
@@ -695,7 +675,6 @@ fun HomeScreen(onOpenDetail: (String) -> Unit, onSearch: () -> Unit = {}, onPlay
                         HomeSource.huangguo -> app.iduanju.huangguo.HuangguoFeedPage(onOpenDetail)
                         HomeSource.manga -> app.iduanju.manga.MangaHomePage(onOpenManga)
                         HomeSource.novel -> app.iduanju.novel.NovelScreen(onBack = {}, embedded = true, onFullScreenChange = { novelFullScreen = it })
-                        HomeSource.channels -> app.iduanju.tg.ChannelFeedPage(onPlay)
                         HomeSource.ai -> AiPage(onOpenDetail)
                         else -> FeedPage(target as HomeSource, onOpenDetail)
                     }
@@ -714,7 +693,7 @@ private fun HomePluginsEmptyPage() {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             EmptyState(
                 "暂未安装片源插件",
-                note = "App 保持纯净，不内置第三方片源与插件。请前往「我的 → 插件」导入 .idjplugin 插件包或添加订阅，也可向右滑动使用频道、漫画与小说。",
+                note = "App 保持纯净，不内置第三方片源与插件。请前往「我的 → 插件」导入 .idjplugin 插件包或添加订阅，也可向右滑动使用漫画与小说。",
                 icon = Icons.Filled.FilterList,
             )
             GlassButton("前往安装插件") { go("plugins") }
@@ -768,7 +747,7 @@ private fun MobileOnboardingSheet(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
                         .background(c.surface)
-                        .border(0.75.dp, c.hairline, RoundedCornerShape(14.dp))
+                        .border(0.75.dp, gradientBorderBrush(c.hairline), RoundedCornerShape(14.dp))
                         .padding(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.Top,
@@ -793,7 +772,7 @@ private fun MobileOnboardingSheet(
                     .height(44.dp)
                     .clip(CircleShape)
                     .background(c.surface)
-                    .border(0.75.dp, c.hairline, CircleShape)
+                    .border(0.75.dp, gradientBorderBrush(c.hairline), CircleShape)
                     .pressClick(label = "从备份还原") { onGoBackup() },
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
@@ -818,7 +797,7 @@ private fun MobileOnboardingSheet(
 /** iOS AI剧: 红果 AI剧 | 黄果 AI 站 (the latter only behind the adult gate). */
 @Composable
 private fun AiPage(onOpen: (String) -> Unit) {
-    if (!IdjApp.instance.cms.adultUnlocked) { FeedPage(HomeSource.ai, onOpen); return }
+    if (!IdjApp.instance.settings.showHuangguo) { FeedPage(HomeSource.ai, onOpen); return }
     val aiTabs = remember { listOf("红果 AI剧", "黄果 AI 站") }
     val sel = (HomeSubSel.map[HomeSource.ai.label] ?: 0).coerceIn(0, 1)
     val metrics = LocalLayoutMetrics.current

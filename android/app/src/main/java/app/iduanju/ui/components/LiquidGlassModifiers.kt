@@ -928,7 +928,7 @@ fun Modifier.liquidGlass(
             .then(if (activeOverlay.alpha > 0f) Modifier.background(activeOverlay) else Modifier)
             .then(
                 if (!isLiquid) {
-                    Modifier.border(0.7.dp, frostBorder, shape)
+                    Modifier.border(0.7.dp, gradientBorderBrush(frostBorder), shape)
                 } else {
                     Modifier.border(0.6.dp, Brush.verticalGradient(listOf(rimTop, rimBottom)), shape)
                 }

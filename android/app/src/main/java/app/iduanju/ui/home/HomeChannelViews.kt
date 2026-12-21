@@ -1,5 +1,7 @@
 package app.iduanju.ui.home
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.semantics.contentDescription
@@ -33,6 +35,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
@@ -55,6 +59,7 @@ import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Headphones
@@ -115,6 +120,7 @@ import app.iduanju.core.cms.CMSSite
 import app.iduanju.core.hongguo.HGRankGenre
 import app.iduanju.core.hongguo.HGRankSub
 import app.iduanju.core.hongguo.HGSeries
+import app.iduanju.data.BottomTabPrefs
 import app.iduanju.data.WatchProgress
 import app.iduanju.plugin.PluginStore
 import app.iduanju.ui.Routes
@@ -134,7 +140,7 @@ internal val HomeChannelSheetOpen = mutableStateOf(false)
 
 /** Sub-tab chosen from the 频道 sheet, per home page label. */
 object HomeSubSel { val map = androidx.compose.runtime.mutableStateMapOf<String, Int>() }
-/** One-shot request from another tab (我的 → Telegram 频道 / 漫画) to show a home source page. */
+/** One-shot request from another tab (我的 → 漫画) to show a home source page. */
 object HomeJump { var label by androidx.compose.runtime.mutableStateOf<String?>(null) }
 
 private enum class HomeChannelBucket(val label: String) {
@@ -254,7 +260,7 @@ internal fun ChannelSheet(
             ContinuityCapsuleTabs(
                 items = listOf(false, true),
                 selected = manageMode,
-                label = { if (it) "顶栏排序 (${visibleItems.size})" else "频道工作台 (${allItems.size})" },
+                label = { if (it) "顶栏排序" else "频道工作台" },
                 onSelect = { manageMode = it },
             )
 
@@ -326,8 +332,6 @@ private fun ChannelOverviewStrip(
         ChannelStatTile(
             modifier = Modifier.weight(1f),
             label = "首页显示",
-            value = "$visibleCount",
-            suffix = "/$totalCount",
             dotColor = if (visibleCount > 0) c.ok else c.tertiary,
             active = !manageMode && filter == "首页显示",
             onClick = onTapVisible,
@@ -335,18 +339,13 @@ private fun ChannelOverviewStrip(
         ChannelStatTile(
             modifier = Modifier.weight(1f),
             label = "已收起",
-            value = "$hiddenCount",
-            suffix = "",
-            dotColor = if (hiddenCount > 0) c.accentWarm else c.tertiary,
-            valueColor = if (hiddenCount > 0) c.accentWarm else c.text,
+dotColor = if (hiddenCount > 0) c.accentWarm else c.tertiary,
             active = !manageMode && filter == "已收起",
             onClick = onTapHidden,
         )
         ChannelStatTile(
             modifier = Modifier.weight(1f),
             label = "导入片源",
-            value = "$importedVisibleCount",
-            suffix = "/$importedTotalCount",
             dotColor = if (importedTotalCount > 0) c.accent else c.tertiary,
             active = manageMode,
             onClick = onTapImported,
@@ -358,10 +357,7 @@ private fun ChannelOverviewStrip(
 private fun ChannelStatTile(
     modifier: Modifier,
     label: String,
-    value: String,
-    suffix: String,
     dotColor: Color,
-    valueColor: Color = IdjThemeColors.text,
     active: Boolean,
     onClick: () -> Unit,
 ) {
@@ -371,7 +367,7 @@ private fun ChannelStatTile(
         modifier
             .clip(shape)
             .background(if (active) c.accentSoft else c.card)
-            .border(0.8.dp, if (active) c.accentLine else c.cardBorder, shape)
+            .border(0.8.dp, gradientBorderBrush(if (active) c.accentLine else c.cardBorder), shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -379,12 +375,6 @@ private fun ChannelStatTile(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
             Text(label, color = c.secondary, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(value, color = valueColor, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
-            if (suffix.isNotEmpty()) {
-                Text(suffix, color = c.secondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(bottom = 1.dp))
-            }
         }
     }
 }
@@ -409,6 +399,7 @@ private fun ChannelWorkbenchBody(
 ) {
     val c = IdjThemeColors
     val settings = IdjApp.instance.settings
+    var namingKey by remember { mutableStateOf<String?>(null) }
     val autoExpand = q.isNotEmpty() || filter != "全部"
     val anyCollapsed = activeBuckets.any { it in collapsedBuckets }
     val firstVisibleKey = visibleItems.firstOrNull()?.key
@@ -416,14 +407,14 @@ private fun ChannelWorkbenchBody(
     // Status filter chips + expand/collapse all
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            ToneChip("全部", filter == "全部", neutral = true, small = true, count = allItems.size) { onFilterChange("全部") }
-            ToneChip("首页显示", filter == "首页显示", small = true, count = visibleItems.size) { onFilterChange("首页显示") }
+            ToneChip("全部", filter == "全部", neutral = true, small = true) { onFilterChange("全部") }
+            ToneChip("首页显示", filter == "首页显示", small = true) { onFilterChange("首页显示") }
             // 小眼睛：默认闭眼，成人源封面打雾；点一下睁眼清晰显示，再点闭上。记住选择。
             val eyeOpen = settings.adultEyeOpen
             Box(
                 Modifier.clip(CircleShape)
                     .background(if (eyeOpen) c.accentSoft else c.card)
-                    .border(0.8.dp, if (eyeOpen) c.accentLine else c.cardBorder, CircleShape)
+                    .border(0.8.dp, gradientBorderBrush(if (eyeOpen) c.accentLine else c.cardBorder), CircleShape)
                     .clickable { settings.updateAdultEyeOpen(!eyeOpen) }
                     .semantics { contentDescription = if (eyeOpen) "成人源封面清晰显示，点击打雾" else "成人源封面已打雾，点击清晰显示" }
                     .padding(horizontal = 8.dp, vertical = 5.dp),
@@ -437,12 +428,12 @@ private fun ChannelWorkbenchBody(
                 )
             }
             if (hiddenItems.isNotEmpty() || filter == "已收起") {
-                ToneChip("已收起", filter == "已收起", small = true, count = hiddenItems.size) { onFilterChange("已收起") }
+                ToneChip("已收起", filter == "已收起", small = true) { onFilterChange("已收起") }
             }
         }
         if (activeBuckets.isNotEmpty() && !autoExpand) {
             Box(
-                Modifier.clip(CircleShape).background(c.card).border(0.8.dp, c.cardBorder, CircleShape)
+                Modifier.clip(CircleShape).background(c.card).border(0.8.dp, gradientBorderBrush(c.cardBorder), CircleShape)
                     .clickable {
                         if (anyCollapsed) collapsedBuckets.clear()
                         else { collapsedBuckets.clear(); collapsedBuckets.addAll(activeBuckets) }
@@ -474,7 +465,7 @@ private fun ChannelWorkbenchBody(
                 Spacer(Modifier.width(6.dp))
                 Text("顶栏文件夹分组", color = c.text, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 Box(
-                    Modifier.clip(CircleShape).background(c.card).border(0.8.dp, c.cardBorder, CircleShape)
+                    Modifier.clip(CircleShape).background(c.card).border(0.8.dp, gradientBorderBrush(c.cardBorder), CircleShape)
                         .clickable {
                             val shorts = allItems.filter { homeBucketOf(it) == HomeChannelBucket.SHORTDRAMA }.map { it.key }
                             val videos = allItems.filter { homeBucketOf(it) == HomeChannelBucket.VIDEO }.map { it.key }
@@ -500,15 +491,13 @@ private fun ChannelWorkbenchBody(
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     items(settings.homeFolders, key = { it.id }) { f ->
                         Row(
-                            Modifier.clip(CircleShape).background(c.card).border(0.8.dp, c.cardBorder, CircleShape)
+                            Modifier.clip(CircleShape).background(c.card).border(0.8.dp, gradientBorderBrush(c.cardBorder), CircleShape)
                                 .clickable { wbEditingFolder = f }.padding(horizontal = 11.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(folderIconVector(f.icon, f.locked), null, tint = c.accent, modifier = Modifier.size(13.dp))
                             Spacer(Modifier.width(5.dp))
                             Text(f.name, color = c.text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.width(4.dp))
-                            Text("${f.sourceKeys.size}", color = c.secondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                         }
                     }
                 }
@@ -562,15 +551,6 @@ private fun ChannelWorkbenchBody(
                     }
                     Spacer(Modifier.width(9.dp))
                     Text(bk.label, color = c.text, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        "$shownCount/${items.size}",
-                        color = c.secondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.clip(CircleShape).background(c.glass).padding(horizontal = 7.dp, vertical = 2.dp),
-                    )
                     Spacer(Modifier.weight(1f))
                     if (hideableKeys.isNotEmpty()) {
                         val targetHide = shownCount > 0
@@ -654,7 +634,7 @@ private fun ChannelWorkbenchBody(
             val p = page.target as? HomeSource ?: return@forEach
             val subs: List<String> = when (p) {
                 HomeSource.huangguo -> listOf("视频站", "App 源")
-                HomeSource.ai -> p.subs().map { it.subLabel } + if (IdjApp.instance.cms.adultUnlocked) listOf("黄果 AI 站") else emptyList()
+                HomeSource.ai -> p.subs().map { it.subLabel } + if (IdjApp.instance.settings.showHuangguo) listOf("黄果 AI 站") else emptyList()
                 HomeSource.hongguo -> p.subs().map { it.subLabel }
                 else -> emptyList()
             }
@@ -676,11 +656,15 @@ private fun ChannelWorkbenchBody(
     }
 
     // Collapsible feature & navigation switches
-    val featureSwitches = listOf(
-        settings.showChannelsTab, settings.showMangaTab, settings.showNovelTab,
-        settings.showMusicTab, settings.showTVBoxTab, settings.enableCMS,
+    val features = listOf(
+        Triple(BottomTabPrefs.KEY_MANGA, "底部漫画", settings.showMangaTab),
+        Triple(BottomTabPrefs.KEY_NOVEL, "底部小说", settings.showNovelTab),
+        Triple(BottomTabPrefs.KEY_MUSIC, "底部音乐", settings.showMusicTab),
+        Triple(BottomTabPrefs.KEY_RSS, settings.bottomTabDisplayLabel(BottomTabPrefs.KEY_RSS), settings.showRssTab),
+        Triple(BottomTabPrefs.KEY_TOOLS, settings.bottomTabDisplayLabel(BottomTabPrefs.KEY_TOOLS), settings.showToolsTab),
+        Triple(BottomTabPrefs.KEY_TVBOX, "底部 TVBox", settings.showTVBoxTab),
+        Triple("cms", "苹果 CMS", settings.enableCMS),
     )
-    val enabledFeatureCount = featureSwitches.count { it }
     Column(Modifier.fillMaxWidth().dsCard(16.dp)) {
         Row(
             Modifier.fillMaxWidth().clickable(onClick = onToggleFeaturesExpanded).padding(horizontal = 12.dp, vertical = 10.dp),
@@ -688,9 +672,7 @@ private fun ChannelWorkbenchBody(
         ) {
             Icon(
                 if (featuresExpanded) Icons.Outlined.ExpandMore else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                null,
-                tint = c.secondary,
-                modifier = Modifier.size(18.dp),
+                null, tint = c.secondary, modifier = Modifier.size(18.dp),
             )
             Spacer(Modifier.width(6.dp))
             Box(Modifier.size(26.dp).clip(RoundedCornerShape(8.dp)).background(c.glass), contentAlignment = Alignment.Center) {
@@ -698,28 +680,65 @@ private fun ChannelWorkbenchBody(
             }
             Spacer(Modifier.width(9.dp))
             Text("功能频道与导航开关", color = c.text, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.width(7.dp))
-            Text(
-                "$enabledFeatureCount/${featureSwitches.size}",
-                color = c.secondary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier.clip(CircleShape).background(c.glass).padding(horizontal = 7.dp, vertical = 2.dp),
-            )
         }
         if (featuresExpanded) {
             Hairline(Modifier.padding(start = 12.dp))
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SheetTile("频道", settings.showChannelsTab, Modifier.weight(1f).fillMaxHeight()) { settings.updateShowChannelsTab(!settings.showChannelsTab) }
-                    SheetTile("底部漫画", settings.showMangaTab, Modifier.weight(1f).fillMaxHeight()) { settings.updateShowMangaTab(!settings.showMangaTab) }
-                    SheetTile("底部小说", settings.showNovelTab, Modifier.weight(1f).fillMaxHeight()) { settings.updateShowNovelTab(!settings.showNovelTab) }
+                features.chunked(3).forEach { row ->
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { (key, label, enabled) ->
+                            SheetTile(label, enabled, Modifier.weight(1f).fillMaxHeight().testTag("feature_$key")) {
+                                when (key) {
+                                    BottomTabPrefs.KEY_MANGA -> settings.updateShowMangaTab(!enabled)
+                                    BottomTabPrefs.KEY_NOVEL -> settings.updateShowNovelTab(!enabled)
+                                    BottomTabPrefs.KEY_MUSIC -> settings.updateShowMusicTab(!enabled)
+                                    BottomTabPrefs.KEY_RSS -> settings.updateShowRssTab(!enabled)
+                                    BottomTabPrefs.KEY_TOOLS -> settings.updateShowToolsTab(!enabled)
+                                    BottomTabPrefs.KEY_TVBOX -> settings.updateShowTVBoxTab(!enabled)
+                                    "cms" -> settings.updateEnableCMS(!enabled)
+                                }
+                            }
+                        }
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
                 }
-                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SheetTile("底部音乐", settings.showMusicTab, Modifier.weight(1f).fillMaxHeight()) { settings.updateShowMusicTab(!settings.showMusicTab) }
-                    SheetTile("底部 TVBox", settings.showTVBoxTab, Modifier.weight(1f).fillMaxHeight()) { settings.updateShowTVBoxTab(!settings.showTVBoxTab) }
-                    SheetTile("苹果 CMS", settings.enableCMS, Modifier.weight(1f).fillMaxHeight()) { settings.updateEnableCMS(!settings.enableCMS) }
+                GlassTextButton(
+                    "自定义导航名称", Modifier.fillMaxWidth().testTag("customize_navigation_names"),
+                    icon = Icons.Outlined.Edit,
+                ) { namingKey = BottomTabPrefs.KEY_RSS }
+            }
+        }
+    }
+    namingKey?.let { selectedKey ->
+        var draft by remember(selectedKey) { mutableStateOf(settings.bottomTabDisplayLabel(selectedKey)) }
+        GlassDialog(onDismissRequest = { namingKey = null }, title = "自定义导航名称") {
+            Column(Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+                BottomTabPrefs.DEFAULT_ORDER.forEach { key ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable {
+                            settings.setBottomTabLabel(selectedKey, draft)
+                            namingKey = key
+                        }.background(if (key == selectedKey) c.accentSoft else Color.Transparent)
+                            .testTag("nav_name_$key").padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(settings.bottomTabDisplayLabel(key), Modifier.weight(1f), color = if (key == selectedKey) c.accent else c.text)
+                        if (key == selectedKey) Icon(Icons.Rounded.Check, null, tint = c.accent, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+            GlassTextField(
+                draft, { draft = it }, Modifier.fillMaxWidth().padding(top = 14.dp).testTag("nav_name_input"),
+                label = "短标签名称", placeholder = "建议 2–4 字，最多 12 字", singleLine = true,
+            )
+            Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlassTextButton("恢复默认", Modifier.weight(1f)) {
+                    settings.setBottomTabLabel(selectedKey, null)
+                    namingKey = null
+                }
+                GlassTextButton("保存", Modifier.weight(1f)) {
+                    settings.setBottomTabLabel(selectedKey, draft)
+                    namingKey = null
                 }
             }
         }
@@ -790,7 +809,7 @@ private fun ChannelOrderBody(
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("首页顶栏顺序（${filteredTop.size}）", color = c.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("首页顶栏顺序", color = c.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Text("点击置顶或拖动右侧 ≡ 排序", color = c.tertiary, fontSize = 11.5.sp)
             }
             Column(Modifier.fillMaxWidth().dsCard(16.dp)) {
@@ -811,7 +830,7 @@ private fun ChannelOrderBody(
                                 }
                                 .then(
                                     if (isDragging) Modifier.shadow(12.dp, RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp))
-                                        .background(c.card).border(1.5.dp, c.accent, RoundedCornerShape(14.dp))
+                                        .background(c.card).border(1.5.dp, gradientBorderBrush(c.accent), RoundedCornerShape(14.dp))
                                     else Modifier,
                                 )
                                 .pointerInput(entry.token) {
@@ -858,7 +877,7 @@ private fun ChannelOrderBody(
                                 when (entry) {
                                     is HomeTopEntry.Folder -> {
                                         val lockedNow = entry.folder.locked && entry.folder.id !in settings.unlockedFolderIds
-                                        DSTag(if (lockedNow) "隐私锁 · ${entry.members.size}" else "文件夹 · ${entry.members.size}")
+                                        DSTag(if (lockedNow) "隐私锁" else "文件夹")
                                     }
                                     is HomeTopEntry.Source -> {
                                         if (entry.page.kind.isImported) DSTag(entry.page.kind.label)
@@ -917,7 +936,7 @@ private fun ChannelOrderBody(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(Icons.Rounded.VisibilityOff, null, tint = c.secondary, modifier = Modifier.size(15.dp))
-            Text("另有 ${hiddenItems.size} 个已收起（搜索仍可用），去工作台按分类管理", color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text("另有已收起频道（搜索仍可用），去工作台按分类管理", color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = c.tertiary, modifier = Modifier.size(18.dp))
         }
     }
@@ -929,14 +948,14 @@ private fun SheetTile(text: String, on: Boolean, modifier: Modifier, onClick: ()
     val c = IdjThemeColors
     Box(modifier.pressClick(0.97f, onClick = onClick).clip(RoundedCornerShape(12.dp))
         .background(if (on) c.text else c.glass)
-        .border(0.9.dp, if (on) c.accent.copy(alpha = 0.55f) else c.hairline, RoundedCornerShape(12.dp))
+        .border(0.9.dp, gradientBorderBrush(if (on) c.accent.copy(alpha = 0.55f) else c.hairline), RoundedCornerShape(12.dp))
         .semantics { selected = on }.heightIn(min = 44.dp).padding(horizontal = 6.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
         Text(text, color = if (on) c.bg else c.text, fontSize = 14.5.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
             textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
-/** Mixed Top-Bar supporting standalone tabs + Telegram-style Folder tabs + long-press context menus. */
+/** Mixed Top-Bar supporting standalone tabs + Folder tabs + long-press context menus. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ChannelBar(
@@ -1023,7 +1042,7 @@ internal fun ChannelBar(
                                 if (subFolderExpanded) {
                                     settings.homeFolders.forEach { f ->
                                         DropdownMenuItem(
-                                            text = { Text("   ↳ ${f.name} (${f.sourceKeys.size})") },
+                                            text = { Text("   ↳ ${f.name}") },
                                             onClick = {
                                                 menuToken = null
                                                 settings.moveSourceToFolder(entry.page.key, f.id)
@@ -1057,11 +1076,6 @@ internal fun ChannelBar(
                                 }
                                 HorizontalDivider()
                                 when (entry.page.target) {
-                                    HomeSource.channels -> DropdownMenuItem(
-                                        text = { Text("关闭「频道」入口", color = c.danger) },
-                                        leadingIcon = { Icon(Icons.Outlined.PauseCircle, null, tint = c.danger, modifier = Modifier.size(18.dp)) },
-                                        onClick = { menuToken = null; settings.updateShowChannelsTab(false); onToast("已关闭「频道」入口") },
-                                    )
                                     HomeSource.novel -> DropdownMenuItem(
                                         text = { Text("关闭「小说」入口", color = c.danger) },
                                         leadingIcon = { Icon(Icons.Outlined.PauseCircle, null, tint = c.danger, modifier = Modifier.size(18.dp)) },
@@ -1206,7 +1220,7 @@ internal fun FolderMemberStrip(
                 Box(
                     Modifier.clip(CircleShape)
                         .background(if (on) c.accentSoft else c.card)
-                        .border(if (on) 1.dp else 0.8.dp, if (on) c.accent.copy(alpha = 0.55f) else c.cardBorder, CircleShape)
+                        .border(if (on) 1.dp else 0.8.dp, gradientBorderBrush(if (on) c.accent.copy(alpha = 0.55f) else c.cardBorder), CircleShape)
                         .combinedClickable(
                             onClick = { onSelectMember(m) },
                             onLongClick = {
@@ -1248,7 +1262,7 @@ internal fun FolderMemberStrip(
         }
         item(key = "manage_folder_btn") {
             Box(
-                Modifier.clip(CircleShape).background(c.card).border(0.8.dp, c.cardBorder, CircleShape)
+                Modifier.clip(CircleShape).background(c.card).border(0.8.dp, gradientBorderBrush(c.cardBorder), CircleShape)
                     .clickable(onClick = onManageFolder).padding(horizontal = 10.dp, vertical = 5.dp),
             ) {
                 Text("+ 管理", color = c.secondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -1293,7 +1307,7 @@ internal fun HomeFolderEditorDialog(
                 val on = icon == ic
                 Box(
                     Modifier.clip(CircleShape).background(if (on) c.accent else c.card)
-                        .border(0.8.dp, if (on) c.accent else c.cardBorder, CircleShape)
+                        .border(0.8.dp, gradientBorderBrush(if (on) c.accent else c.cardBorder), CircleShape)
                         .clickable { icon = ic }.padding(horizontal = 10.dp, vertical = 5.dp),
                 ) {
                     Text(lb, color = if (on) c.onAccent else c.secondary, fontSize = 12.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium)
@@ -1302,7 +1316,7 @@ internal fun HomeFolderEditorDialog(
             Spacer(Modifier.weight(1f))
             Box(
                 Modifier.clip(CircleShape).background(if (locked) c.accentSoft else c.card)
-                    .border(0.8.dp, if (locked) c.accent else c.cardBorder, CircleShape)
+                    .border(0.8.dp, gradientBorderBrush(if (locked) c.accent else c.cardBorder), CircleShape)
                     .clickable { locked = !locked }.padding(horizontal = 10.dp, vertical = 5.dp),
             ) {
                 Text(if (locked) "隐私锁: 开" else "隐私锁: 关", color = if (locked) c.accent else c.secondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)

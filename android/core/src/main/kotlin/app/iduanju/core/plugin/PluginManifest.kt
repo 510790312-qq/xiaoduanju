@@ -9,10 +9,12 @@ import java.security.MessageDigest
 enum class PluginType(val label: String, val required: List<String>) {
     video("长视频", listOf("detail", "play")), shortdrama("短剧", listOf("detail", "play")),
     comic("漫画", listOf("detail", "pages")), live("直播", listOf("play")),
-    music("音乐", listOf("play")), novel("小说", listOf("detail", "chapters", "content"));
+    music("音乐", listOf("play")), novel("小说", listOf("detail", "chapters", "content")),
+    rss("RSS 阅读", listOf("feeds", "articles", "article")),
+    tool("工具", listOf("catalog"));
 }
 
-class PluginException(val code: String, message: String) : Exception(message) {
+open class PluginException(val code: String, message: String) : Exception(message) {
     fun json(): String = JSONObject().put("code", code).put("message", message ?: "").toString()
     val friendly: String get() = describe(code, message ?: "")
     companion object {
@@ -47,9 +49,21 @@ data class PluginManifest(
     val http: List<String>, val media: List<String>?, val cloudflare: Boolean, val storage: Boolean, val login: Boolean,
     val capabilities: List<String>, val settings: List<PluginSetting>, val updateUrl: String?, val signatureAlg: String?,
     val integrityHash: String? = null,
+    /** `integrity.files` 全量（文件名 → `sha256-…`）；简写字符串形式时为空，哈希在 [integrityHash]。 */
+    val integrityFiles: Map<String, String> = emptyMap(),
+    /** `integrity.signature.publicKey`（base64 32 字节裸公钥）；无签名时为 null。 */
+    val signaturePublicKey: String? = null,
+    /** `integrity.signature.value`（base64 签名）；无签名时为 null。 */
+    val signatureValue: String? = null,
     val loginUrl: String? = null,
     val cookieShare: List<CookieShareRule> = emptyList(),
     val proxy: String? = null,
+    val toolApiVersion: Int? = null,
+    val web: Boolean = false,
+    val webNetwork: Boolean = false,
+    val streams: Boolean = false,
+    val files: Boolean = false,
+    val downloads: Boolean = false,
     val raw: JSONObject,
 ) {
     val httpDomains get() = http
@@ -100,14 +114,21 @@ data class PluginManifest(
                 }
             }
         }
-        if (type == null) p += "type 只能是 video/shortdrama/comic/live/music/novel"
+        if (type == null) p += "type 只能是 video/shortdrama/comic/live/music/novel/rss/tool"
         type?.required?.forEach { if (it !in capabilities) p += "type=${type.name} 必须实现 $it" }
         for (s in settings) {
             if (!Regex("^[a-zA-Z][a-zA-Z0-9_]{0,31}$").matches(s.key)) p += "settings.key 不合法：${s.key}"
             if (s.type !in listOf("text", "select", "secret")) p += "settings.type 只能是 text/select/secret：${s.key}"
         }
         updateUrl?.takeIf { it.isNotEmpty() }?.let { if (!it.startsWith("https://")) p += "update.url 必须是 https" }
-        if (signatureAlg != null && signatureAlg != "ed25519") p += "signature.alg 只支持 ed25519"
+        // U21: 签名块只要出现就必须完整（alg 只能是 ed25519，且公钥/签名值缺一不可），
+        // 否则要么是作者写错了，要么是有人动过 manifest——都应在安装前拦下，而不是
+        // 把残缺签名当成“无签名”悄悄放行。
+        if (signatureAlg != null || signaturePublicKey != null || signatureValue != null) {
+            if (signatureAlg != "ed25519") p += "signature.alg 只支持 ed25519"
+            if (signaturePublicKey.isNullOrBlank()) p += "signature.publicKey 不能为空"
+            if (signatureValue.isNullOrBlank()) p += "signature.value 不能为空"
+        }
         return p
     }
 
@@ -128,8 +149,12 @@ data class PluginManifest(
             val typeRaw = req("type").toString()
             val entry = req("entry").toString()
             val integObj = o.optJSONObject("integrity")
-            val integHash = integObj?.optJSONObject("files")?.optString(entry)?.ifEmpty { null }
+            val integFilesObj = integObj?.optJSONObject("files")
+            val integFiles = integFilesObj?.keys()?.asSequence()
+                ?.associateWith { integFilesObj.optString(it) }.orEmpty()
+            val integHash = integFiles[entry]
                 ?: (o.opt("integrity") as? String)?.ifEmpty { null }
+            val sigObj = integObj?.optJSONObject("signature")
             val csArr = perms.optJSONArray("cookieShare")
             val cookieShare = (0 until (csArr?.length() ?: 0)).mapNotNull { idx ->
                 val obj = csArr?.optJSONObject(idx) ?: return@mapNotNull null
@@ -153,11 +178,20 @@ data class PluginManifest(
                     PluginSetting(s.optString("key"), s.optString("name"), s.optString("type"), s.optString("default").ifEmpty { null }, strs(s.optJSONArray("options")))
                 },
                 updateUrl = o.optJSONObject("update")?.optString("url"),
-                signatureAlg = integObj?.optJSONObject("signature")?.optString("alg")?.ifEmpty { null },
+                signatureAlg = sigObj?.optString("alg")?.ifEmpty { null },
                 integrityHash = integHash,
+                integrityFiles = integFiles,
+                signaturePublicKey = sigObj?.optString("publicKey")?.ifEmpty { null },
+                signatureValue = sigObj?.optString("value")?.ifEmpty { null },
                 loginUrl = o.optString("loginUrl").ifEmpty { null },
                 cookieShare = cookieShare,
                 proxy = perms.optString("proxy").trim().ifEmpty { null },
+                toolApiVersion = if (o.has("toolApiVersion")) o.optInt("toolApiVersion", 0) else null,
+                web = perms.optBoolean("web"),
+                webNetwork = perms.optBoolean("webNetwork"),
+                streams = perms.optBoolean("streams"),
+                files = perms.optBoolean("files"),
+                downloads = perms.optBoolean("downloads"),
                 raw = o,
             )
         }
@@ -234,7 +268,11 @@ data class PluginBundle(val manifest: PluginManifest, val files: Map<String, Str
             val m = PluginManifest.decode(o.optJSONObject("manifest") ?: throw PluginException("E_INSTALL", "不是合法的 .idjplugin（需要 {\"manifest\":…, \"files\":{…}}）"))
             val p = m.problems(); if (p.isNotEmpty()) throw PluginException.invalidManifest(p)
             val f = o.optJSONObject("files") ?: JSONObject()
-            return PluginBundle(m, f.keys().asSequence().associateWith { f.optString(it) })
+            val bundle = PluginBundle(m, f.keys().asSequence().associateWith { f.optString(it) })
+            // U21: 声明了 integrity 哈希的包，在解析时就比对文件实际哈希——被篡改的包在
+            // 执行任何代码之前就被拦下（`PluginHostTest.manifestAndBundle` 断言此行为）。
+            PluginSignature.verifyFileHashes(bundle)
+            return bundle
         }
     }
 }

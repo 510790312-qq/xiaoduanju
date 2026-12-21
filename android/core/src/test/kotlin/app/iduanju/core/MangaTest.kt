@@ -7,7 +7,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 
-/** Ported from iOS TelegramMangaTests (manga parts, same fixtures). */
+/** Ported from iOS manga tests (same fixtures). */
 class MangaTest {
     private fun fx(n: String) = File("../../STVTests/Fixtures/$n").readText()
 

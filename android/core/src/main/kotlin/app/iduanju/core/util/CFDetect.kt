@@ -17,6 +17,21 @@ object CFDetect {
 
     fun isChallengeTitle(t: String): Boolean { val l = t.lowercase(); return challengeTitles.any { l.contains(it) } }
 
+    /**
+     * Mirrors iOS `CFDetect.verdict` (STV/Providers/Sites/SiteCF.swift:88): whether the (hidden) verify
+     * WebView has really cleared the check for [host]. `domChallenge` = the page still has challenge DOM
+     * (`_cf_chl_opt`, `#challenge-form`, Turnstile widget). `hasClearance` = a `cf_clearance` cookie
+     * applicable to [host] is present. Some mirrors never challenge the WebView (only the app HTTP
+     * stack); once the challenge DOM is gone, give cookies a moment to land, then accept.
+     */
+    enum class Verdict { WAITING, PASSED, PASSED_WITHOUT_CLEARANCE }
+
+    fun verdict(title: String, domChallenge: Boolean, hasClearance: Boolean, elapsedMs: Long): Verdict {
+        if (title.isBlank() || isChallengeTitle(title) || domChallenge) return Verdict.WAITING
+        if (hasClearance) return Verdict.PASSED
+        return if (elapsedMs >= 4_000L) Verdict.PASSED_WITHOUT_CLEARANCE else Verdict.WAITING
+    }
+
     /** [header] looks a response header up case-insensitively. */
     fun isChallenge(status: Int, header: (String) -> String?, body: String): Boolean {
         if (header("cf-mitigated")?.lowercase()?.contains("challenge") == true) return true

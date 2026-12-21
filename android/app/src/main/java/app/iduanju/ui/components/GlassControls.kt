@@ -195,7 +195,7 @@ fun GlassSwitch(
             val r = size.height / 2f
             drawRoundRect(track.value, cornerRadius = CornerRadius(r, r))
             drawRoundRect(Brush.verticalGradient(listOf(Color.White.copy(0.16f), Color.Transparent)), cornerRadius = CornerRadius(r, r))
-            drawRoundRect(rim, cornerRadius = CornerRadius(r, r), style = Stroke(0.8.dp.toPx()))
+            drawRoundRect(gradientBorderBrush(rim), cornerRadius = CornerRadius(r, r), style = Stroke(0.8.dp.toPx()))
             val pad = 2.dp.toPx()
             val tr = r - pad
             val travel = size.width - 2 * r
@@ -223,7 +223,7 @@ fun GlassCheckbox(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, modif
         ).graphicsLayer { alpha = if (enabled) 1f else 0.4f },
         contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.size(22.dp).clip(shape).background(c.glass).border(1.2.dp, if (checked) c.accent else c.secondary.copy(0.55f), shape), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(22.dp).clip(shape).background(c.glass).border(1.2.dp, gradientBorderBrush(if (checked) c.accent else c.secondary.copy(0.55f)), shape), contentAlignment = Alignment.Center) {
             Box(Modifier.matchParentSize().graphicsLayer { alpha = k.value.coerceIn(0f, 1f) }.background(c.accent))
             Icon(Icons.Rounded.Check, null, Modifier.size(16.dp).graphicsLayer { scaleX = k.value; scaleY = k.value; alpha = k.value.coerceIn(0f, 1f) }, tint = c.onAccent)
         }
@@ -238,7 +238,7 @@ fun GlassRadio(selected: Boolean, modifier: Modifier = Modifier, enabled: Boolea
     Canvas(modifier.size(22.dp).graphicsLayer { alpha = if (enabled) 1f else 0.4f }) {
         val r = size.minDimension / 2f
         drawCircle(c.glass, r)
-        drawCircle(if (selected) c.accent else c.secondary.copy(0.55f), r - 0.6.dp.toPx(), style = Stroke(1.2.dp.toPx()))
+        drawCircle(gradientBorderBrush(if (selected) c.accent else c.secondary.copy(0.55f)), r - 0.6.dp.toPx(), style = Stroke(1.2.dp.toPx()))
         if (k.value > 0.01f) drawCircle(c.accent, (r - 5.dp.toPx()) * k.value)
     }
 }
@@ -477,7 +477,7 @@ fun <T> GlassSegments(
     BoxWithConstraints(
         modifier.fillMaxWidth().graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .clip(track).background(if (c.dark) Color.Black.copy(0.28f) else Color.Black.copy(0.05f))
-            .border(0.8.dp, if (c.dark) Color.White.copy(0.10f) else Color.Black.copy(0.06f), track).padding(2.5.dp),
+            .border(0.8.dp, gradientBorderBrush(if (c.dark) Color.White.copy(0.10f) else Color.Black.copy(0.06f)), track).padding(2.5.dp),
     ) {
         val w = maxWidth / options.size.coerceAtLeast(1)
         if (idx >= 0) {
@@ -487,7 +487,7 @@ fun <T> GlassSegments(
                     Modifier.offset { IntOffset(x.roundToPx(), 0) }.width(w).fillMaxHeight()
                         .then(if (c.dark) Modifier else Modifier.shadow(2.dp, thumb, ambientColor = c.shadowThumb, spotColor = c.shadowThumb))
                         .clip(thumb).background(if (c.dark) Color.White.copy(0.17f) else Color.White)
-                        .border(0.8.dp, if (c.dark) Color.White.copy(0.16f) else Color.Black.copy(0.04f), thumb),
+                        .border(0.8.dp, gradientBorderBrush(if (c.dark) Color.White.copy(0.16f) else Color.Black.copy(0.04f)), thumb),
                 )
             }
         }

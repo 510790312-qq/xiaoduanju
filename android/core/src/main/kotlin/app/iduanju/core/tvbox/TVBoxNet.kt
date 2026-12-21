@@ -205,7 +205,7 @@ class TVBoxNet(
         /** Opens the final response after following checked redirects; the caller closes it. */
         fun open(r: NetRequest): Response {
             val c = (if (r.verify) client else unverified).newBuilder().callTimeout(r.timeoutMs, TimeUnit.MILLISECONDS)
-                .connectTimeout(minOf(r.timeoutMs, 10_000), TimeUnit.MILLISECONDS).readTimeout(r.timeoutMs, TimeUnit.MILLISECONDS).build()
+                .connectTimeout(minOf(r.timeoutMs, 6_000), TimeUnit.MILLISECONDS).readTimeout(r.timeoutMs, TimeUnit.MILLISECONDS).build()
             var u = parse(r.url)
             var method = r.method.uppercase()
             var body = r.body

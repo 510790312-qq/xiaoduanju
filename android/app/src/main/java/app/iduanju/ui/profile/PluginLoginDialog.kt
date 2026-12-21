@@ -1,5 +1,9 @@
 package app.iduanju.ui.profile
 
+import app.iduanju.ui.components.gradientTextFieldColors
+
+import app.iduanju.ui.components.gradientFieldBorder
+
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -203,8 +207,7 @@ fun PluginLoginDialog(
                     onValueChange = { manualCookie = it; errorText = null },
                     placeholder = { Text("粘贴 key1=val1; key2=val2 或 JSON Cookie…") },
                     maxLines = 5,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                    modifier = Modifier.fillMaxWidth().gradientFieldBorder(), colors = gradientTextFieldColors(),)
                 if (errorText != null) {
                     Text(errorText!!, color = c.danger, fontSize = 12.sp, textAlign = TextAlign.Center)
                 }

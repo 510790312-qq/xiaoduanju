@@ -84,7 +84,7 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
     var gen by vm.gen
     var panelGen by vm.panelGen
 
-    val adult = ia.cms.adultUnlocked
+    val adult = ia.settings.adultVisible
     val videoPlugins by remember(adult) {
         derivedStateOf {
             ia.plugins.videoPlugins(adult).sortedByDescending { p ->

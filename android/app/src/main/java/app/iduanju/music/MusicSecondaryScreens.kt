@@ -1,5 +1,9 @@
 package app.iduanju.music
 
+import app.iduanju.ui.components.gradientTextFieldColors
+
+import app.iduanju.ui.components.gradientFieldBorder
+
 import android.annotation.SuppressLint
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -765,8 +769,7 @@ private fun MusicImportLXDialog(
                     onValueChange = { urlText = it },
                     placeholder = { Text("https://example.com/lx-source.js", fontSize = 12.5.sp) },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                    modifier = Modifier.fillMaxWidth().gradientFieldBorder(), colors = gradientTextFieldColors(),)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(enabled = !busy, onClick = {
                         val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -855,8 +858,7 @@ internal fun MusicImportMFDialog(
                     onValueChange = { urlText = it },
                     placeholder = { Text("https://.../plugins.json 或 index.js", fontSize = 12.5.sp) },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                    modifier = Modifier.fillMaxWidth().gradientFieldBorder(), colors = gradientTextFieldColors(),)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(enabled = !busy, onClick = {
                         val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager

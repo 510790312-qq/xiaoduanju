@@ -1,5 +1,7 @@
 package app.iduanju.ui.profile
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -84,7 +86,7 @@ internal fun ThemeColorSheet(onDismiss: () -> Unit) {
         Column(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             // 当前生效色一行：色块就是页面上真正用的 accent（自定义色钳制后的样子）。
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(Modifier.size(34.dp).clip(CircleShape).background(c.accent).border(1.dp, c.glassBorder, CircleShape))
+                Box(Modifier.size(34.dp).clip(CircleShape).background(c.accent).border(1.dp, gradientBorderBrush(c.glassBorder), CircleShape))
                 Column(Modifier.weight(1f)) {
                     Text(ThemePref.custom?.let { "自定义 ${formatThemeColor(it)}" } ?: ThemePref.accent.label,
                         color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
@@ -115,8 +117,8 @@ internal fun ThemeColorSheet(onDismiss: () -> Unit) {
                         ) {
                             Box(
                                 Modifier.size(40.dp).clip(CircleShape).background(swatch)
-                                    .then(if (on) Modifier.border(2.5.dp, c.text, CircleShape)
-                                        else Modifier.border(1.dp, c.glassBorder, CircleShape)),
+                                    .then(if (on) Modifier.border(2.5.dp, gradientBorderBrush(c.text), CircleShape)
+                                        else Modifier.border(1.dp, gradientBorderBrush(c.glassBorder), CircleShape)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (on) Icon(Icons.Filled.Check, null, tint = onAccentFor(swatch), modifier = Modifier.size(20.dp))

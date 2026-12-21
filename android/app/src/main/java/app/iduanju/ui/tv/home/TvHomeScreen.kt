@@ -125,7 +125,7 @@ private fun HomeBody(context: TvHomeContext, state: TvHomeState, picks: List<HGS
 @Composable
 private fun HomeActorRank(pluginId: String?) {
     val app = IdjApp.instance
-    val sources = remember(app.plugins.plugins.toList(), app.cms.adultUnlocked) {
+    val sources = remember(app.plugins.plugins.toList(), app.settings.adultVisible) {
         TvSourceRepo.actorSources()
     }
     var selected by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf<String?>(null) }

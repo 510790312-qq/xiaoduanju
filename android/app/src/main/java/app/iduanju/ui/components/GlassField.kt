@@ -104,7 +104,7 @@ fun GlassTextField(
             interactionSource = src,
             decorationBox = { inner ->
                 Row(
-                    Modifier.fillMaxWidth().clip(shape).background(c.glass).border(1.dp, line, shape)
+                    Modifier.fillMaxWidth().clip(shape).background(c.glass).border(1.dp, gradientBorderBrush(line), shape)
                         .heightIn(min = minHeight)
                         .padding(start = if (capsule) 16.dp else 14.dp, end = edge, top = if (singleLine) 4.dp else 11.dp, bottom = if (singleLine) 4.dp else 11.dp),
                     verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,

@@ -41,8 +41,8 @@ class PluginHostTest {
         val goodStr = JSONObject().put("manifest", JSONObject(manifestJSON).put("integrity", goodHash)).put("files", JSONObject().put("main.js", src)).toString()
         assertEquals(goodHash, PluginBundle.parse(goodStr).manifest.integrityHash)
         val badStr = JSONObject().put("manifest", JSONObject(manifestJSON).put("integrity", "sha256-AAAA")).put("files", JSONObject().put("main.js", src)).toString()
-        // v1.0.31 起移除 SHA 声明拦截：integrity 不匹配不再阻止加载
-        assertEquals("sha256-AAAA", PluginBundle.parse(badStr).manifest.integrityHash)
+        // 上游 v1.0.37 恢复插件完整性校验：integrity 不匹配阻止加载
+        try { PluginBundle.parse(badStr); fail("mismatched string integrity must fail") } catch (_: PluginException) {}
         assertFalse("authorization" in PluginHost.FORBIDDEN_HEADERS)
         // Shipped app bundle must have zero bundled .idjplugin files
         val bundledFiles = File("../../STV/Resources/Plugins").takeIf { it.isDirectory }

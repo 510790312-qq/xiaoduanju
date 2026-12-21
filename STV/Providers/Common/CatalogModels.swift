@@ -112,6 +112,7 @@ struct HGSubtitle: Hashable {
     var url: String
     var language: String? = nil
     var format: String? = nil
+    var headers: [String: String] = [:]
 }
 
 /// Ordered read-only content block returned by idj1 plugins (`detail().blocks`).

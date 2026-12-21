@@ -881,6 +881,19 @@ impl LibraryStore {
                     obj.insert(key.into(), json!({}));
                 }
             }
+            if let Some(local) = crate::rss::local_archive_files(&self.data_dir)
+                .as_object()
+                .cloned()
+            {
+                if !local.is_empty() {
+                    let novels = obj.entry("novelFiles".to_string()).or_insert_with(|| json!({}));
+                    if let Some(map) = novels.as_object_mut() {
+                        for (path, content) in local {
+                            map.insert(path, content);
+                        }
+                    }
+                }
+            }
             obj.insert("magic".into(), json!("idjbackup-v1"));
             obj.insert("version".into(), json!(1));
             // Match iOS Swift JSONDecoder Date & Android AppBackup.kt (seconds since 2001-01-01 Apple reference date)
@@ -992,6 +1005,7 @@ impl LibraryStore {
         local: &SyncDoc,
         base: Option<&SyncDoc>,
     ) -> Result<(Value, SyncDoc), String> {
+        crate::rss::apply_archive_files(&self.data_dir, archive.get("novelFiles"))?;
         let empty_portable = json!({});
         let portable_root = archive.get("portable").unwrap_or(&empty_portable);
         let (merged_config, applied) = crate::sync::apply::restore_config(self, portable_root, local, base);

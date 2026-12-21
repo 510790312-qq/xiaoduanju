@@ -36,6 +36,8 @@ interface MangaProvider {
 
 object MangaHTTP {
     const val UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+    /** Same 30 MB per-image cap as the Coil plugin fetcher (`MAX_COVER_BYTES`). */
+    const val MAX_PAGE_BYTES = 30 * 1024 * 1024
     private val http = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
     @Volatile var fixture: ((String) -> String?)? = null
     fun get(url: String, headers: Map<String, String> = emptyMap()): Pair<String, String> {
@@ -49,6 +51,16 @@ object MangaHTTP {
     fun json(url: String, headers: Map<String, String> = emptyMap()): JSONObject {
         val (s, u) = get(url, headers)
         return runCatching { JSONObject(s) }.getOrElse { throw ProviderException.upstream("${java.net.URI(u).host} 返回非 JSON：${s.take(80)}") }
+    }
+    /** Raw bytes for one manga page (U10 offline download; iOS `MangaHTTP.get(...).0` then `data.write`). */
+    fun getBytes(url: String, headers: Map<String, String> = emptyMap()): ByteArray {
+        val b = Request.Builder().url(url).header("User-Agent", UA); headers.forEach { (k, v) -> b.header(k, v) }
+        http.newCall(b.build()).execute().use { r ->
+            if (r.code !in 200..299) throw ProviderException.upstream("HTTP ${r.code} · ${r.request.url.host}")
+            val data = r.body?.bytes() ?: throw ProviderException.upstream("图片响应为空 · ${r.request.url.host}")
+            if (data.size > MAX_PAGE_BYTES) throw ProviderException.upstream("图片过大（>${MAX_PAGE_BYTES / 1024 / 1024} MB）· ${r.request.url.host}")
+            return data
+        }
     }
 }
 

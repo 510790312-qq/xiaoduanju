@@ -1,5 +1,7 @@
 package app.iduanju.music
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -105,14 +107,11 @@ fun YMDashedCard(
             .drawBehind {
                 val r = corner.toPx()
                 drawRoundRect(
-                    color = borderColor,
+                    brush = gradientBorderBrush(borderColor),
                     topLeft = Offset(1f, 1f),
                     size = Size(size.width - 2f, size.height - 2f),
                     cornerRadius = CornerRadius(r, r),
-                    style = Stroke(
-                        width = 1.2.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 6f), 0f),
-                    ),
+                    style = Stroke(width = 1.2.dp.toPx()),
                 )
             },
     ) {
@@ -168,7 +167,7 @@ fun <T> YMDoodleTabs(
                         for (i in 0..steps) {
                             val t = i.toFloat() / steps
                             val angle = -0.35 + t * (2.0 * PI + 0.35)
-                            val wobble = 1.0 + 0.04 * sin(angle * 3.0 + idx)
+                            val wobble = 1.0
                             val x = (cx + cos(angle) * rx * wobble).toFloat()
                             val y = (cy + sin(angle) * ry * wobble).toFloat()
                             if (i == 0) circlePath.moveTo(x, y) else circlePath.lineTo(x, y)
@@ -179,7 +178,7 @@ fun <T> YMDoodleTabs(
                         pm.getSegment(0f, pm.length * drawn.value.coerceIn(0f, 1f), circleSeg, true)
                         drawPath(
                             path = circleSeg,
-                            color = fg.copy(alpha = 0.24f),
+                            brush = gradientBorderBrush(fg.copy(alpha = 0.24f)),
                             style = Stroke(width = 1.3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                         )
                         val uPath = Path().apply {
@@ -414,7 +413,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVinylDisc() {
         )
     }
     drawCircle(
-        color = YMColors.Lime.copy(alpha = 0.4f),
+        brush = gradientBorderBrush(YMColors.Lime.copy(alpha = 0.4f)),
         radius = r - 1.dp.toPx(),
         style = Stroke(width = 1.4.dp.toPx()),
     )
@@ -433,9 +432,9 @@ fun YMDoodleCoverHalo(coverURL: String, isPlaying: Boolean, size: Dp = 250.dp, c
         Canvas(Modifier.fillMaxSize().graphicsLayer { rotationZ = angle }) {
             val r = (disc.toPx() / 2f) + 6.dp.toPx()
             drawCircle(
-                color = YMColors.Lime.copy(alpha = 0.35f),
+                brush = gradientBorderBrush(YMColors.Lime.copy(alpha = 0.35f)),
                 radius = r,
-                style = Stroke(width = 1.6.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f))),
+                style = Stroke(width = 1.6.dp.toPx()),
             )
             drawCircle(
                 color = YMColors.Pink.copy(alpha = 0.7f),
@@ -453,7 +452,7 @@ fun YMDoodleCoverHalo(coverURL: String, isPlaying: Boolean, size: Dp = 250.dp, c
                 isCircle = true,
                 modifier = coverModifier
                     .size(size)
-                    .border(2.dp, Color(0xFF0A0A0C), CircleShape),
+                    .border(2.dp, gradientBorderBrush(Color(0xFF0A0A0C)), CircleShape),
             )
         }
         Box(
@@ -461,7 +460,7 @@ fun YMDoodleCoverHalo(coverURL: String, isPlaying: Boolean, size: Dp = 250.dp, c
                 .size(12.dp)
                 .clip(CircleShape)
                 .background(Color(0xFF0A0A0C))
-                .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                .border(1.5.dp, gradientBorderBrush(Color.White.copy(alpha = 0.35f)), CircleShape),
         )
     }
 }
@@ -481,7 +480,7 @@ fun YMVinylTurntable(coverURL: String, isPlaying: Boolean, size: Dp = 280.dp, co
                 isCircle = true,
                 modifier = coverModifier
                     .size(size * 0.44f)
-                    .border(2.dp, Color(0xFF0A0A0C), CircleShape),
+                    .border(2.dp, gradientBorderBrush(Color(0xFF0A0A0C)), CircleShape),
             )
         }
         Box(
@@ -489,7 +488,7 @@ fun YMVinylTurntable(coverURL: String, isPlaying: Boolean, size: Dp = 280.dp, co
                 .size(12.dp)
                 .clip(CircleShape)
                 .background(Color(0xFF0A0A0C))
-                .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                .border(1.5.dp, gradientBorderBrush(Color.White.copy(alpha = 0.35f)), CircleShape),
         )
     }
 }

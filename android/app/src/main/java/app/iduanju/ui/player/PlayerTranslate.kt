@@ -605,6 +605,181 @@ internal object AsrModels {
     }
 }
 
+/**
+ * sherpa-onnx native runtime, downloaded on first voice use instead of bundled in the APK
+ * (libonnxruntime.so + libsherpa-onnx-jni.so are ~7.5 MB compressed). The files are the
+ * exact binaries from the official sherpa-onnx v1.12.14 AAR, fetched as HTTP Range slices
+ * of that AAR (only this ABI's two entries, ~7.5 MB instead of the 40 MB all-ABI AAR),
+ * inflated and SHA-256 verified; if a server ignores Range, the whole AAR is downloaded
+ * and the entries extracted. Voice recognition already downloads a 160-240 MB model on
+ * first use, so the runtime rides along; afterwards everything is offline.
+ */
+internal object AsrRuntime {
+    private const val AAR_URL =
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.14/sherpa-onnx-1.12.14.aar"
+
+    /** [dataOffset]/[compSize] locate the deflated entry inside the official AAR. */
+    internal data class Lib(
+        val name: String, val sha256: String, val sizeBytes: Long,
+        val dataOffset: Long, val compSize: Long,
+    )
+
+    // Offsets/sizes/SHA-256 measured from the official v1.12.14 AAR on 2026-12-17;
+    // the extracted .so are byte-identical to the ones previously bundled in jniLibs.
+    internal val libsByAbi: Map<String, List<Lib>> = mapOf(
+        "arm64-v8a" to listOf(
+            Lib("libonnxruntime.so", "c7c0e6b0f9c364a4df4bfc9a3a3576b691899e96f4d9beb60f3b3a7ce4bf572c", 15_988_232, 177_102, 5_697_520),
+            Lib("libsherpa-onnx-jni.so", "637b811e07bd23a3f542618ab73a81437c4fffc9f744ffc2a38f6c13b127ce42", 4_879_832, 7_951_657, 1_826_259),
+        ),
+        "armeabi-v7a" to listOf(
+            Lib("libonnxruntime.so", "09c3a17780b666fb1b49e22bcfba76ab3c7185342c06b69eb10cc7ee7210c008", 11_098_292, 9_778_027, 5_256_622),
+            Lib("libsherpa-onnx-jni.so", "ae81fbdefb9f9322ac1001de10702e4e70ebe4107950d48ab2ba910436aa5ccd", 3_351_428, 16_891_148, 1_634_100),
+        ),
+    )
+
+    fun abi(): String? = android.os.Build.SUPPORTED_ABIS.firstOrNull { it in libsByAbi }
+
+    private fun dir(ctx: Context, abi: String) = File(ctx.filesDir, "asr/runtime-1.12.14/$abi")
+
+    fun ready(ctx: Context): Boolean {
+        val abi = abi() ?: return false
+        val libs = libsByAbi.getValue(abi)
+        val marker = File(dir(ctx, abi), ".ready")
+        return marker.isFile && marker.readText().trim() == libs.joinToString(",") { it.sha256 } &&
+            libs.all { File(dir(ctx, abi), it.name).length() == it.sizeBytes }
+    }
+
+    /** Downloads (resumable), verifies and loads the runtime; [onProgress] receives 0..1. */
+    suspend fun ensure(ctx: Context, onProgress: (Float) -> Unit) = withContext(Dispatchers.IO) {
+        val abi = abi() ?: error("当前设备架构不支持原声识别，可改用屏幕字幕")
+        val libs = libsByAbi.getValue(abi)
+        val target = dir(ctx, abi).apply { mkdirs() }
+        if (!ready(ctx)) {
+            val total = libs.sumOf { it.compSize }
+            var done = 0L
+            for (lib in libs) {
+                val dest = File(target, lib.name)
+                if (dest.isFile && dest.length() == lib.sizeBytes && sha256(dest) == lib.sha256) {
+                    done += lib.compSize; onProgress(done.toFloat() / total); continue
+                }
+                downloadLib(abi, lib, target) { libDone ->
+                    onProgress(((done + libDone).toFloat() / total).coerceIn(0f, 1f))
+                }
+                done += lib.compSize
+            }
+            File(target, ".ready").writeText(libs.joinToString(",") { it.sha256 })
+        }
+        load(target, libs)
+    }
+
+    private fun load(target: File, libs: List<Lib>) {
+        if (com.k2fsa.sherpa.onnx.SherpaNative.loaded) return
+        synchronized(this) {
+            if (com.k2fsa.sherpa.onnx.SherpaNative.loaded) return
+            // onnxruntime first: libsherpa-onnx-jni has it as DT_NEEDED by soname.
+            for (lib in libs) { val f = File(target, lib.name); f.setReadOnly(); System.load(f.absolutePath) }
+            com.k2fsa.sherpa.onnx.SherpaNative.loaded = true
+        }
+    }
+
+    private fun downloadLib(abi: String, lib: Lib, target: File, onBytes: (Long) -> Unit) {
+        val part = File(target, lib.name + ".deflate.part")
+        var have = if (part.isFile) part.length() else 0L
+        if (have > lib.compSize) { part.delete(); have = 0 }
+        if (have < lib.compSize) {
+            val conn = (URL(AAR_URL).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000; readTimeout = 60_000
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) XDJ/1.0")
+                setRequestProperty("Range", "bytes=${lib.dataOffset + have}-${lib.dataOffset + lib.compSize - 1}")
+            }
+            try {
+                when (conn.responseCode) {
+                    206 -> conn.inputStream.use { input ->
+                        java.io.FileOutputStream(part, have > 0).use { out ->
+                            val buf = ByteArray(64 * 1024); var done = have
+                            while (true) {
+                                val n = input.read(buf); if (n < 0) break
+                                out.write(buf, 0, n); done += n; onBytes(done)
+                            }
+                        }
+                    }
+                    // Server ignored Range: fall back to the whole AAR and extract.
+                    200 -> { conn.disconnect(); downloadWholeAar(abi, target, onBytes); return }
+                    else -> error("识别运行时下载失败：HTTP ${conn.responseCode}，请检查网络后重试")
+                }
+            } finally { conn.disconnect() }
+        }
+        if (part.length() != lib.compSize) {
+            error("识别运行时下载不完整，请检查网络后重试（已下载部分会续传）")
+        }
+        val dest = File(target, lib.name)
+        val tmp = File(target, lib.name + ".tmp")
+        inflateRaw(part, tmp)
+        if (tmp.length() != lib.sizeBytes || sha256(tmp) != lib.sha256) {
+            tmp.delete(); part.delete()
+            error("识别运行时校验失败，已删除，请重试")
+        }
+        dest.delete(); check(tmp.renameTo(dest)) { "识别运行时保存失败" }
+        part.delete()
+    }
+
+    private fun downloadWholeAar(abi: String, target: File, onBytes: (Long) -> Unit) {
+        val aar = File(target, "sherpa-onnx-1.12.14.aar.part")
+        val conn = (URL(AAR_URL).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15_000; readTimeout = 60_000
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) XDJ/1.0")
+        }
+        try {
+            if (conn.responseCode !in 200..299) error("识别运行时下载失败：HTTP ${conn.responseCode}")
+            conn.inputStream.use { input ->
+                java.io.FileOutputStream(aar).use { out ->
+                    val buf = ByteArray(64 * 1024); var done = 0L
+                    while (true) {
+                        val n = input.read(buf); if (n < 0) break
+                        out.write(buf, 0, n); done += n; onBytes(done)
+                    }
+                }
+            }
+        } finally { conn.disconnect() }
+        java.util.zip.ZipFile(aar).use { zip ->
+            for (lib in libsByAbi.getValue(abi)) {
+                val entry = zip.getEntry("jni/$abi/${lib.name}") ?: error("识别运行时包不完整")
+                val tmp = File(target, lib.name + ".tmp")
+                zip.getInputStream(entry).use { input ->
+                    java.io.FileOutputStream(tmp).use { input.copyTo(it) }
+                }
+                if (tmp.length() != lib.sizeBytes || sha256(tmp) != lib.sha256) {
+                    tmp.delete(); error("识别运行时校验失败，已删除，请重试")
+                }
+                val dest = File(target, lib.name); dest.delete()
+                check(tmp.renameTo(dest)) { "识别运行时保存失败" }
+            }
+        }
+        aar.delete()
+    }
+
+    /** Inflates a raw-deflate zip entry slice to [dest]. */
+    internal fun inflateRaw(src: File, dest: File) {
+        java.util.zip.InflaterInputStream(
+            src.inputStream(), java.util.zip.Inflater(true),
+        ).use { input ->
+            java.io.FileOutputStream(dest).use { input.copyTo(it) }
+        }
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf); if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+}
+
 /** SenseVoice emits language/emotion/event tags in some builds; never show them as subtitles. */
 internal fun cleanAsrText(text: String): String =
     text.replace(Regex("<\\|[^|]*\\|>"), "").replace(Regex("\\s+"), " ").trim()
@@ -1018,6 +1193,16 @@ internal class TranslateController(
             else -> lang.label
         }
         val dir = try {
+            if (!AsrRuntime.ready(ctx)) {
+                status = "首次使用需下载识别运行时（约 8MB，下载后离线识别）…"
+                downloadProgress = 0f
+                AsrRuntime.ensure(ctx) { p ->
+                    downloadProgress = p
+                    status = "下载识别运行时 ${(p * 100).roundToInt()}%（约 8MB，可断点续传）"
+                }
+            } else {
+                AsrRuntime.ensure(ctx) { }
+            }
             if (!AsrModels.ready(ctx, model)) {
                 status = "首次使用需下载${model.label}识别模型（约 ${model.sizeMb}MB，下载后离线识别，占存储约 ${model.sizeMb}MB）…"
                 downloadProgress = 0f

@@ -63,7 +63,7 @@ private fun withPluginNovelSources(parsed: List<NovelSource>): List<NovelSource>
     val base = parsed.filter { !it.isPlugin }
     val injected = runCatching {
         app.iduanju.IdjApp.instance.plugins
-            .novelPlugins(app.iduanju.IdjApp.instance.cms.adultUnlocked)
+            .novelPlugins(app.iduanju.IdjApp.instance.settings.adultVisible)
             .map { NovelSource(app.iduanju.core.plugin.PluginNovelBridge.sourceJson(it.id, it.name)) }
     }.getOrDefault(emptyList())
     return base + injected
@@ -89,7 +89,7 @@ fun NovelScreen(
     var selected by remember { mutableStateOf(pickSource()) }
     var shelfRevision by remember { mutableIntStateOf(0) }
     val pluginStore = app.iduanju.IdjApp.instance.plugins
-    val adultUnlocked = app.iduanju.IdjApp.instance.cms.adultUnlocked
+    val adultVisible = app.iduanju.IdjApp.instance.settings.adultVisible
     val pluginNovelSig = pluginStore.plugins
         .filter { it.type == "novel" }
         .map { "${it.id}:${it.name}:${it.enabled}:${it.adult}" }
@@ -111,7 +111,7 @@ fun NovelScreen(
             sources.addAll(withPluginNovelSources(parsed)); selected = pickSource(); sourcesReady = true
         }
     }
-    LaunchedEffect(pluginNovelSig, adultUnlocked, sourcesReady) {
+    LaunchedEffect(pluginNovelSig, adultVisible, sourcesReady) {
         if (!sourcesReady) return@LaunchedEffect
         val nonPlugin = sources.filterNot { it.isPlugin }
         val updated = withPluginNovelSources(nonPlugin)
@@ -409,7 +409,7 @@ fun NovelScreen(
         if (uri != null) work {
             val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { stream ->
                 val out = java.io.ByteArrayOutputStream(); val buffer = ByteArray(8192)
-                while (true) { val n = stream.read(buffer); if (n < 0) break; require(out.size() + n <= 20 * 1024 * 1024) { "文件超过 20 MB" }; out.write(buffer, 0, n) }
+                while (true) { val n = stream.read(buffer); if (n < 0) break; require(out.size() + n <= NovelImport.EPUB_MAX_BYTES) { "文件超过 50 MB" }; out.write(buffer, 0, n) }
                 out.toByteArray()
             } ?: error("无法读取文件") }
             val name = withContext(Dispatchers.IO) { context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else "本地小说.txt" } ?: "本地小说.txt" }
@@ -884,6 +884,9 @@ fun NovelScreen(
         onReplaceRules = { showReplaceRules = true },
     )
     loginSource?.let { sc -> NovelSourceLoginSheet(sc) { loginSource = null } }
+    // U20：脚本触发的交互式浏览器（java.startBrowserAwait）宿主。interactive 脚本只在登录页触发，
+    // 登录 sheet 就挂在这一层，因此 Dialog 放在这里即可覆盖全部触发路径。
+    InteractiveBrowserDialogHost()
     debugSource?.let { sc -> NovelSourceDebugSheet(sc) { debugSource = null } }
     editSource?.let { sc ->
         NovelSourceEditorSheet(sc, onSave = { updated ->
@@ -1021,7 +1024,7 @@ private fun loadNovelShelf(
         val sortTs = maxOf(recUpdated, entry.addedAt)
         out += sortTs to ShelfEntry(
             sourceId = "local",
-            book = NovelHit(entry.title, entry.author, entry.id, kind = "TXT 文件"),
+            book = NovelHit(entry.title, entry.author, entry.id, cover = entry.coverPath.takeIf { it.isNotBlank() }?.let { "file://$it" }.orEmpty(), kind = if (entry.format == "EPUB") "EPUB 文件" else "TXT 文件"),
             totalChapters = entry.chapters.size,
             currentChapter = ch,
             currentChapterTitle = entry.chapters.getOrNull(ch)?.title.orEmpty(),
@@ -1747,7 +1750,7 @@ private fun NovelImportSheet(
         }
         Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             ImportLabel("书籍")
-            ImportGroup { ImportRow(Icons.Rounded.MenuBook, "导入本地书籍", "TXT · UTF-8 / GB18030 / UTF-16", onFile) }
+            ImportGroup { ImportRow(Icons.Rounded.MenuBook, "导入本地书籍", "TXT / EPUB · UTF-8 / GB18030 / UTF-16", onFile) }
             ImportLabel("书源")
             GlassTextField(
                 text.value, { text.value = it }, placeholder = "粘贴书源网址或 JSON", singleLine = false, maxLines = 3, minHeight = 48.dp,

@@ -1361,6 +1361,8 @@ class _BottomTabPrefsDialogState extends State<_BottomTabPrefsDialog> {
     NavTab.novel => YMTabGlyph.novel,
     NavTab.music => YMTabGlyph.music,
     NavTab.telegram => YMTabGlyph.telegram,
+    NavTab.rss => YMTabGlyph.novel,
+    NavTab.tools => YMTabGlyph.discover,
     NavTab.plugins => YMTabGlyph.profile,
     NavTab.player => YMTabGlyph.home,
     NavTab.tvbox => YMTabGlyph.tvbox,

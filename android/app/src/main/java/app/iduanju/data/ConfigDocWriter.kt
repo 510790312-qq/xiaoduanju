@@ -59,6 +59,7 @@ internal object ConfigDocWriter {
     }
 
     private fun writePortableArrays(portable: JSONObject, merged: SyncDocument) {
+        portable.remove("tgChannels") // 已移除模块的旧字段，写回时清掉
         ConfigSyncNames.PORTABLE_ARRAYS.forEach { (field, spec) ->
             val cookies = if (spec == ConfigSyncNames.PLUGIN_BUNDLES) cookiesById(portable.optJSONArray(field)) else emptyMap()
             portable.put(field, toArray(merged.collections[spec.name]) { id, obj -> cookies[id]?.let { obj.put(COOKIES_FIELD, it) } })

@@ -1,5 +1,7 @@
 package app.iduanju.ui.tv.mine
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -97,7 +99,7 @@ fun TvMineScreen() {
             // PC 端同款顶部工作台通栏：分段胶囊 + 右侧状态统计胶囊
             MineWorkbenchHeader(
                 subTab = subTab,
-                pluginCount = idj.plugins.plugins.count { idj.cms.adultUnlocked || !it.adult },
+                pluginCount = idj.plugins.plugins.count { idj.settings.adultVisible || !it.adult },
                 onSelect = { subTab = it },
             )
 
@@ -149,7 +151,7 @@ private fun MineWorkbenchHeader(subTab: Int, pluginCount: Int, onSelect: (Int) -
         Row(
             Modifier
                 .background(ObsidianCardBg, RoundedCornerShape(999.dp))
-                .border(1.dp, ObsidianCardBorder, RoundedCornerShape(999.dp))
+                .border(1.dp, gradientBorderBrush(ObsidianCardBorder), RoundedCornerShape(999.dp))
                 .padding(horizontal = 14.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -193,8 +195,9 @@ private fun LibraryOverviewTab(
 private fun PluginsSummaryTab(actions: MineActions) {
     val app = IdjApp.instance
     val store = app.plugins
-    val adult = app.cms.adultUnlocked
-    val visiblePlugins = store.plugins.filter { adult || !it.adult }
+    val adult = app.settings.adultUnlocked
+    // U15：列表过滤走“总开关 AND 已验证”，开关本身的状态仍显示总开关（锁在手机端片源管理里验证）。
+    val visiblePlugins = store.plugins.filter { app.settings.adultVisible || !it.adult }
     val enabledCount = visiblePlugins.count { it.enabled }
     val adultPluginCount = store.plugins.count { it.adult }
     val adultSubCount = store.subscriptions.sumOf { sub -> sub.plugins.count { it.adult == true } }
@@ -230,6 +233,11 @@ private fun PluginsSummaryTab(actions: MineActions) {
             onClick = {
                 if (adult) {
                     app.cms.adultUnlocked = false
+                    app.settings.adultUnlocked = false
+                    app.settings.adultChannels = false
+                    app.settings.adultManga = false
+                    app.settings.adultHuangguo = false
+                    app.settings.relockSources()
                     toast.show("已隐藏成人片源")
                 } else {
                     host.confirm(
@@ -238,6 +246,11 @@ private fun PluginsSummaryTab(actions: MineActions) {
                         confirmLabel = "确认已满 18 岁",
                     ) {
                         app.cms.adultUnlocked = true
+                        app.settings.adultUnlocked = true
+                        app.settings.adultChannels = true
+                        app.settings.adultManga = true
+                        app.settings.adultHuangguo = true
+                        app.settings.unlockSources()
                         toast.show("已开启成人片源")
                     }
                 }
@@ -300,7 +313,7 @@ private fun MetricCard(title: String, value: String, subtitle: String, modifier:
     Column(
         modifier
             .background(ObsidianCardBg, shape)
-            .border(1.dp, if (highlight) c.accent.copy(alpha = 0.36f) else ObsidianCardBorder, shape)
+            .border(1.dp, gradientBorderBrush(if (highlight) c.accent.copy(alpha = 0.36f) else ObsidianCardBorder), shape)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {

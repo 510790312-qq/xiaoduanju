@@ -41,6 +41,14 @@ import java.io.ByteArrayInputStream
  */
 class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sniffer {
     private val gate = Semaphore(2)
+    @Volatile private var warmed = false
+
+    /** Creating the first WebView loads the provider; do it ahead of the first sniff. Main thread only. */
+    fun warm() {
+        if (warmed) return
+        warmed = true
+        runCatching { WebView(ctx).destroy() }
+    }
 
     override suspend fun sniff(r: SniffRequest): SniffResult = gate.withPermit {
         val found = CompletableDeferred<SniffResult>()
@@ -101,6 +109,8 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
         private val main = Handler(Looper.getMainLooper())
         @Volatile private var page = r.url
         private val seen = java.util.Collections.synchronizedSet(HashSet<String>())
+        private var scriptsDone = false
+        private var pendingScripts: Runnable? = null
 
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val url = request.url.toString()
@@ -108,7 +118,9 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
             if (found.isCompleted || SniffRules.isAd(host, r.ads) || !reachable(host, request.url.port)) return blocked()
             if (!url.startsWith("http")) return null
             val manual = r.isVideo
-            if (manual != null && seen.add(url)) checks.launch { if (manual(url)) done(url, request.requestHeaders) }
+            // Manual checks queue on the spider's one thread: obvious static assets never enter
+            // that queue, so the media request is not stuck behind dozens of image/script checks.
+            if (manual != null && !isStaticAsset(url) && seen.add(url)) checks.launch { if (manual(url)) done(url, request.requestHeaders) }
             else if (manual == null && SniffRules.isVideo(url, page, r.rules)) { done(url, request.requestHeaders); return blocked() }
             return null
         }
@@ -120,10 +132,27 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
             return false
         }
 
-        override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) { page = url }
+        override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+            page = url
+            // Some play pages never report finished (long polling/ads): run the click scripts
+            // after a grace period anyway, unless finished already ran them.
+            if (url != "about:blank" && r.scripts.isNotEmpty() && pendingScripts == null) {
+                val run = Runnable { runScripts(view) }
+                pendingScripts = run
+                main.postDelayed(run, 2_500)
+            }
+        }
 
         override fun onPageFinished(view: WebView, url: String) {
             if (url == "about:blank" || found.isCompleted) return
+            runScripts(view)
+        }
+
+        private fun runScripts(view: WebView) {
+            if (scriptsDone || found.isCompleted) return
+            scriptsDone = true
+            pendingScripts?.let { main.removeCallbacks(it) }
+            pendingScripts = null
             r.scripts.forEachIndexed { i, s -> main.postDelayed({ if (!found.isCompleted) view.evaluateJavascript(s, null) }, 300L * i) }
         }
 
@@ -158,5 +187,8 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
     private companion object {
         const val PHONE_UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
         val KEEP = listOf("user-agent", "referer", "origin", "cookie")
+        val STATIC_EXT = setOf("css", "js", "png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "woff", "woff2", "ttf", "otf", "map")
+        fun isStaticAsset(url: String): Boolean =
+            url.substringBefore('#').substringBefore('?').substringAfterLast('/').substringAfterLast('.', "").lowercase() in STATIC_EXT
     }
 }

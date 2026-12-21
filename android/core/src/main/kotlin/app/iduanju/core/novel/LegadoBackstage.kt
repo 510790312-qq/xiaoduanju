@@ -25,10 +25,38 @@ data class BackstageRequest(
 /** Platform implementation (Android WebView). Blocking; never call on the main thread. Interrupt cancels. */
 fun interface LegadoBackstage { fun load(request: BackstageRequest): NovelSources.PageResponse }
 
-/** Optional interactive browser launcher for `java.startBrowser` / `startBrowserAwait` / login pages. */
+/**
+ * Optional interactive browser launcher for `java.startBrowser` / `startBrowserAwait` / login pages.
+ *
+ * iOS parity: `LegadoBrowser.openBlocking` (`STV/Novel/Legado/LegadoLogin.swift`) presents a full-screen
+ * WKWebView on the main thread and blocks the calling worker thread on a semaphore until the user taps
+ * 完成; on close it syncs the WebView cookies into the shared cookie store and marks the source
+ * web-logged-in. The Android implementation must provide the same observable behaviour through the
+ * main-thread WebView dialog ([AndroidInteractiveBrowser]):
+ * - `waitForClose = false` (`java.startBrowser`): show the browser and return `""` immediately.
+ * - `waitForClose = true` (`java.startBrowserAwait`): block the calling (IO/script) thread until the
+ *   user taps 完成, then return `""`; the caller ([NovelScript] "browser" case) refetches the URL, which
+ *   now carries the login cookies, exactly like iOS refetching after `openBlocking`.
+ * - The call must never hang forever: user cancel (back / close button) throws
+ *   [BrowserCancelledException], an over-long wait throws [BrowserTimeoutException], and thread
+ *   interruption is converted to [BrowserCancelledException]. iOS has no cancel/timeout path (its modal
+ *   can only be closed via 完成); these are the Android equivalents so a script always gets a definite
+ *   cancel/error instead of hanging.
+ * - Cookies: the browser shares the app WebView `CookieManager`, and the dialog flushes it on 完成, so
+ *   subsequent script requests pick the login cookies up via `LegadoCookies.cookieHeader` — the Android
+ *   equivalent of iOS `LegadoCookies.syncFromWebKit` before dismiss.
+ *
+ * Blocking; never call on the main thread. Implementations must be safe to call from a script IO thread.
+ */
 fun interface LegadoInteractiveBrowser {
     fun open(url: String, html: String?, title: String, userAgent: String?, waitForClose: Boolean): String
 }
+
+/** The user closed the interactive browser without tapping 完成, or the wait was interrupted. */
+open class BrowserCancelledException(message: String) : RuntimeException(message)
+
+/** The interactive browser stayed open past the implementation's wait limit. Never hangs forever. */
+class BrowserTimeoutException(message: String) : BrowserCancelledException(message)
 
 object LegadoWebView {
     @Volatile var backstage: LegadoBackstage? = null

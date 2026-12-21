@@ -150,6 +150,7 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
     @Published var subtitleSelected: Int?
     /// External subtitles of the current stream (drawn by the host, listed after the embedded tracks).
     var externalSubtitles = ExternalSubtitles()
+    var externalSubtitlesDisabled = false
     /// Core playing the current episode (the view mounts its surface).
     @Published var engineKind: PlayerEngineKind = .avplayer
     @Published var muted = false
@@ -529,6 +530,7 @@ final class PlaybackCoordinator: NSObject, @preconcurrency AVPictureInPictureCon
         thumbnails.attach(nil)
         telemetry.prebuffer = nil
         externalSubtitles.clear()
+        externalSubtitlesDisabled = false
         LibraryStore.shared.flush()
         let removedOwner = Self.activeAudioOwners.remove(ObjectIdentifier(self)) != nil
         if removedOwner && Self.activeAudioOwners.isEmpty {

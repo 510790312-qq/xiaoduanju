@@ -15,7 +15,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.firstOrNull
@@ -83,6 +85,8 @@ class TVBoxEngine(private val net: TVBoxNet, private val platform: TVBoxPlatform
     private val scriptCache = ScriptCache(scripts)
     private val epg = EpgService(epgDir)
     private val sessions = ConcurrentHashMap<String, SpiderSession>()
+    /** `manualVideoCheck` is a fixed capability of a site; asking every play costs a spider round trip. */
+    private val manualCheck = ConcurrentHashMap<String, Boolean>()
     private val scopes = ConcurrentHashMap<String, Pair<RepoRuntime, TVBoxNet.Scope>>()
     @Volatile private var repos: Map<String, RepoRuntime> = emptyMap()
     @Volatile private var sites: Map<String, SiteRef> = emptyMap()
@@ -111,6 +115,7 @@ class TVBoxEngine(private val net: TVBoxNet, private val platform: TVBoxPlatform
         lives = list.flatMap { r -> r.config.lives.map { l -> LiveRef(r, l, TVBoxConfig.liveUid(r.id, l.identity)) } }.associateBy { it.uid }
         if (gone.isEmpty()) return
         gone.forEach { scopes.remove(it) }
+        manualCheck.keys.filter { it.substringBefore('/') in gone }.forEach { manualCheck.remove(it) }
         synchronized(liveMemory) { liveMemory.values.removeAll { it.data.ref.repo.id in gone } }
         val closing = sessions.keys.filter { k -> k.substringBefore('/') in gone }.mapNotNull { sessions.remove(it) }
         // closing may run a spider's own code
@@ -248,16 +253,23 @@ class TVBoxEngine(private val net: TVBoxNet, private val platform: TVBoxPlatform
         val ref = need(uid)
         val fix = fixer(ref)
         swr(uid, "home", force, { VodMapper.home(VodMapper.root(it, "首页"), uid, ref.site.categories, fix) }, { early ->
-            val text = call(ref, "首页") { it.homeContent(true) }
-            val o = VodMapper.root(text, "首页")
-            // the recommended rail is a second call for most spiders; its failure never hides the categories
-            if ((o.optJSONArray("list")?.length() ?: 0) == 0 || ref.site.kind == SiteKind.CmsJson || ref.site.kind == SiteKind.CmsXml) {
-                // the list of a CMS class call has no pictures
-                if (ref.site.kind != SiteKind.Remote) early(VodMapper.home(o, uid, ref.site.categories, fix).copy(items = emptyList()))
-                val more = try { call(ref, "推荐") { it.homeVideoContent() } } catch (e: CancellationException) { throw e } catch (e: Exception) { if (!o.has("class")) throw e; "" }
-                runCatching { VodMapper.root(more, "推荐") }.getOrNull()?.optJSONArray("list")?.takeIf { it.length() > 0 }?.let { o.put("list", it) }
+            coroutineScope {
+                // CMS sessions run in parallel and its class call never carries pictures, so the
+                // recommended rail is fetched alongside the categories instead of after them.
+                // Code spiders keep the serial order on their one thread.
+                val cms = ref.site.kind == SiteKind.CmsJson || ref.site.kind == SiteKind.CmsXml
+                val rail = if (cms) async<Result<String>> { try { Result.success(call(ref, "推荐") { it.homeVideoContent() }) } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) } } else null
+                val text = call(ref, "首页") { it.homeContent(true) }
+                val o = VodMapper.root(text, "首页")
+                // the recommended rail is a second call for most spiders; its failure never hides the categories
+                if ((o.optJSONArray("list")?.length() ?: 0) == 0 || cms) {
+                    if (ref.site.kind != SiteKind.Remote) early(VodMapper.home(o, uid, ref.site.categories, fix).copy(items = emptyList()))
+                    val more = try { rail?.await()?.getOrThrow() ?: call(ref, "推荐") { it.homeVideoContent() } }
+                        catch (e: CancellationException) { throw e } catch (e: Exception) { if (!o.has("class")) throw e; "" }
+                    runCatching { VodMapper.root(more, "推荐") }.getOrNull()?.optJSONArray("list")?.takeIf { it.length() > 0 }?.let { o.put("list", it) }
+                } else rail?.cancel()
+                o.toString()
             }
-            o.toString()
         }, { emit(it) }, { it.categories.isNotEmpty() || it.items.isNotEmpty() })
     }.flowOn(Dispatchers.Default)
 
@@ -318,7 +330,9 @@ class TVBoxEngine(private val net: TVBoxNet, private val platform: TVBoxPlatform
         val config = ref.repo.config
         val text = call(ref, "播放") { it.playerContent(flag, id, config.flags) }
         val r = if (text.isBlank()) throw ProviderException.upstream("站点没有返回播放信息") else PlayerResult.parse(text)
-        val manual = if (r.parse == 1 && ref.site.kind.isCode) runCatching { call(ref, "校验") { it.manualVideoCheck() } }.getOrDefault(false) else false
+        val manual = if (r.parse == 1 && ref.site.kind.isCode) manualCheck[ref.repo.id + "/" + ref.uid]
+            ?: runCatching { call(ref, "校验") { it.manualVideoCheck() } }.getOrDefault(false).also { manualCheck[ref.repo.id + "/" + ref.uid] = it }
+        else false
         val parsed = chain(ref.repo, config.jarOf(ref.site)).resolve(r, flag, ref.site.click, if (manual) { u -> runCatching { call(ref, "校验") { it.isVideoFormat(u) } }.getOrDefault(false) } else null)
         val fix = fixer(ref)
         val jar = ref.site.kind == SiteKind.Jar
@@ -616,6 +630,7 @@ class TVBoxEngine(private val net: TVBoxNet, private val platform: TVBoxPlatform
     /** Drops a config's running spiders and cached scripts, so an explicit refresh really runs the newest code. */
     fun restart(repoId: String) {
         scriptCache.clear()
+        manualCheck.keys.filter { it.substringBefore('/') == repoId }.forEach { manualCheck.remove(it) }
         sessions.keys.filter { it.substringBefore('/') == repoId }.forEach { sessions.remove(it)?.close() }
     }
 

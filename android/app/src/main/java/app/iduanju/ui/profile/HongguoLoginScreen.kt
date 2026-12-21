@@ -1,5 +1,7 @@
 package app.iduanju.ui.profile
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
@@ -837,7 +839,7 @@ private fun QrLoginCard(
                 .size(224.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(Color.White)
-                .border(1.dp, c.hairline, RoundedCornerShape(18.dp)),
+                .border(1.dp, gradientBorderBrush(c.hairline), RoundedCornerShape(18.dp)),
             contentAlignment = Alignment.Center,
         ) {
             if (qrBitmap != null) {

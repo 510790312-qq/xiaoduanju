@@ -153,7 +153,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
 
     /** Optional search suggestions (`suggestions({ keyword, limit })`). */
     fun suggestions(keyword: String, limit: Int = 10): List<HGSeries> {
-        val raw = inst.call("suggestions", JSONObject().put("keyword", keyword).put("limit", limit), 10.0)
+        val raw = inst.call("suggestions", JSONObject().put("keyword", keyword).put("limit", limit), 10.0, countWatchdog = false)
         val arr = when (raw) {
             is JSONObject -> raw.optJSONArray("items")
             is JSONArray -> raw
@@ -220,9 +220,9 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
 
     fun hasExport(name: String): Boolean = inst.has(name)
 
-    /** Generic auth/account raw calls (idj1 optional exports). */
+    /** Generic auth/account raw calls (idj1 optional exports). iOS counts none of these toward the watchdog. */
     fun callRaw(fn: String, arg: JSONObject = JSONObject(), timeout: Double = 20.0): JSONObject =
-        (inst.call(fn, arg, timeout) as? JSONObject) ?: JSONObject()
+        (inst.call(fn, arg, timeout, countWatchdog = false) as? JSONObject) ?: JSONObject()
 
     fun search(q: String, p: Int, cursor: String? = null): HGPage {
         val arg = JSONObject().put("keyword", q).put("page", p)

@@ -184,7 +184,7 @@ class OfflineRecognizer(
 
     companion object {
         init {
-            System.loadLibrary("sherpa-onnx-jni")
+            SherpaNative.ensureLoaded()
         }
     }
 }

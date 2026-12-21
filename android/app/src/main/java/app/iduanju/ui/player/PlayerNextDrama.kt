@@ -1,5 +1,7 @@
 package app.iduanju.ui.player
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -276,7 +278,7 @@ internal fun NextDramaCountdownCard(
                     val f = progressProvider().coerceIn(0f, 1f)
                     if (f > 0f) drawRect(pc.accent, size = androidx.compose.ui.geometry.Size(size.width * f, size.height))
                 }
-                .border(1.dp, pc.accent.copy(0.7f), CircleShape)
+                .border(1.dp, gradientBorderBrush(pc.accent.copy(0.7f)), CircleShape)
                 .pressClick(0.96f, enabled = pick != null, label = "立即播放", onClick = onPlay),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                 Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(18.dp))

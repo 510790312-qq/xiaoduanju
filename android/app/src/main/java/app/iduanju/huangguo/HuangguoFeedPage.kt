@@ -55,7 +55,8 @@ object CoverDecryptInterceptor : Interceptor {
 @Composable
 /** iOS splits 黄果 across two pages: 「黄果」 = 视频站 + App 源, 「AI剧」 → 黄果 AI 站 ([aiOnly]). */
 fun HuangguoFeedPage(onOpen: (String) -> Unit, aiOnly: Boolean = false) {
-    if (!IdjApp.instance.cms.adultUnlocked) {
+    // 成人门控走 settings 分开关（总开关由底部「我的」5 连点切换，无可见入口）。
+    if (!IdjApp.instance.settings.showHuangguo) {
         EmptyState("黄果为成人片源，默认隐藏", Modifier.padding(top = 80.dp), note = "当前未开启成人内容。", icon = Icons.Rounded.Lock)
         return
     }

@@ -301,6 +301,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _showOsd(entering ? '全屏播放' : '已退出全屏');
       _flashChrome();
       return KeyEventResult.handled;
+    } else if (key == LogicalKeyboardKey.keyW) {
+      final entering = !ctrl.desktopFullScreen;
+      ctrl.toggleDesktopFullScreen();
+      _showOsd(entering ? '桌面全屏（保留任务栏）' : '已退出桌面全屏');
+      _flashChrome();
+      return KeyEventResult.handled;
     } else if (key == LogicalKeyboardKey.keyP) {
       if (ctrl.miniDramaWindowMode) {
         ctrl.toggleMiniDramaWindow();
@@ -316,6 +322,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
       if (ctrl.windowFullScreen) {
         ctrl.togglePlayerFullScreen(false);
         _showOsd('已退出全屏');
+        _flashChrome();
+        return KeyEventResult.handled;
+      }
+      if (ctrl.desktopFullScreen) {
+        ctrl.toggleDesktopFullScreen(false);
+        _showOsd('已退出桌面全屏');
         _flashChrome();
         return KeyEventResult.handled;
       }
@@ -342,7 +354,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
               child: _buildMiniMobileStyleWindow(context, c, ctrl),
             );
           }
-          if (ctrl.windowFullScreen) {
+          if (ctrl.isImmersivePlayer) {
             return Focus(
               focusNode: _focusNode,
               onKeyEvent: _handleKey,
@@ -694,6 +706,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   circle: true,
                   width: 34,
                   height: 34,
+                  tooltip: '桌面全屏 · 保留任务栏 (W)',
+                  onTap: () {
+                    ctrl.toggleDesktopFullScreen(true);
+                    _showOsd('桌面全屏（保留任务栏）');
+                    _flashChrome();
+                  },
+                  child: Icon(Icons.fit_screen_rounded, size: 17, color: c.text),
+                ),
+                const SizedBox(width: 8),
+                YMControlSurface(
+                  circle: true,
+                  width: 34,
+                  height: 34,
                   tooltip: '全屏播放 (F / F11 / 双击画面)',
                   onTap: () {
                     ctrl.togglePlayerFullScreen(true);
@@ -714,9 +739,17 @@ class _PlayerScreenState extends State<PlayerScreen> {
   // ==================== 2. Desktop Video Stage (Mobile Center & Bottom Controls) ====================
 
   Widget _buildDesktopVideoStage(IdjColors c, AppController ctrl) {
-    final eps = ctrl.activeDetail?.lines.elementAtOrNull(ctrl.activeLineIndex)?.episodes ?? const [];
+    final detail = ctrl.activeDetail;
+    final eps = detail?.lines.elementAtOrNull(ctrl.activeLineIndex)?.episodes ?? const [];
     final hasPrev = ctrl.activeEpisodeIndex > 0;
     final hasNext = ctrl.activeEpisodeIndex + 1 < eps.length;
+    final sortedSeasons = detail != null && detail.seasons.length > 1
+        ? SeasonParser.sorted(detail.seasons)
+        : const <MediaItem>[];
+    final currentSeasonItem = detail != null && sortedSeasons.length > 1
+        ? sortedSeasons.where((s) => s.id == detail.id).firstOrNull
+        : null;
+    final seasonBadge = currentSeasonItem != null ? SeasonParser.badgeFor(currentSeasonItem, sortedSeasons) : null;
 
     return MouseRegion(
       onHover: (_) => _flashChrome(),
@@ -730,7 +763,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
           }
         },
         child: ClipRRect(
-          borderRadius: ctrl.windowFullScreen ? BorderRadius.zero : BorderRadius.circular(18),
+          borderRadius: ctrl.isImmersivePlayer ? BorderRadius.zero : BorderRadius.circular(18),
           child: Container(
             color: Colors.black,
             child: Stack(
@@ -766,9 +799,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     }
                   },
                   onDoubleTap: () {
-                    final entering = !ctrl.windowFullScreen;
-                    ctrl.togglePlayerFullScreen();
-                    _showOsd(entering ? '全屏播放' : '已退出全屏');
+                    if (ctrl.desktopFullScreen) {
+                      ctrl.toggleDesktopFullScreen(false);
+                      _showOsd('已退出桌面全屏');
+                    } else {
+                      final entering = !ctrl.windowFullScreen;
+                      ctrl.togglePlayerFullScreen();
+                      _showOsd(entering ? '全屏播放' : '已退出全屏');
+                    }
                     _flashChrome();
                   },
                   onLongPressStart: (_) => _startHold2x(),
@@ -984,7 +1022,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                 // Tech Info HUD overlay (top-left, polls mpv properties only while visible)
                 if (ctrl.showTechHud)
                   Positioned(
-                    top: ctrl.windowFullScreen ? 68 : 16,
+                    top: ctrl.isImmersivePlayer ? 68 : 16,
                     left: 16,
                     child: _TechInfoHudOverlay(ctrl: ctrl),
                   ),
@@ -1050,8 +1088,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     ),
                   ),
 
-                // Fullscreen Top Overlay Bar (auto-hides with _chromeVisible)
-                if (ctrl.windowFullScreen)
+                // Fullscreen / Desktop-Fullscreen Top Overlay Bar (auto-hides with _chromeVisible)
+                if (ctrl.isImmersivePlayer)
                   Positioned(
                     top: 0,
                     left: 0,
@@ -1073,15 +1111,34 @@ class _PlayerScreenState extends State<PlayerScreen> {
                           child: Row(
                             children: [
                               _DockPill(
-                                icon: Icons.fullscreen_exit_rounded,
-                                label: '退出全屏',
+                                icon: ctrl.desktopFullScreen
+                                    ? Icons.close_fullscreen_rounded
+                                    : Icons.fullscreen_exit_rounded,
+                                label: ctrl.desktopFullScreen ? '退出桌面全屏' : '退出全屏',
                                 active: false,
                                 onTap: () {
-                                  ctrl.togglePlayerFullScreen(false);
+                                  if (ctrl.desktopFullScreen) {
+                                    ctrl.toggleDesktopFullScreen(false);
+                                  } else {
+                                    ctrl.togglePlayerFullScreen(false);
+                                  }
                                   _flashChrome();
                                 },
                               ),
                               const SizedBox(width: 14),
+                              if (seasonBadge != null) ...[
+                                _DockPill(
+                                  icon: Icons.layers_rounded,
+                                  label: '$seasonBadge · 共${sortedSeasons.length}季',
+                                  active: false,
+                                  onTap: () {
+                                    setState(() => _drawerTab = 0);
+                                    if (!ctrl.playerDrawerOpen) ctrl.togglePlayerDrawer();
+                                    _flashChrome();
+                                  },
+                                ),
+                                const SizedBox(width: 10),
+                              ],
                               if (ctrl.isPlayingLive) ...[
                                 Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -1295,6 +1352,24 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                   onTap: () {
                                     final next = !ctrl.settings.danmakuEnabled;
                                     ctrl.updateSettings(ctrl.settings.copyWith(danmakuEnabled: next));
+                                    _flashChrome();
+                                  },
+                                ),
+                                const SizedBox(width: 8),
+                                _CircleGlassIcon(
+                                  icon: ctrl.desktopFullScreen
+                                      ? Icons.close_fullscreen_rounded
+                                      : Icons.fit_screen_rounded,
+                                  size: 34,
+                                  iconSize: 17,
+                                  accent: ctrl.desktopFullScreen,
+                                  tooltip: ctrl.desktopFullScreen
+                                      ? '退出桌面全屏 (W / Esc)'
+                                      : '桌面全屏 · 保留任务栏 (W)',
+                                  onTap: () {
+                                    final entering = !ctrl.desktopFullScreen;
+                                    ctrl.toggleDesktopFullScreen();
+                                    _showOsd(entering ? '桌面全屏（保留任务栏）' : '已退出桌面全屏');
                                     _flashChrome();
                                   },
                                 ),

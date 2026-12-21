@@ -57,7 +57,7 @@ private val KIND_ICONS = mapOf("短剧" to TvIcon.Bolt, "长视频" to TvIcon.Mo
 fun TvSourcesScreen() {
     val app = IdjApp.instance
     val store = app.plugins
-    val adult = app.cms.adultUnlocked
+    val adult = app.settings.adultVisible
     val plugins = store.plugins.filter { adult || !it.adult }
     val subscriptions = store.subscriptions.toList()
     val adultPluginCount = store.plugins.count { it.adult }
@@ -186,9 +186,9 @@ private fun openSubscriptionPicker(
     toast: app.iduanju.ui.tv.focus.TvToast,
 ) {
     val store = IdjApp.instance.plugins
-    val adultUnlocked = IdjApp.instance.cms.adultUnlocked
+    val adultVisible = IdjApp.instance.settings.adultVisible
     val installedIds = store.plugins.associateBy { it.id }
-    val visibleEntries = sub.plugins.filter { it.adult != true || adultUnlocked }
+    val visibleEntries = sub.plugins.filter { it.adult != true || adultVisible }
     val videoEntries = visibleEntries.filter { it.type?.let(PluginStore::isPlayableVideoType) ?: true }
 
     val options = buildList {
@@ -366,7 +366,10 @@ private fun AdultSection(
                 title = "显示成人片源",
                 onClick = {
                     if (adult) {
-                        cms.adultUnlocked = false; IdjApp.instance.settings.adultUnlocked = false
+                        cms.adultUnlocked = false
+                        val st = IdjApp.instance.settings
+                        st.adultUnlocked = false; st.adultChannels = false; st.adultManga = false; st.adultHuangguo = false
+                        st.relockSources()
                         toast.show("已隐藏成人片源")
                     } else {
                         host.confirm(
@@ -374,7 +377,10 @@ private fun AdultSection(
                             message = "请确认你已年满 18 周岁。开启后将显示已安装与订阅中的 18+ 片源，随时可在此关闭。",
                             confirmLabel = "确认已满 18 岁",
                         ) {
-                            cms.adultUnlocked = true; IdjApp.instance.settings.adultUnlocked = true
+                            cms.adultUnlocked = true
+                            val st = IdjApp.instance.settings
+                            st.adultUnlocked = true; st.adultChannels = true; st.adultManga = true; st.adultHuangguo = true
+                            st.unlockSources()
                             toast.show("已开启成人片源")
                         }
                     }

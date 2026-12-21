@@ -5,8 +5,6 @@ plugins {
 }
 // TVBox Python sites need the embedded interpreter (wheels are fetched at build time): opt in with -Pidj.python=true.
 val withPython = providers.gradleProperty("idj.python").orNull == "true"
-// Telegram TDLib native engine (precompiled Maven Central AAR, BSL-1.0, NDK android-21 + 16KB aligned). Enabled by default; opt out with -Pidj.tdlib=false.
-val withTdlib = providers.gradleProperty("idj.tdlib").orNull != "false"
 if (withPython) apply(plugin = "com.chaquo.python")
 // Android 5.0 (API 21): every bundled library and native .so declares minSdk 21 or lower.
 val MIN_SDK_VERSION = 21
@@ -14,9 +12,13 @@ val MIN_SDK_VERSION = 21
 android {
     // Local color-bar fixture is Debug-only; no sample media is added to a Release artifact.
     sourceSets.getByName("debug").assets.srcDir("../../STVTests/Fixtures")
+    sourceSets.getByName("debug").assets.srcDir("../../examples/plugins")
     // Exact user collection supplied locally for native QA, never bundled in a release APK.
     sourceSets.getByName("androidTest").assets.srcDir(layout.buildDirectory.dir("generated/novel-qa-assets"))
     sourceSets.getByName("androidTest").assets.srcDir("../../STVTests/Fixtures")
+    sourceSets.getByName("androidTest").assets.srcDir("../../examples/plugins/rss-demo")
+    sourceSets.getByName("androidTest").assets.srcDir("../../shared/rss")
+    sourceSets.getByName("androidTest").assets.srcDir("../../examples/plugins")
 
     namespace = "app.iduanju"
     compileSdk = 35
@@ -24,10 +26,10 @@ android {
         applicationId = "x.duanj.dj"
         minSdk = MIN_SDK_VERSION
         targetSdk = 35
-        // X短剧独立版本线从 1.0.0 起；versionCode 保持递增（上一包 126），
+        // X短剧独立版本线从 1.0.0 起；versionCode 保持递增（上一包 149），
         // 否则已装 x.duanj.dj 的设备会因降级拒绝覆盖安装。
-        versionCode = 139
-        versionName = "1.0.5"
+        versionCode = 150
+        versionName = "1.0.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 瘦身：默认只打 arm64-v8a（双 ABI 原生库+Chaquopy 约占 30MB）；32 位设备/模拟器用
         // -Pidj.abis=armeabi-v7a 或 arm64-v8a,armeabi-v7a,x86_64 单独出包。
@@ -85,11 +87,15 @@ android {
         // 连同两条已在版本判断之后的常量内联警告一起记入基线；新增的问题仍会报出
         baseline = file("lint-baseline.xml")
     }
-    packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+    packaging {
+        resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // 瘦身：sherpa-onnx 运行时（压缩后约 7.5MB）不打包，首次原声识别时随模型下载
+        // 官方 AAR 的本机 ABI 切片并校验 SHA-256（见 PlayerTranslate AsrRuntime）。
+        jniLibs.excludes += setOf("**/libonnxruntime.so", "**/libsherpa-onnx-jni.so")
+    }
     // 推荐插件: the same .idjplugin bundles the iOS app ships (STV/Resources/Plugins), copied at build time
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/idj-assets"))
     sourceSets["main"].java.srcDir(if (withPython) "src/python/java" else "src/nopython/java")
-    sourceSets["main"].java.srcDir(if (withTdlib) "src/tdlib/java" else "src/notdlib/java")
 }
 // The script runtimes are shared with iOS (shared/tvbox); ios_site is the iOS-only replacement for the pip packages below.
 val copyTVBoxScripts by tasks.registering(Sync::class) {
@@ -110,9 +116,19 @@ if (withPython) {
             pip {
                 // Chaquopy 的仓库放主索引：PyPI 上 lxml / pycryptodome 的更新版本只有源码包，Android 上编译不过；
                 // pypi-13.1 是 Chaquopy 15.0.x 对应的仓库地址，升级 Chaquopy 时同步修改。PyPI 与 Chaquo 在慢网络下常超时，放宽 pip 超时与重试。
-                options("--index-url", "https://chaquo.com/pypi-13.1", "--extra-index-url", "https://pypi.org/simple", "--timeout", "120", "--retries", "10")
+                options("--index-url", "https://chaquo.com/pypi-13.1", "--extra-index-url", "https://pypi.org/simple", "--timeout", "120", "--retries", "10", "--no-deps")
                 // lxml / pycryptodome 锁定在 Chaquopy 仓库提供 android_21 wheel 的版本：更新的版本只有源码包，Android 上编译不过
-                listOf("requests", "lxml==4.6.3", "pycryptodome==3.9.4", "pyquery==1.4.3", "beautifulsoup4").forEach { install(it) }
+                // requests 不装 certifi 包（cacert.pem 与 Chaquopy 自带重复约 0.12MB）：--no-deps 后
+                // 手工补 urllib3/idna/charset-normalizer。但 PY 脚本会直接 import certifi，
+                // src/python/py/certifi shim 自带 cacert.pem 实体，where() 只返回真实存在的文件路径
+                // （Chaquopy 自带 CA 包在真机上不是 SSL_CERT_FILE 指向的实体文件，build 148 已踩坑）。
+                // --no-deps 下传递依赖手工列全（与原自动解析一致，仅去掉 certifi）。
+                listOf(
+                    "requests", "urllib3", "idna", "charset-normalizer",
+                    "lxml==4.6.3", "chaquopy-libxml2", "chaquopy-libxslt",
+                    "pycryptodome==3.9.4", "pyquery==1.4.3", "cssselect",
+                    "beautifulsoup4", "soupsieve", "typing-extensions",
+                ).forEach { install(it) }
             }
         }
         sourceSets.getByName("main") { setSrcDirs(listOf(layout.buildDirectory.dir("generated/tvbox-py").get().asFile)) }
@@ -156,6 +172,7 @@ dependencies {
     implementation("androidx.navigation:navigation-compose:2.8.5")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation("androidx.work:work-runtime-ktx:2.10.3")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-effect:1.5.1")
@@ -183,16 +200,15 @@ dependencies {
     // offline and fast, online endpoints only as fallback.
     implementation("com.google.mlkit:translate:17.0.3")
     implementation("com.google.mlkit:language-id:17.0.6")
-    if (withTdlib) {
-        // Prebuilt official TDLib 1.8.71 Android AAR (libtdjni.so compiled with ANDROID_PLATFORM=android-21, 16KB aligned, BSL-1.0).
-        implementation("io.github.tdlib-android:core:0.1.4")
-    }
     // Host API of TVBox jars (com.github.catvod.utils.Json and jars compiled against the host's gson)
     implementation("com.google.code.gson:gson:2.11.0")
     // tv-material 已删：TV 界面实际用 material3，全仓零 androidx.tv 引用。
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("net.sf.kxml:kxml2:2.3.0")
+    // JVM 字体镜像 fallback 单测（ReaderFontDownloadTest）用，与 core 的 testImplementation 版本一致
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     androidTestImplementation(platform("androidx.compose:compose-bom:2024.12.01"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

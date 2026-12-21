@@ -13,6 +13,8 @@ void main() {
       expect(AppController.navTabCanonicalKey(NavTab.novel), 'novel');
       expect(AppController.navTabCanonicalKey(NavTab.music), 'music');
       expect(AppController.navTabCanonicalKey(NavTab.telegram), 'telegram');
+      expect(AppController.navTabCanonicalKey(NavTab.rss), 'rss');
+      expect(AppController.navTabCanonicalKey(NavTab.tools), 'tools');
       expect(AppController.navTabCanonicalKey(NavTab.plugins), 'profile');
 
       for (final tab in AppController.defaultRailTabOrder) {

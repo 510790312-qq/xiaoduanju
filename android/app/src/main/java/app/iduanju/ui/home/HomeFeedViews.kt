@@ -1,5 +1,7 @@
 package app.iduanju.ui.home
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.semantics.contentDescription
@@ -604,7 +606,7 @@ fun HomePosterCard(s: HGSeries, onOpen: (String) -> Unit, fogged: Boolean = fals
     val slotHash = androidx.compose.runtime.currentCompositeKeyHash
     val cardKey = remember(slotHash, s.seriesId) { "$slotHash:${s.seriesId}" }
     val shareActive by remember(cardKey) { derivedStateOf { HomeSharedCardGate.activeKey == cardKey } }
-    Column(Modifier.pressClick(0.97f) {
+    Column(Modifier.pressClick(0.97f, label = s.title) {
         HomeSharedCardGate.activeKey = cardKey
         app.iduanju.data.Catalog.rememberPreview(s.seriesId, s.title, s.cover)
         onOpen(s.seriesId)
@@ -616,7 +618,7 @@ fun HomePosterCard(s: HGSeries, onOpen: (String) -> Unit, fogged: Boolean = fals
                 .then(if (shareActive) Modifier.continuitySharedElement("poster-${s.seriesId}") else Modifier)
                 .clip(RoundedCornerShape(10.dp))
                 .background(c.glass)
-                .border(0.6.dp, c.text.copy(0.12f), RoundedCornerShape(10.dp)),
+                .border(0.6.dp, gradientBorderBrush(c.text.copy(0.12f)), RoundedCornerShape(10.dp)),
         ) {
             AsyncImage(
                 s.cover, null,

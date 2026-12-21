@@ -1,5 +1,11 @@
 package app.iduanju.music
 
+import app.iduanju.ui.components.gradientTextFieldColors
+
+import app.iduanju.ui.components.gradientFieldBorder
+
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -654,7 +660,7 @@ fun MusicHomePage(
                             .padding(start = 4.dp)
                             .clip(CircleShape)
                             .background(CodaTheme.fill)
-                            .border(0.5.dp, CodaTheme.divider, CircleShape)
+                            .border(0.5.dp, gradientBorderBrush(CodaTheme.divider), CircleShape)
                             .padding(3.dp),
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -934,8 +940,7 @@ fun MusicHomePage(
                     onValueChange = { newPlaylistName = it },
                     placeholder = { Text("例如：深夜通勤 / 粤语精选") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                    modifier = Modifier.fillMaxWidth().gradientFieldBorder(), colors = gradientTextFieldColors(),)
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -999,7 +1004,7 @@ internal fun CodaSearchField(
             .height(if (compact) 36.dp else 42.dp)
             .clip(CircleShape)
             .background(CodaTheme.fill)
-            .border(0.5.dp, CodaTheme.divider, CircleShape)
+            .border(0.5.dp, gradientBorderBrush(CodaTheme.divider), CircleShape)
             .padding(horizontal = if (compact) 12.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1118,7 +1123,7 @@ private fun CodaYueqianDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(cardShape)
-                        .border(0.8.dp, Color.White.copy(alpha = 0.22f), cardShape),
+                        .border(0.8.dp, gradientBorderBrush(Color.White.copy(alpha = 0.22f)), cardShape),
                 ) {
                     CodaFlowingGradient(
                         palette = palette,

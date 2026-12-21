@@ -1,8 +1,11 @@
 package app.iduanju.novel
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import android.app.Activity
 import android.content.ContextWrapper
-import android.speech.tts.TextToSpeech
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -14,6 +17,8 @@ import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
@@ -46,7 +51,6 @@ import app.iduanju.ui.theme.IdjColors
 import app.iduanju.ui.theme.LocalIdjColors
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.distinctUntilChanged
-import java.util.Locale
 import kotlin.math.roundToInt
 
 private val ReaderAccent=Color(0xFF309714)
@@ -79,6 +83,20 @@ private fun writeCutoutMode(w: android.view.Window, mode: Int) {
     w.attributes = w.attributes.apply { layoutInDisplayCutoutMode = mode }
 }
 
+/**
+ * 阅读器亮度初值：窗口已指定亮度（>= 0）时用窗口值；否则读系统亮度设置（0–255）。
+ * `screenBrightness == -1f` 表示“跟随系统”，此时窗口值不能直接当亮度用。
+ * iOS 对照 NovelReader.swift:182-183（`brightness = screen?.brightness ?? 0.5`）；读不到回落 0.5。
+ */
+private fun systemBrightness(activity: Activity?): Float {
+    val window = activity?.window?.attributes?.screenBrightness
+    if (window != null && window >= 0f) return window.coerceIn(0f, 1f)
+    val sys = activity?.contentResolver?.let {
+        runCatching { android.provider.Settings.System.getInt(it, android.provider.Settings.System.SCREEN_BRIGHTNESS, 128) }.getOrDefault(128)
+    } ?: 128
+    return (sys.coerceIn(0, 255) / 255f)
+}
+
 
 /** Native peer of current iOS NovelReader. Reader canvas and menus are overlaid, never stacked. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -96,9 +114,14 @@ internal fun NovelReaderScreen(
         onDispose{app.iduanju.IdjApp.instance.musicPlayer.leaveImmersive("novelReader")}
     }
     val prefs=remember{context.getSharedPreferences("novel",0)}
+    // 提前到 brightness 之前：亮度初值要读当前 Activity 窗口/系统亮度（U5）。
+    val activity=remember(view){generateSequence(view.context){(it as? ContextWrapper)?.baseContext}.filterIsInstance<Activity>().firstOrNull()}
     var settings by remember{mutableStateOf(ReaderSettings.read(prefs.getString("reader.settings",null)))}
     val pal=ReaderPalette.of(settings.theme);val bg=Color(pal.bg);val panel=Color(pal.panel);val ink=Color(pal.ink);val secondary=Color(pal.secondary)
     var menu by remember(bookKey){mutableStateOf(false)};var tab by remember(bookKey){mutableStateOf("")}
+    // U7：首次打开阅读器的操作提示，只出现一次（持久化标志 reader.hint.shown）。
+    // iOS 对照 NovelReader.swift:177,261,390-392（WeRead 式 hint，3 秒后自动消失）；Android 只在首次显示。
+    var showHint by remember{mutableStateOf(!prefs.getBoolean("reader.hint.shown", false))}
     var showReviews by remember(bookKey){mutableStateOf(false)}
     // idj1 小说插件的只读评论 / 听书（SPEC_ZH §6.6）：能力只读 manifest 缓存，绝不在主线程组合期启动 QuickJS。
     val pluginId = source?.pluginId
@@ -119,8 +142,17 @@ internal fun NovelReaderScreen(
     val hasImages = remember(body, source?.id) { source?.isImage == true || body.contains("<img", ignoreCase = true) }
     var endChapter by remember(bookKey){mutableIntStateOf(-1)};var page by remember{mutableIntStateOf(1)};var pages by remember{mutableIntStateOf(1)}
     var pageView by remember{mutableStateOf<NovelPageView?>(null)}
-    var autoTurn by remember{mutableStateOf(false)};var brightness by remember{mutableFloatStateOf(.5f)}
-    var listenError by remember{mutableStateOf<String?>(null)};var speech by remember{mutableStateOf<TextToSpeech?>(null)};var speaking by remember{mutableStateOf(false)};var rate by remember{mutableFloatStateOf(1f)}
+    var autoTurn by remember{mutableStateOf(false)};var brightness by remember(activity){mutableFloatStateOf(systemBrightness(activity))}
+    var listenError by remember{mutableStateOf<String?>(null)}
+    // U9：TTS 朗读深度能力（iOS NovelSpeech.swift）。旧版整章分块 speak + 语速滑杆由 speaker 接管：
+    // 语速仍是 0.5–2.0 滑杆（现持久化），开始/暂停/停止按钮行为不变。
+    var ttsSentence by remember{mutableStateOf<IntRange?>(null)}
+    var ttsChapter by remember{mutableStateOf(-1)}
+    var ttsEndedChapter by remember{mutableStateOf<Int?>(null)}
+    var ttsAutoNext by remember{mutableStateOf<Int?>(null)}
+    var showTtsVoices by remember{mutableStateOf(false)}
+    val ttsBringIntoView=remember(bookKey){mutableMapOf<Pair<Int,Int>,BringIntoViewRequester>()}
+    val speaker=remember{NovelTtsSpeaker(context,onSentence={ch,s->ttsChapter=ch;ttsSentence=s},onChapterEnd={ch->ttsEndedChapter=ch},onStateChanged={_,_->},onError={listenError=it})}
     var fontBusy by remember{mutableStateOf<String?>(null)};var fontError by remember{mutableStateOf<String?>(null)};var fontRevision by remember{mutableIntStateOf(0)}
     var lastOffset by remember(bookKey){mutableIntStateOf(initialOffset)}
     var lastChapter by remember(bookKey){mutableIntStateOf(chapterIndex.coerceAtLeast(0))}
@@ -133,7 +165,6 @@ internal fun NovelReaderScreen(
     val texts=remember(bookKey){mutableStateMapOf<Int,String>()};val textErrors=remember(bookKey){mutableStateMapOf<Int,String>()}
     val current=if(settings.turn=="scroll")scrollState.firstVisibleItemIndex.coerceIn(0,(chapters.size-1).coerceAtLeast(0)) else chapterIndex.coerceAtLeast(0)
     val title=chapters.getOrNull(current)?.title.orEmpty()
-    val activity=remember(view){generateSequence(view.context){(it as? ContextWrapper)?.baseContext}.filterIsInstance<Activity>().firstOrNull()}
     val density=LocalDensity.current
     val observedTop=maxOf(WindowInsets.statusBarsIgnoringVisibility.getTop(density),WindowInsets.displayCutout.getTop(density))
     val observedBottom=WindowInsets.navigationBars.getBottom(density)
@@ -143,10 +174,13 @@ internal fun NovelReaderScreen(
     val elapsedBefore=remember(bookKey){prefs.getLong("reader.time.$bookKey",0)}
     fun change(s:ReaderSettings){settings=s;prefs.edit().putString("reader.settings",s.json()).apply()}
     // [tab] survives closing so the panel fades out with its content; opening always starts from the bare toolbar.
+    fun dismissHint(){ if(showHint){ showHint=false; prefs.edit().putBoolean("reader.hint.shown", true).apply() } }
     fun closeMenu(){menu=false}
-    fun toggleMenu(){if(menu)closeMenu() else {tab="";menu=true}}
-    fun jump(index:Int,offset:Int=0){
+    fun toggleMenu(){if(menu)closeMenu() else {dismissHint();tab="";menu=true}}
+    fun jump(index:Int,offset:Int=0,stopTts:Boolean=true){
         if(index !in chapters.indices)return
+        // U9：手动跳章停读（否则跟随高亮会把读者拉回朗读章）；章末自动续读走 listenAdvance(stopTts=false)。
+        if(stopTts&&speaker.active)speaker.stop()
         autoTurn=false
         if(settings.turn=="scroll" || hasImages){
             if(offset>0){
@@ -161,6 +195,11 @@ internal fun NovelReaderScreen(
         else if(index==chapterIndex)pageView?.goToOffset(offset) else {endChapter=-1;jumpTarget=index to offset;onChapter(index)}
         closeMenu()
     }
+    // U9：章末自动续读的跳章：不关菜单（听书面板保持打开），不停读（停读会清掉睡眠定时）。
+    fun listenAdvance(index:Int){
+        if(index !in chapters.indices)return
+        jump(index,0,stopTts=false);menu=true;tab="listen"
+    }
     fun selectPanel(id:String){menu=true;tab=if(tab==id||(id=="font"&&tab in listOf("fonts","turn")))"" else id}
     DisposableEffect(activity,view){
         val w=activity?.window;val old=w?.attributes?.screenBrightness;val oldNav=w?.navigationBarColor
@@ -173,7 +212,8 @@ internal fun NovelReaderScreen(
         }
     }
     SideEffect {activity?.window?.let{w->val c=WindowCompat.getInsetsController(w,w.decorView);c.isAppearanceLightStatusBars=settings.theme!=3;c.isAppearanceLightNavigationBars=settings.theme!=3;w.statusBarColor=pal.bg;w.navigationBarColor=pal.bg;if(menu)c.show(WindowInsetsCompat.Type.statusBars()) else c.hide(WindowInsetsCompat.Type.statusBars())}}
-    DisposableEffect(Unit){val t=TextToSpeech(context){status->if(status!=TextToSpeech.SUCCESS)listenError="朗读引擎不可用"};speech=t;onDispose{t.stop();t.shutdown();if(speaking)app.iduanju.music.AppAudioArbiter.release(app.iduanju.music.AppAudioArbiter.Owner.NOVEL_TTS)}}
+    // U9：退出阅读器即停读并释放 TTS 引擎（旧行为不变；锁屏会话由 speaker.stop() 一并释放）。
+    DisposableEffect(speaker){onDispose{speaker.shutdown()}}
     LaunchedEffect(body,chapterIndex){
         texts[chapterIndex.coerceAtLeast(0)]=body
         if(jumpTarget?.first==chapterIndex)jumpTarget=null
@@ -200,6 +240,36 @@ internal fun NovelReaderScreen(
         }
     }}
     LaunchedEffect(autoTurn,settings.turn){if(autoTurn&&settings.turn!="scroll")while(isActive){delay(8000);pageView?.next()}}
+    // U7：首次提示 3 秒后自动消失并记为已展示（iOS 对照 NovelReader.swift:390-392）。
+    LaunchedEffect(showHint){ if(showHint){ delay(3000); dismissHint() } }
+    // U9：滚动模式下朗读到哪句、把那句所在的段滚进视野（iOS `follow(_:)` 的滚动版）；
+    // 分页模式由 NovelPageView.update(highlight) 翻页 + 高亮，不需要这里再推。
+    LaunchedEffect(ttsSentence,ttsChapter,settings.turn,hasImages){
+        val s=ttsSentence ?: return@LaunchedEffect
+        if(settings.turn!="scroll"&&!hasImages)return@LaunchedEffect
+        if(ttsChapter !in chapters.indices)return@LaunchedEffect
+        val content=texts[ttsChapter] ?: return@LaunchedEffect
+        val (segIdx,_)=segmentForSentence(splitChapterSegments(content),s.first) ?: return@LaunchedEffect
+        ttsBringIntoView[ttsChapter to segIdx]?.bringIntoView()
+    }
+    // U9：章末续读——speaker 读完一章后回调；开关关或已是末章则停读，否则跳章（不关菜单）等新章正文就绪后接着读。
+    LaunchedEffect(ttsEndedChapter){
+        val ended=ttsEndedChapter ?: return@LaunchedEffect
+        ttsEndedChapter=null
+        if(!speaker.autoContinue||ended+1 !in chapters.indices){speaker.stop();return@LaunchedEffect}
+        ttsAutoNext=ended+1
+        listenAdvance(ended+1)
+    }
+    LaunchedEffect(ttsAutoNext,chapterIndex,body,texts[chapterIndex]){
+        val next=ttsAutoNext ?: return@LaunchedEffect
+        if(chapterIndex!=next)return@LaunchedEffect
+        // 滚动模式下正文是按章异步加载的（texts），必须等到本章文本到了才读，否则会读到旧章；
+        // 分页模式 body 就是当前章正文。
+        val raw=if(settings.turn=="scroll"||hasImages)texts[next] else body
+        if(raw.isNullOrBlank())return@LaunchedEffect
+        ttsAutoNext=null
+        speaker.start(next,ReaderText.cleanBody(raw),bookTitle,chapters.getOrNull(next)?.title.orEmpty())
+    }
     BackHandler{if(menu)closeMenu() else onBack()}
     val layoutMetrics = app.iduanju.ui.components.LocalLayoutMetrics.current
     val readerModifier = if (layoutMetrics.readerMaxWidth != androidx.compose.ui.unit.Dp.Unspecified) {
@@ -219,9 +289,10 @@ internal fun NovelReaderScreen(
         Box(Modifier.fillMaxSize().then(if(canGlass&&(menu||menuState.currentState))Modifier.glassBackdropSource(backdrop) else Modifier),contentAlignment=Alignment.TopCenter){
         if(settings.turn!="scroll" && !hasImages)AndroidView(factory={NovelPageView(it).also{v->pageView=v}},modifier=readerModifier.padding(contentPadding).testTag("novel.page").semantics{contentDescription=chapters.getOrNull(chapterIndex)?.title.orEmpty()+"\n"+body},update={v->
             v.onMenu={toggleMenu()};v.enabledTurns=!busy
-            v.onEdge={d->val next=chapterIndex+d;if(next in chapters.indices){endChapter=if(d<0)next else -1;onChapter(next)}}
+            // U9：手动翻页换章停读（与 jump() 同理，否则跟随高亮会把读者拉回朗读章）。
+            v.onEdge={d->val next=chapterIndex+d;if(next in chapters.indices){if(speaker.active)speaker.stop();endChapter=if(d<0)next else -1;onChapter(next)}}
             v.onPosition={offset,p,n->lastChapter=chapterIndex.coerceAtLeast(0);lastOffset=offset;page=p;pages=n;onPosition(chapterIndex.coerceAtLeast(0),offset)}
-            v.update(bookKey+"|"+chapterIndex+"|"+fontRevision,body,chapters.getOrNull(chapterIndex)?.title.orEmpty(),settings,if(jumpTarget?.first==chapterIndex)jumpTarget!!.second else if(endChapter==chapterIndex)Int.MAX_VALUE else if(lastChapter==chapterIndex)lastOffset else initialOffset)
+            v.update(bookKey+"|"+chapterIndex+"|"+fontRevision,body,chapters.getOrNull(chapterIndex)?.title.orEmpty(),settings,if(jumpTarget?.first==chapterIndex)jumpTarget!!.second else if(endChapter==chapterIndex)Int.MAX_VALUE else if(lastChapter==chapterIndex)lastOffset else initialOffset,if(ttsChapter==chapterIndex)ttsSentence else null)
         }) else {
             Box(readerModifier.padding(contentPadding)) {
                 val retryTick=remember(bookKey){mutableStateMapOf<Int,Int>()}
@@ -238,17 +309,33 @@ internal fun NovelReaderScreen(
                         }
                         val content = texts[i] ?: textErrors[i] ?: "正文读取中…"
                         val segments = remember(content) { splitChapterSegments(content) }
+                        // U9：每段清理后正文在整章清理文本中的起始偏移（段间以 "\n" 连接，与 cleanBody 一致；
+                        // <img> 若嵌在行中而非独占一行，偏移会有数个字符偏差，高亮随之错位，见 NOTES）。
+                        val segmentCleans = remember(segments) { chapterCleanSegments(segments) }
                         Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
                             segments.forEachIndexed { segIdx, seg ->
                                 when (seg) {
                                     is ChapterSegment.ImageBlock -> NovelInlineImage(seg.url, source)
                                     is ChapterSegment.TextBlock -> {
                                         val segTitle = if (segIdx == 0) chapters.getOrNull(i)?.title.orEmpty() else ""
-                                        AndroidView(factory = { android.widget.TextView(it) }, modifier = Modifier.fillMaxWidth(), update = { t ->
+                                        val biv = ttsBringIntoView.getOrPut(i to segIdx) { BringIntoViewRequester() }
+                                        AndroidView(factory = { android.widget.TextView(it) }, modifier = Modifier.fillMaxWidth().bringIntoViewRequester(biv), update = { t ->
                                             if (segIdx == 0) scrollViews[i] = t
-                                            val identity = Triple(seg.text, settings, fontRevision)
+                                            val identity = listOf(seg.text, settings, fontRevision, if (ttsChapter == i) ttsSentence else null)
                                             if (t.tag != identity) {
-                                                t.tag = identity; t.text = ReaderText.content(seg.text, segTitle, settings, context.resources.displayMetrics.scaledDensity)
+                                                t.tag = identity
+                                                val spanned = ReaderText.content(seg.text, segTitle, settings, context.resources.displayMetrics.scaledDensity)
+                                                // U9：当前朗读句高亮（与分页模式的 NovelPageView 高亮同色）。
+                                                if (ttsChapter == i) ttsSentence?.let { s ->
+                                                    val segStart = segmentCleans.firstOrNull { it.first == segIdx }?.second
+                                                    if (segStart != null) {
+                                                        val prefix = if (segIdx == 0 && segTitle.isNotBlank()) segTitle.length + 2 else 0
+                                                        val from = (prefix + s.first - segStart).coerceIn(0, spanned.length)
+                                                        val to = (prefix + s.last + 1 - segStart).coerceIn(0, spanned.length)
+                                                        if (to > from) spanned.setSpan(BackgroundColorSpan(0x2E309714), from, to, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                                    }
+                                                }
+                                                t.text = spanned
                                                 t.textSize = settings.font; t.typeface = ReaderText.typeface(context, settings.fontID); t.setTextColor(pal.ink); t.includeFontPadding = false
                                                 // TextView#setJustificationMode 是 API 26 才有的，低版本保持默认左对齐
                                                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) t.justificationMode = android.text.Layout.JUSTIFICATION_MODE_INTER_WORD
@@ -321,12 +408,12 @@ internal fun NovelReaderScreen(
                             "turn"->{
                                 header("翻页方式")
                                 turns.chunked(3).forEach{row->Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
-                                    row.forEach{(id,name)->val on=settings.turn==id;val src=remember(id){MutableInteractionSource()};Box(Modifier.weight(1f).pressScale(src).clip(CircleShape).background(if(on)colors.accentSoft else colors.glass).then(if(on)Modifier.border(1.dp,ReaderAccent,CircleShape) else Modifier).selectable(on,src,null,true,Role.RadioButton){autoTurn=false;change(settings.copy(turn=id))}.heightIn(min=40.dp).padding(horizontal=12.dp,vertical=6.dp).testTag("novel.turn.$id"),contentAlignment=Alignment.Center){Text(name,color=if(on)ReaderAccent else ink,fontSize=13.sp,lineHeight=16.sp,fontWeight=if(on)FontWeight.SemiBold else FontWeight.Normal)}}
+                                    row.forEach{(id,name)->val on=settings.turn==id;val src=remember(id){MutableInteractionSource()};Box(Modifier.weight(1f).pressScale(src).clip(CircleShape).background(if(on)colors.accentSoft else colors.glass).then(if(on)Modifier.border(1.dp,gradientBorderBrush(ReaderAccent),CircleShape) else Modifier).selectable(on,src,null,true,Role.RadioButton){autoTurn=false;change(settings.copy(turn=id))}.heightIn(min=40.dp).padding(horizontal=12.dp,vertical=6.dp).testTag("novel.turn.$id"),contentAlignment=Alignment.Center){Text(name,color=if(on)ReaderAccent else ink,fontSize=13.sp,lineHeight=16.sp,fontWeight=if(on)FontWeight.SemiBold else FontWeight.Normal)}}
                                     repeat(3-row.size){Spacer(Modifier.weight(1f))}
                                 }}
                                 Text("仿真：像纸书一样卷页；滑动：两页并排滑过；覆盖：当前页盖在下一页上被拖走；上下滚动：整本书连续滚动。左右轻点也能翻页。",color=secondary,fontSize=11.sp,lineHeight=14.sp)
                             }
-                            "light"->{ReaderPillSlider(brightness,{brightness=it;activity?.window?.let{w->w.attributes=w.attributes.apply{screenBrightness=brightness.coerceAtLeast(.01f)}}},settings,"","☀","",Modifier.testTag("novel.brightness"),name="亮度");Text("颜色",fontSize=12.sp,color=secondary);Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){(0..3).forEach{i->Box(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(12.dp)).background(Color(ReaderPalette.of(i).bg)).border(if(i==settings.theme)1.5.dp else .5.dp,if(i==settings.theme)ReaderAccent else Color.Gray.copy(alpha=.2f),RoundedCornerShape(12.dp)).selectable(i==settings.theme,role=Role.RadioButton){change(settings.copy(theme=i))}.semantics{contentDescription=themeNames[i]}.testTag("novel.theme.$i"),contentAlignment=Alignment.Center){if(i==3)Icon(Icons.Outlined.NightsStay,null,tint=Color(0xFF4D7CFE))}}}}
+                            "light"->{ReaderPillSlider(brightness,{brightness=it;activity?.window?.let{w->w.attributes=w.attributes.apply{screenBrightness=brightness.coerceAtLeast(.01f)}}},settings,"","☀","",Modifier.testTag("novel.brightness"),name="亮度");Text("颜色",fontSize=12.sp,color=secondary);Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){(0..3).forEach{i->Box(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(12.dp)).background(Color(ReaderPalette.of(i).bg)).border(if(i==settings.theme)1.5.dp else .5.dp,gradientBorderBrush(if(i==settings.theme)ReaderAccent else Color.Gray.copy(alpha=.2f)),RoundedCornerShape(12.dp)).selectable(i==settings.theme,role=Role.RadioButton){change(settings.copy(theme=i))}.semantics{contentDescription=themeNames[i]}.testTag("novel.theme.$i"),contentAlignment=Alignment.Center){if(i==3)Icon(Icons.Outlined.NightsStay,null,tint=Color(0xFF4D7CFE))}}}}
                             "toc"->ReaderTocPanel(chapters,current,lastOffset,(texts[current]?:body).length,pages,settings,::jump,onSearch)
                             "info"->ReaderInfoPanel(bookTitle,author,cover,chapters.size,sourceName,addedAt,elapsedBefore+android.os.SystemClock.elapsedRealtime()-readStart,settings)
                             "progress"->{
@@ -378,7 +465,32 @@ internal fun NovelReaderScreen(
                                     Spacer(Modifier.height(6.dp))
                                     Text("设备朗读（离线 TTS）",color=secondary,fontSize=11.sp)
                                 }
-                                listenError?.let{Text(it,color=colors.danger,fontSize=12.sp)};ReaderPillSlider((rate-.5f)/1.5f,{rate=.5f+it*1.5f;speech?.setSpeechRate(rate)},settings,"语速","慢","快");Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){pill(if(speaking)"暂停朗读" else "开始朗读"){val t=speech;if(speaking){t?.stop();speaking=false;app.iduanju.music.AppAudioArbiter.release(app.iduanju.music.AppAudioArbiter.Owner.NOVEL_TTS)}else if(t!=null){val result=t.setLanguage(Locale.SIMPLIFIED_CHINESE);if(result<0)listenError="当前设备未安装中文语音，可在系统文字转语音设置中安装" else{app.iduanju.music.AppAudioArbiter.claim(app.iduanju.music.AppAudioArbiter.Owner.NOVEL_TTS);t.setSpeechRate(rate);val value=texts[current]?:body;val chunks=value.chunked(TextToSpeech.getMaxSpeechInputLength());chunks.forEachIndexed{i,part->t.speak(part,if(i==0)TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD,null,"$bookKey:$current:$i")};speaking=true}}};pill("停止"){val was=speaking;speech?.stop();speaking=false;if(was)app.iduanju.music.AppAudioArbiter.release(app.iduanju.music.AppAudioArbiter.Owner.NOVEL_TTS)}}}
+                                listenError?.let{Text(it,color=colors.danger,fontSize=12.sp)}
+                                // U9：状态行（iOS listenPanel 的“正在朗读 · 读到的句子会高亮”）。
+                                Text(if(!speaker.active)"未开始" else if(speaker.paused)"已暂停" else "正在朗读 · 读到的句子会高亮",color=secondary,fontSize=12.sp)
+                                ReaderPillSlider((speaker.rate-.5f)/1.5f,{speaker.setRate(.5f+it*1.5f)},settings,"语速","慢","快")
+                                Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){pill("上一句"){speaker.skip(-1)};pill(if(speaker.active&&!speaker.paused)"暂停朗读" else "开始朗读"){
+                                    if(speaker.active)speaker.toggle()
+                                    else{
+                                        listenError=null
+                                        val value=ReaderText.cleanBody(texts[current]?:body)
+                                        if(value.isBlank())listenError="本章暂无内容"
+                                        else speaker.start(current,value,bookTitle,title)
+                                    }
+                                };pill("下一句"){speaker.skip(1)}}
+                                Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){pill("停止"){speaker.stop()};pill(if(speaker.autoContinue)"章末续读：开" else "章末续读：关"){speaker.setAutoContinue(!speaker.autoContinue)}}
+                                // U9：睡眠定时（iOS Sleep：关闭 / 15 / 30 / 60 分钟 / 本章结束）。
+                                FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){Text("定时",color=secondary,fontSize=12.sp);NovelTtsSleep.entries.forEach{s->pill(s.label){speaker.setSleep(s)}}}
+                                speaker.sleepUntilMs?.let{until->Text("将于 ${java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()).format(java.util.Date(until))} 停止",color=secondary,fontSize=11.sp)}
+                                // U9：声音选择。列表为空（无中文语音包）时不卡死：只留“系统默认”，仍可朗读。
+                                Row(horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically){Text("音色",color=secondary,fontSize=12.sp);Box(Modifier.weight(1f)){pill(speaker.currentVoiceLabel() ?: "系统默认",fill=true){showTtsVoices=!showTtsVoices}}}
+                                if(showTtsVoices){
+                                    Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                                        pill(if(speaker.voiceName==null)"系统默认 ✓" else "系统默认",fill=true){speaker.selectVoice(null);showTtsVoices=false}
+                                        if(speaker.ready&&speaker.voices.isEmpty())Text("本设备未找到中文语音，将使用系统默认语音朗读",color=secondary,fontSize=11.sp)
+                                        speaker.voices.forEach{v->pill(if(v.name==speaker.voiceName)"${NovelTtsSpeaker.voiceLabel(v)} ✓" else NovelTtsSpeaker.voiceLabel(v),fill=true){speaker.selectVoice(v.name);showTtsVoices=false}}
+                                    }
+                                }}}
                         }
                     }
                     }
@@ -395,7 +507,8 @@ internal fun NovelReaderScreen(
                 }
             }
         }}
-        }
+        // U7：首次打开的操作提示（轻提示，不拦截触摸；菜单打开时不显示）。
+        if (showHint && !menu) Text("轻点屏幕中间显示工具栏", color=secondary, fontSize=12.sp, modifier=Modifier.align(Alignment.BottomCenter).padding(bottom=8.dp).testTag("novel.reader.hint"))
         if (showReviews && source != null && current in chapters.indices) {
             NovelReviewSheet(source, chapters[current], bookUrl, bookTitle) { showReviews = false }
         }
@@ -435,4 +548,31 @@ private fun ReaderPillSlider(value:Float,onValue:(Float)->Unit,s:ReaderSettings,
         Row(Modifier.fillMaxSize().padding(horizontal=16.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){Text(leading,color=Color(p.ink),fontSize=13.sp);Text(trailing,color=Color(p.ink),fontSize=15.sp)}
         Box(Modifier.align(BiasAlignment(value.coerceIn(0f,1f)*2f-1f,0f)).padding(3.dp).size(38.dp).shadow(3.dp,CircleShape).background(Color(p.thumb),CircleShape),contentAlignment=Alignment.Center){if(label.isNotEmpty())Text(label,color=Color(p.ink),fontSize=thumbText,fontWeight=FontWeight.Medium,maxLines=1,softWrap=false)}
     }
+}
+
+/** U9：把 [splitChapterSegments] 的 TextBlock 逐段清理，返回每段（段下标，整章清理文本中的起始偏移，清理后文本）。 */
+private fun chapterCleanSegments(segments: List<ChapterSegment>): List<Triple<Int, Int, String>> {
+    val out = ArrayList<Triple<Int, Int, String>>()
+    var offset = 0
+    segments.forEachIndexed { idx, seg ->
+        if (seg is ChapterSegment.TextBlock) {
+            val clean = ReaderText.cleanBody(seg.text)
+            if (clean.isNotEmpty()) {
+                out += Triple(idx, offset, clean)
+                offset += clean.length + 1 // 段间 "\n"
+            }
+        }
+    }
+    return out
+}
+
+/** U9：句子起点落在哪个 TextBlock 段，返回（段下标，段内偏移）；落到段间空隙时夹到上一段末尾。 */
+private fun segmentForSentence(segments: List<ChapterSegment>, sentenceStart: Int): Pair<Int, Int>? {
+    val cleans = chapterCleanSegments(segments)
+    for ((idx, start, clean) in cleans) {
+        if (sentenceStart in start until start + clean.length) return idx to (sentenceStart - start)
+    }
+    val last = cleans.lastOrNull() ?: return null
+    if (sentenceStart < last.second) return null
+    return last.first to (sentenceStart - last.second).coerceAtMost(last.third.length)
 }

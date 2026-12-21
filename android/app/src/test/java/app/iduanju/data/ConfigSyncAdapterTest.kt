@@ -21,11 +21,14 @@ class ConfigSyncAdapterTest {
         val doc = ConfigDocExtractor.extract(archive(nativePrefs(), JSONObject()))
         val idj = doc.groups.getValue("android:idj")
         assertTrue(idj.isComplete)
-        assertEquals(setOf("stv.danmaku.opacity", "stv.tg.filterMode"), idj.values.keys)
+        // 旧归档的 stv.tg.* 键已随 Telegram 模块移除而丢弃，不进三方合并
+        assertEquals(setOf("stv.danmaku.opacity"), idj.values.keys)
         assertEquals(setOf("lineChoice"), doc.groups.getValue("android:library").values.keys)
         assertEquals(setOf("reader.offset.s|u.3"), doc.groups.getValue("android:novel").values.keys)
         assertTrue("每个 prefs 文件都算完整快照", AppBackup.BACKUP_PREFS.all { doc.groups.containsKey("android:$it") })
-        assertEquals(setOf("r1"), doc.collections.getValue("android:idj/stv.tg.rules").keys)
+        assertFalse(doc.collections.containsKey("android:idj/stv.tg.rules"))
+        assertFalse(doc.collections.containsKey("tgChannels"))
+        assertFalse(doc.tombstones.containsKey("tgChannels"))
     }
 
     @Test
@@ -36,6 +39,8 @@ class ConfigSyncAdapterTest {
         assertEquals(setOf("f1"), doc.collections.getValue("homeFolders").keys)
         assertFalse(doc.groups.getValue("homePrefs").isComplete)
         assertFalse(doc.groups.getValue("homePrefs").values.containsKey("homeFolders"))
+        assertFalse(doc.groups.getValue("homePrefs").values.containsKey("showChannelsTab"))
+        assertFalse(doc.collections.containsKey("tgChannels"))
         assertEquals("true", doc.groups.getValue("portable").values["adStripEnabled"])
     }
 
@@ -74,6 +79,9 @@ class ConfigSyncAdapterTest {
         assertFalse("采集站只认 portable", idj.has("stv.cms.sites"))
         assertFalse(idj.has("gate.adult"))
         assertFalse(idj.has("stv.tg.rules"))
+        assertFalse(idj.has("stv.tg.filterMode"))
+        assertFalse("旧 tgChannels 字段写回时清掉", portable.has("tgChannels"))
+        assertFalse(portable.getJSONObject("homePrefs").has("showChannelsTab"))
         assertTrue("时间戳键原样保留", idj.has("stv.manga.favorites"))
         assertEquals(listOf("big"), pluginIndexIds(idj))
         assertTrue(decodeNative(remote).getJSONObject("library").has("history"))
@@ -145,10 +153,13 @@ class ConfigSyncAdapterTest {
             .put("rankSource", stringEntry("x")))
 
     private fun portable(): JSONObject = JSONObject()
+        // 旧备份残留：已移除模块的 tgChannels 集合与墓碑，提取/写回都应忽略并清掉
+        .put("tgChannels", JSONArray().put(JSONObject().put("username", "chan").put("isAdult", false)))
+        .put("configTombstones", JSONObject().put("tgChannels", JSONObject().put("oldchan", NOW - 1)))
         .put("cmsSites", JSONArray().put(site("a")).put(site("b")))
         .put("pluginBundles", JSONArray().put(JSONObject().put("id", "p1").put("enabled", true).put("bundleText", "{}")
             .put("cookies", JSONArray().put(JSONObject().put("name", "sid")))))
-        .put("homePrefs", JSONObject().put("homeOrder", JSONArray().put("x")).put("homeHidden", JSONArray())
+        .put("homePrefs", JSONObject().put("showChannelsTab", true).put("homeOrder", JSONArray().put("x")).put("homeHidden", JSONArray())
             .put("homeFolders", JSONArray().put(JSONObject().put("id", "f1").put("name", "F"))))
         .put("adStripEnabled", true)
         .put("adultUnlocked", false)

@@ -1,5 +1,7 @@
 package app.iduanju.ui.tv.components
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -42,7 +44,7 @@ fun TvToastView(toast: TvToast, modifier: Modifier = Modifier) {
                 text, color = IdjThemeColors.text, fontSize = TvDimens.textBody,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = TvDimens.spaceXxl)
                     .widthIn(max = 480.dp).background(ToastBackground, RoundedCornerShape(TvDimens.heroRadius))
-                    .border(1.dp, IdjThemeColors.glassBorder, RoundedCornerShape(TvDimens.heroRadius))
+                    .border(1.dp, gradientBorderBrush(IdjThemeColors.glassBorder), RoundedCornerShape(TvDimens.heroRadius))
                     .padding(horizontal = TvDimens.spaceXl, vertical = TvDimens.spaceSm)
                     .testTag("toast"),
             )

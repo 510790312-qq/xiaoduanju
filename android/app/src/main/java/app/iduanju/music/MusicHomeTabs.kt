@@ -1,5 +1,7 @@
 package app.iduanju.music
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -335,7 +337,7 @@ private fun LazyListScope.codaSearchResultsSection(
                             .height(38.dp)
                             .clip(CircleShape)
                             .background(CodaTheme.fill)
-                            .border(0.6.dp, CodaTheme.divider, CircleShape)
+                            .border(0.6.dp, gradientBorderBrush(CodaTheme.divider), CircleShape)
                             .clickable(onClick = onLoadMoreSearch)
                             .padding(horizontal = 18.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -580,7 +582,7 @@ internal fun DiscoverTab(
                                             .size(cardW, cardH)
                                             .clip(RoundedCornerShape(CodaTheme.Radius.featured))
                                             .background(CodaTheme.subtleFill)
-                                            .border(0.6.dp, CodaTheme.divider, RoundedCornerShape(CodaTheme.Radius.featured)),
+                                            .border(0.6.dp, gradientBorderBrush(CodaTheme.divider), RoundedCornerShape(CodaTheme.Radius.featured)),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         CircularProgressIndicator(Modifier.size(22.dp), color = CodaTheme.accent, strokeWidth = 2.dp)
@@ -688,7 +690,7 @@ internal fun DiscoverTab(
                                 )
                                 .clip(moodShape)
                                 .background(if (CodaTheme.dark) Color(0xFF1C1E26) else CodaTheme.surface)
-                                .border(0.7.dp, CodaTheme.divider, moodShape),
+                                .border(0.7.dp, gradientBorderBrush(CodaTheme.divider), moodShape),
                         ) {
                             if (moodBgCover.isNotBlank()) {
                                 CodaBlurredCover(
@@ -855,7 +857,7 @@ internal fun DiscoverTab(
                                             Modifier
                                                 .size(cardSide)
                                                 .clip(RoundedCornerShape(CodaTheme.Radius.shelfCover))
-                                                .border(0.5.dp, CodaTheme.divider, RoundedCornerShape(CodaTheme.Radius.shelfCover)),
+                                                .border(0.5.dp, gradientBorderBrush(CodaTheme.divider), RoundedCornerShape(CodaTheme.Radius.shelfCover)),
                                         ) {
                                             YMCoverImage(t.coverURL, Modifier.fillMaxSize(), corner = CodaTheme.Radius.shelfCover)
                                         }
@@ -1467,7 +1469,7 @@ internal fun ArchiveTab(
                         .clip(RoundedCornerShape(thumbCorner))
                         .border(
                             width = if (selected) 2.dp else 0.6.dp,
-                            color = if (selected) CodaTheme.accent else CodaTheme.divider,
+                            brush = gradientBorderBrush(if (selected) CodaTheme.accent else CodaTheme.divider),
                             shape = RoundedCornerShape(thumbCorner),
                         )
                         .clickable {
@@ -1585,7 +1587,7 @@ internal fun LibraryTab(
                                     .fillMaxWidth()
                                     .clip(shape)
                                     .background(CodaTheme.subtleFill)
-                                    .border(0.6.dp, CodaTheme.divider, shape)
+                                    .border(0.6.dp, gradientBorderBrush(CodaTheme.divider), shape)
                                     .clickable { onOpenPlaylist(cloudLiked) }
                                     .padding(inset),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1962,7 +1964,7 @@ internal fun CodaPlaylistCoverCard(
                     spotColor = Color.Black.copy(alpha = if (CodaTheme.dark) 0.30f else 0.10f),
                 )
                 .clip(shape)
-                .border(0.5.dp, CodaTheme.divider, shape),
+                .border(0.5.dp, gradientBorderBrush(CodaTheme.divider), shape),
         ) {
             YMCoverImage(pl.displayCoverURL, Modifier.fillMaxSize(), corner = CodaTheme.Radius.shelfCover)
             pl.source?.let { src ->
@@ -2031,7 +2033,7 @@ private fun CodaExploreChartSquareCard(
             Modifier
                 .size(side)
                 .clip(shape)
-                .border(0.5.dp, CodaTheme.divider, shape),
+                .border(0.5.dp, gradientBorderBrush(CodaTheme.divider), shape),
         ) {
             if (cover.isNotBlank()) {
                 YMCoverImage(cover, Modifier.fillMaxSize(), corner = cardRadius)
@@ -2102,7 +2104,7 @@ private fun CodaExplorePlaylistGridCard(
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .clip(shape)
-                .border(0.5.dp, CodaTheme.divider, shape),
+                .border(0.5.dp, gradientBorderBrush(CodaTheme.divider), shape),
         ) {
             YMCoverImage(pl.displayCoverURL, Modifier.fillMaxSize(), corner = 18.dp)
             pl.playCountText?.takeIf { it.isNotBlank() }?.let { badge ->
@@ -2156,7 +2158,7 @@ private fun CodaChartCard(
             .fillMaxWidth()
             .clip(outerShape)
             .background(CodaTheme.subtleFill)
-            .border(0.6.dp, CodaTheme.divider, outerShape)
+            .border(0.6.dp, gradientBorderBrush(CodaTheme.divider), outerShape)
             .clickable(onClick = onOpen)
             .padding(cardInset),
         verticalAlignment = Alignment.CenterVertically,
@@ -2166,7 +2168,7 @@ private fun CodaChartCard(
             Modifier
                 .size(96.dp)
                 .clip(coverShape)
-                .border(0.5.dp, CodaTheme.divider, coverShape),
+                .border(0.5.dp, gradientBorderBrush(CodaTheme.divider), coverShape),
         ) {
             if (cover.isNotBlank()) {
                 YMCoverImage(cover, Modifier.fillMaxSize(), corner = coverRadius)
@@ -2263,7 +2265,7 @@ private fun CodaEmptySourcesView(
                 .fillMaxWidth()
                 .clip(heroShape)
                 .background(CodaTheme.subtleFill)
-                .border(0.6.dp, CodaTheme.divider, heroShape)
+                .border(0.6.dp, gradientBorderBrush(CodaTheme.divider), heroShape)
                 .padding(start = 14.dp, end = 14.dp, top = 26.dp, bottom = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -2418,7 +2420,7 @@ private fun CodaGuideTile(
         modifier = modifier
             .clip(shape)
             .background(CodaTheme.subtleFill)
-            .border(0.6.dp, CodaTheme.divider, shape)
+            .border(0.6.dp, gradientBorderBrush(CodaTheme.divider), shape)
             .clickable(onClick = onClick)
             .padding(inset),
         verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -2461,7 +2463,7 @@ private fun CodaLibraryCategoryTile(
             )
             .clip(shape)
             .background(if (selected) CodaTheme.surface else CodaTheme.subtleFill)
-            .border(if (selected) 1.2.dp else 0.6.dp, if (selected) tint.copy(alpha = 0.58f) else CodaTheme.divider, shape)
+            .border(if (selected) 1.2.dp else 0.6.dp, gradientBorderBrush(if (selected) tint.copy(alpha = 0.58f) else CodaTheme.divider), shape)
             .clickable(onClick = onClick)
             .padding(tileInset),
         verticalAlignment = Alignment.CenterVertically,
@@ -2503,7 +2505,7 @@ private fun CodaLibraryEmptyCard(
             .fillMaxWidth()
             .clip(shape)
             .background(CodaTheme.subtleFill)
-            .border(0.6.dp, CodaTheme.divider, shape)
+            .border(0.6.dp, gradientBorderBrush(CodaTheme.divider), shape)
             .padding(start = 14.dp, end = 14.dp, top = 24.dp, bottom = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -2571,7 +2573,7 @@ private fun CodaLibraryPlaylistRow(
             .fillMaxWidth()
             .clip(shape)
             .background(CodaTheme.subtleFill)
-            .border(0.6.dp, CodaTheme.divider, shape)
+            .border(0.6.dp, gradientBorderBrush(CodaTheme.divider), shape)
             .clickable(onClick = onClick)
             .padding(rowInset),
         verticalAlignment = Alignment.CenterVertically,
@@ -2719,7 +2721,7 @@ internal fun CodaTrackRow(
                 Modifier
                     .size(artSide)
                     .clip(RoundedCornerShape(artRadius))
-                    .border(0.5.dp, CodaTheme.divider, RoundedCornerShape(artRadius)),
+                    .border(0.5.dp, gradientBorderBrush(CodaTheme.divider), RoundedCornerShape(artRadius)),
             ) {
                 YMCoverImage(track.coverURL, Modifier.fillMaxSize(), corner = artRadius)
             }

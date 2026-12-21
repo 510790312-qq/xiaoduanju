@@ -50,7 +50,6 @@ class E2EReceiver : BroadcastReceiver() {
                 log(if (dr != null) "RESULT OK comic page1 ${dr.intrinsicWidth}x${dr.intrinsicHeight}" else "RESULT FAIL image ${(r as? coil.request.ErrorResult)?.throwable}")
             } catch (e: Throwable) { log("RESULT FAIL ${e.javaClass.simpleName}: ${e.message}") }
         }.start(); return }
-        intent.getStringExtra("tgAdd")?.let { Log.i("IDJ-E2E", "TG added ${app.tg.add(it)?.username}"); return }
         Thread {
             fun log(s: String) = Log.i("IDJ-E2E", s)
             try {

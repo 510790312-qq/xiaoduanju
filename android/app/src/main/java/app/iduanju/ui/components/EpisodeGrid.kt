@@ -49,7 +49,7 @@ fun EpisodeCell(text: String, current: Boolean, modifier: Modifier = Modifier, t
     Box(
         modifier.heightIn(min = 44.dp).clip(shape)
             .background(if (current) colors.accentSoft else colors.glass)
-            .then(if (current) Modifier.border(1.dp, colors.accentLine, shape) else Modifier)
+            .then(if (current) Modifier.border(1.dp, gradientBorderBrush(colors.accentLine), shape) else Modifier)
             .pressClick(0.94f, label = label, onClick = onClick)
             .semantics { selected = current },
         contentAlignment = Alignment.Center,

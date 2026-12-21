@@ -1,5 +1,7 @@
 package app.iduanju.ui.tv.search
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -90,7 +92,7 @@ private fun FieldButton(vm: TvSearchState, placeholder: String, onClick: () -> U
     val bg = if (focus.focused) IdjThemeColors.text else Color.White.copy(alpha = 0.07f)
     val tint = if (focus.focused) IdjThemeColors.bg else IdjThemeColors.text
     Row(
-        focus.modifier.fillMaxWidth().height(36.dp).background(bg, PillShape).border(1.dp, FieldBorder, PillShape).padding(horizontal = TvDimens.spaceLg),
+        focus.modifier.fillMaxWidth().height(36.dp).background(bg, PillShape).border(1.dp, gradientBorderBrush(FieldBorder), PillShape).padding(horizontal = TvDimens.spaceLg),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvDimens.spaceSm),
     ) {
         TvIconView(TvIcon.Search, tint = if (focus.focused) IdjThemeColors.bg else IdjThemeColors.secondary)
@@ -107,7 +109,7 @@ private fun TextField(vm: TvSearchState, placeholder: String, keyboard: androidx
     BasicTextField(
         value = vm.query,
         onValueChange = { vm.query = it },
-        modifier = Modifier.fillMaxWidth().height(36.dp).background(c.text, PillShape).border(1.dp, FieldBorder, PillShape).padding(horizontal = TvDimens.spaceLg)
+        modifier = Modifier.fillMaxWidth().height(36.dp).background(c.text, PillShape).border(1.dp, gradientBorderBrush(FieldBorder), PillShape).padding(horizontal = TvDimens.spaceLg)
             .focusRequester(requester).onFocusChanged { state ->
                 if (state.hasFocus) {
                     hadFocus = true

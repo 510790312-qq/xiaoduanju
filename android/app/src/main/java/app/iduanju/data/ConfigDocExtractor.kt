@@ -6,7 +6,6 @@ import app.iduanju.core.sync.SyncDocumentJson
 import app.iduanju.core.sync.SyncGroup
 import app.iduanju.core.sync.SyncItem
 import app.iduanju.core.util.Base64Codec
-import app.iduanju.tg.TGStore
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -15,7 +14,7 @@ internal data class CollectionSpec(
     val name: String,
     val idKeys: List<String>,
     val excludedFields: Set<String> = emptySet(),
-    /** 条目 id 统一转小写（TG 频道的 id 在两端都是小写用户名）。 */
+    /** 条目 id 统一转小写。 */
     val lowercaseId: Boolean = false,
 ) {
     fun idOf(item: JSONObject): String {
@@ -50,20 +49,17 @@ internal object ConfigSyncNames {
     val SUBSCRIPTIONS = CollectionSpec("pluginSubscriptions", listOf("url"))
     /** cookies 不参与比较，恢复时沿用原有的 cookie 合并。 */
     val PLUGIN_BUNDLES = CollectionSpec("pluginBundles", listOf("id"), setOf("cookies"))
-    val TG_CHANNELS = CollectionSpec("tgChannels", listOf("username", "id"), lowercaseId = true)
     val HOME_FOLDER_ITEMS = CollectionSpec("homeFolders", listOf("id"))
     val TVBOX_REPOS = CollectionSpec("tvboxRepos", listOf("id"))
     val TVBOX_DEPOTS = CollectionSpec("tvboxDepots", listOf("id"))
     val LEGADO_SOURCES = CollectionSpec("legadoSources", listOf("bookSourceUrl", "sourceUrl"))
-    /** 只在 Android 出现的 TG 屏蔽规则，存在原生设置 idj/stv.tg.rules。 */
-    val TG_RULES = CollectionSpec("android:${SyncPrefKeys.PREFS_IDJ}/${TGStore.RULES}", listOf("id"))
-
+    val TOOL_ITEMS = CollectionSpec("toolItems", listOf("key"))
     /** portable 段里直接是数组的集合：归档字段名 → 规格。 */
     val PORTABLE_ARRAYS = linkedMapOf(
         "cmsSites" to CMS_SITES,
         "pluginSubscriptions" to SUBSCRIPTIONS,
         "pluginBundles" to PLUGIN_BUNDLES,
-        "tgChannels" to TG_CHANNELS,
+        "toolItems" to TOOL_ITEMS,
     )
 
     fun nativeGroup(prefName: String): String = NATIVE_GROUP_PREFIX + prefName
@@ -80,7 +76,9 @@ internal object ConfigDocExtractor {
         addPortable(portable, groups, collections)
         ArchiveCodec.decodeTvboxState(root)?.let { state -> addTvbox(state, groups, collections) }
         ArchiveCodec.decodeLegado(root)?.let { collections[ConfigSyncNames.LEGADO_SOURCES.name] = itemsOf(it, ConfigSyncNames.LEGADO_SOURCES) }
+        // 旧归档里已移除模块的集合墓碑直接丢弃，避免合并结果里残留 tgChannels 等条目
         val tombstones = SyncDocumentJson.parseTombstones(portable.optJSONObject(ConfigSyncNames.TOMBSTONES))
+            .filterKeys { it != "tgChannels" && !it.startsWith("android:${SyncPrefKeys.PREFS_IDJ}/stv.tg.") }
         return SyncDocument(groups, collections.filterValues { it.isNotEmpty() }, tombstones)
     }
 
@@ -105,9 +103,6 @@ internal object ConfigDocExtractor {
             }
             groups[ConfigSyncNames.nativeGroup(prefName)] = SyncGroup(isComplete = true, values = values)
         }
-        ArchiveCodec.nativeArray(native, SyncPrefKeys.PREFS_IDJ, TGStore.RULES)?.let {
-            collections[ConfigSyncNames.TG_RULES.name] = itemsOf(it, ConfigSyncNames.TG_RULES)
-        }
     }
 
     private fun addPortable(portable: JSONObject, groups: MutableMap<String, SyncGroup>, collections: MutableMap<String, Map<String, SyncItem>>) {
@@ -115,7 +110,7 @@ internal object ConfigDocExtractor {
             portable.optJSONArray(field)?.let { collections[spec.name] = itemsOf(it, spec) }
         }
         portable.optJSONObject(ConfigSyncNames.HOME_PREFS)?.let { home ->
-            groups[ConfigSyncNames.HOME_PREFS] = SyncGroup(isComplete = false, values = valuesOf(home, setOf(ConfigSyncNames.HOME_FOLDERS)))
+            groups[ConfigSyncNames.HOME_PREFS] = SyncGroup(isComplete = false, values = valuesOf(home, setOf(ConfigSyncNames.HOME_FOLDERS, "showChannelsTab")))
             home.optJSONArray(ConfigSyncNames.HOME_FOLDERS)?.let {
                 collections[ConfigSyncNames.HOME_FOLDER_ITEMS.name] = itemsOf(it, ConfigSyncNames.HOME_FOLDER_ITEMS)
             }
@@ -159,7 +154,7 @@ internal object ArchiveCodec {
         return runCatching { if (text.startsWith("[")) JSONArray(text) else JSONArray().put(JSONObject(text)) }.getOrNull()
     }
 
-    /** 原生设置里以 JSON 文本存放的数组（如 idj/stv.tg.rules）。 */
+    /** 原生设置里以 JSON 文本存放的数组。 */
     fun nativeArray(native: JSONObject, prefName: String, key: String): JSONArray? =
         entryArray(native.optJSONObject(prefName)?.optJSONObject(key))
 

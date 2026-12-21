@@ -1,5 +1,9 @@
 package app.iduanju.music
 
+import app.iduanju.ui.components.gradientTextFieldColors
+
+import app.iduanju.ui.components.gradientFieldBorder
+
 import android.annotation.SuppressLint
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -646,16 +650,14 @@ internal fun MusicSourceLoginDialog(
                                 placeholder = { Text("请输入网易云邮箱（如 xxx@163.com）") },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                                modifier = Modifier.fillMaxWidth().gradientFieldBorder(), colors = gradientTextFieldColors(),)
                             OutlinedTextField(
                                 value = phonePassword,
                                 onValueChange = { phonePassword = it },
                                 placeholder = { Text("请输入网易云邮箱密码") },
                                 singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                                modifier = Modifier.fillMaxWidth().gradientFieldBorder(), colors = gradientTextFieldColors(),)
                         } else {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 OutlinedTextField(
@@ -664,16 +666,14 @@ internal fun MusicSourceLoginDialog(
                                     prefix = { Text("+", color = YMColors.secondary) },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    modifier = Modifier.width(86.dp),
-                                )
+                                    modifier = Modifier.width(86.dp).gradientFieldBorder(), colors = gradientTextFieldColors(),)
                                 OutlinedTextField(
                                     value = phoneNumber,
                                     onValueChange = { phoneNumber = it },
                                     placeholder = { Text("请输入手机号") },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                    modifier = Modifier.weight(1f),
-                                )
+                                    modifier = Modifier.weight(1f).gradientFieldBorder(), colors = gradientTextFieldColors(),)
                             }
 
                             if (isQQ || isKugou || phoneAuthMode == 0) {
@@ -684,8 +684,7 @@ internal fun MusicSourceLoginDialog(
                                         placeholder = { Text("短信验证码") },
                                         singleLine = true,
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        modifier = Modifier.weight(1f),
-                                    )
+                                        modifier = Modifier.weight(1f).gradientFieldBorder(), colors = gradientTextFieldColors(),)
                                     val canSend = !smsSending && smsCooldown == 0 && phoneNumber.count(Char::isDigit) >= 6
                                     Box(
                                         Modifier
@@ -761,8 +760,7 @@ internal fun MusicSourceLoginDialog(
                                     placeholder = { Text("请输入网易云账号密码") },
                                     singleLine = true,
                                     visualTransformation = PasswordVisualTransformation(),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                                    modifier = Modifier.fillMaxWidth().gradientFieldBorder(), colors = gradientTextFieldColors(),)
                             }
                         }
 
@@ -1200,8 +1198,7 @@ internal fun MusicSourceLoginDialog(
                             onValueChange = { manualCookie = it },
                             placeholder = { Text("MUSIC_U=...;") },
                             maxLines = 5,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                            modifier = Modifier.fillMaxWidth().gradientFieldBorder(), colors = gradientTextFieldColors(),)
                         Box(
                             Modifier
                                 .fillMaxWidth()

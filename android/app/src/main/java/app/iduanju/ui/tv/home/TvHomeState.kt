@@ -34,7 +34,7 @@ internal data class TvHomePage(
     val standaloneBoards: List<TvHomeBoard> = emptyList(),
 )
 
-/** 顶栏条目：片源或 TG 文件夹（文件夹只读展示，不提供编辑）。 */
+/** 顶栏条目：片源或文件夹（文件夹只读展示，不提供编辑）。 */
 internal data class TvHomeEntry(val token: String, val label: String, val pages: List<TvHomePage>, val isFolder: Boolean)
 
 /** 解析后的首页上下文（原型 resolveContext 的结果）。 */
@@ -103,7 +103,7 @@ internal fun buildTvHomeEntries(feed: HomeFeedState): List<TvHomeEntry> {
 }
 
 /** 电视端首页不承载的页面：空插件占位、频道工作台、漫画、小说。 */
-private val SKIPPED_SOURCES = setOf("empty-plugins", HomeSource.channels.name, HomeSource.manga.name, HomeSource.novel.name)
+private val SKIPPED_SOURCES = setOf("empty-plugins", "channels", HomeSource.manga.name, HomeSource.novel.name)
 
 private fun pageOf(ref: HomePageRef, feed: HomeFeedState): TvHomePage? {
     if (ref.key in SKIPPED_SOURCES) return null

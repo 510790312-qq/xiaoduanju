@@ -3,8 +3,12 @@ package app.iduanju.data
 import android.content.Context
 import android.util.Base64
 import app.iduanju.IdjApp
+import app.iduanju.core.adult.AdultGateState
 import app.iduanju.core.cms.CMSCategory
 import app.iduanju.core.cms.CMSSite
+import app.iduanju.rss.RssBackup
+import app.iduanju.rss.RssStoreStorage
+import app.iduanju.tool.ToolBackup
 import app.iduanju.core.hls.HLSAdFilter
 import app.iduanju.core.manga.MangaItem
 import app.iduanju.core.novel.LegadoCookies
@@ -16,7 +20,6 @@ import app.iduanju.core.novel.NovelHit
 import app.iduanju.core.plugin.DomainRule
 import app.iduanju.core.plugin.PluginBundle
 import app.iduanju.core.plugin.PluginSubscription
-import app.iduanju.core.tg.TGChannel
 import app.iduanju.core.tvbox.LenientJson
 import app.iduanju.core.tvbox.TVBoxState
 import app.iduanju.manga.MangaStore
@@ -199,15 +202,25 @@ internal suspend fun AppBackup.restoreImpl(ctx: Context, parsed: JSONObject): Re
         }
         if (novelFiles != null) {
             val novelCache = NovelCache(File(ctx.filesDir, "novel-cache-v2"))
+            val rssFiles = mutableMapOf<String, JSONObject>()
             val nfKeys = novelFiles.keys()
             while (nfKeys.hasNext()) {
                 val rel = nfKeys.next()
-                if (rel.startsWith("android-books/") && rel.endsWith("/book.json") && isSafeRelativePath(rel)) {
+                if (rel in setOf("rss/subscriptions.json", "rss/articles.json", "rss/tombstones.json")) {
+                    runCatching {
+                        val text = String(unb64(novelFiles.optString(rel)), Charsets.UTF_8)
+                        require(text.toByteArray(Charsets.UTF_8).size <= 32 shl 20)
+                        rssFiles[rel] = JSONObject(text)
+                    }
+                } else if (rel.startsWith("android-books/") && rel.endsWith("/book.json") && isSafeRelativePath(rel)) {
                     val b64Data = novelFiles.optString(rel, "")
                     if (b64Data.isNotEmpty()) {
                         runCatching { novelCache.mergeBookJson(String(unb64(b64Data), Charsets.UTF_8)) }
                     }
                 }
+            }
+            if (rssFiles.isNotEmpty()) {
+                RssBackup(RssStoreStorage(app.rssStore)).importV2Files(rssFiles)
             }
         }
 
@@ -260,7 +273,6 @@ internal suspend fun AppBackup.restoreImpl(ctx: Context, parsed: JSONObject): Re
         app.cms.reloadFromPrefs()
         app.library.reloadFromPrefs()
         app.manga.reloadFromPrefs()
-        app.tg.reloadFromPrefs()
         app.settings.reloadFromPrefs()
         app.musicStore.reloadFromPrefs()
         app.lxMusicStore.reloadFromDisk()
@@ -452,14 +464,7 @@ private fun AppBackup.mergePortable(ctx: Context, app: IdjApp, portable: JSONObj
         }
     }
 
-    // TG channels
-    portable.optJSONArray("tgChannels")?.let { arr ->
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val u = o.optString("username").ifEmpty { o.optString("id") }
-            if (u.isNotBlank()) app.tg.add(u, o.optBoolean("isAdult", false))
-        }
-    }
+    // 旧备份的 tgChannels 已忽略（Telegram 模块已移除，不恢复入口）
 
     // Manga favorites (with tombstones) & progress
     val incMangaFavs = ArrayList<MangaItem>()
@@ -698,12 +703,17 @@ private fun AppBackup.mergePortable(ctx: Context, app: IdjApp, portable: JSONObj
         app.pluginAccounts.mergePortableProfiles(acctObj)
     }
 
+    portable.optJSONArray("toolItems")?.let { items ->
+        ToolBackup(app.toolStore).importJson(JSONObject().put("items", items))
+    }
+
     // Home ordering, folded sources & feature tab switches
     portable.optJSONObject("homePrefs")?.let { hp ->
         val st = app.settings
         // 排序、隐藏、文件夹、别名、置顶直接赋值：WebDAV 同步时这里已是三方合并结果，本机改动不会被覆盖
         hp.optJSONArray("homeOrder")?.let { arr ->
             val incOrder = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+                .filterNot { it == "channels" || it == "telegram" }
             st.resetHomeOrder()
             if (incOrder.isNotEmpty()) st.updateHomeOrder(incOrder.distinct())
         }
@@ -719,7 +729,7 @@ private fun AppBackup.mergePortable(ctx: Context, app: IdjApp, portable: JSONObj
                     val id = o.optString("id").trim()
                     val name = o.optString("name").trim()
                     val keys = o.optJSONArray("sourceKeys")?.let { ka ->
-                        (0 until ka.length()).mapNotNull { ka.optString(it).takeIf(String::isNotBlank)?.let(SettingsStore::normalizeHomeKey) }
+                        (0 until ka.length()).mapNotNull { ka.optString(it).takeIf(String::isNotBlank)?.let(SettingsStore::normalizeHomeKey)?.takeIf(String::isNotBlank) }
                     }.orEmpty()
                     if (id.isNotEmpty() && name.isNotEmpty() && keys.isNotEmpty()) {
                         add(HomeFolder(
@@ -749,6 +759,7 @@ private fun AppBackup.mergePortable(ctx: Context, app: IdjApp, portable: JSONObj
         }
         hp.optJSONArray("pinnedSearchSources")?.let { arr ->
             val list = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+                .filterNot { it == "channels" || it == "telegram" }
             st.setPinnedSearchSourcesBulk(list)
         }
         hp.optJSONArray("bottomTabOrder")?.let { arr ->
@@ -765,12 +776,13 @@ private fun AppBackup.mergePortable(ctx: Context, app: IdjApp, portable: JSONObj
             }
             st.replaceBottomTabLabelsFromSync(map)
         }
-        if (hp.has("showChannelsTab")) st.updateShowChannelsTab(hp.optBoolean("showChannelsTab", true))
         if (hp.has("showMangaTab")) st.updateShowMangaTab(hp.optBoolean("showMangaTab", true))
         if (hp.has("showNovelTab")) st.updateShowNovelTab(hp.optBoolean("showNovelTab", true))
         if (hp.has("showMusicTab")) st.updateShowMusicTab(hp.optBoolean("showMusicTab", true))
         if (hp.has("showTVBoxTab")) st.updateShowTVBoxTab(hp.optBoolean("showTVBoxTab", false))
         if (hp.has("enableCMS")) st.updateEnableCMS(hp.optBoolean("enableCMS", false))
+        if (hp.has("showRssTab")) st.updateShowRssTab(hp.optBoolean("showRssTab", true))
+        if (hp.has("showToolsTab")) st.updateShowToolsTab(hp.optBoolean("showToolsTab", true))
     }
 
     // Content filter word lists (LWW)
@@ -785,7 +797,23 @@ private fun AppBackup.mergePortable(ctx: Context, app: IdjApp, portable: JSONObj
         }
     }
 
-    if (portable.has("adultUnlocked")) app.cms.adultUnlocked = portable.optBoolean("adultUnlocked", false)
+    // U14/U25：adultUnlocked 在 iOS 备份里只等于黄果，三分开关在 homePrefs 里；
+    // 旧版 Android 备份只有 adultUnlocked，当时它是总开关。两种来源都没有时不碰现有设置。
+    val hpGate = portable.optJSONObject("homePrefs")
+    val hasGateKeys = portable.has("adultUnlocked") ||
+        (hpGate != null && (hpGate.has("adultChannels") || hpGate.has("adultManga") || hpGate.has("adultMaster")))
+    if (hasGateKeys) {
+        val gate = AdultGateState.fromBackup(
+            homePrefsAdultChannels = hpGate?.takeIf { it.has("adultChannels") }?.optBoolean("adultChannels"),
+            homePrefsAdultManga = hpGate?.takeIf { it.has("adultManga") }?.optBoolean("adultManga"),
+            homePrefsAdultMaster = hpGate?.takeIf { it.has("adultMaster") }?.optBoolean("adultMaster"),
+            adultUnlocked = if (portable.has("adultUnlocked")) portable.optBoolean("adultUnlocked", false) else null,
+        )
+        app.settings.setAdultGate(gate)
+        // cms 与 settings 共用 gate.adult 但各持一份 Compose 状态；「我的」5 连点以 cms 为准翻转，
+        // 恢复后必须同步，否则首次连点方向反了。
+        app.cms.adultUnlocked = gate.master
+    }
     if (portable.has("adStripEnabled")) {
         val ad = portable.optBoolean("adStripEnabled", true)
         app.settings.adStripEnabled = ad
@@ -965,13 +993,8 @@ private fun AppBackup.mergeAndroidPrefs(ctx: Context, allPrefs: JSONObject) {
                     val merged = mergeJsonArrayByKey(entry.optString("v", "[]"), sp.getString(k, "[]") ?: "[]", "key")
                     ed.putString(k, merged)
                 }
-                name == "idj" && k == "stv.tg.channels" && type == "s" -> {
-                    val merged = mergeJsonArrayByKey(entry.optString("v", "[]"), sp.getString(k, "[]") ?: "[]", "username")
-                    ed.putString(k, merged)
-                }
-                name == "idj" && k == "stv.tg.rules" && type == "s" -> {
-                    val merged = mergeJsonArrayByKey(entry.optString("v", "[]"), sp.getString(k, "[]") ?: "[]", "id")
-                    ed.putString(k, merged)
+                name == "idj" && (k.startsWith("stv.tg.") || k == "stv.home.showChannels") -> {
+                    // 已移除的 Telegram 模块旧键：不导入（shouldBackupPrefKey 已拦截，此处双保险）
                 }
                 else -> when (type) {
                     "b" -> ed.putBoolean(k, entry.optBoolean("v"))

@@ -2,6 +2,8 @@
 
 package app.iduanju.ui.player
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import android.content.Context
 import android.view.TextureView
 import androidx.compose.foundation.background
@@ -95,7 +97,7 @@ internal fun StatusBadges(t: TechTags, enhanceOn: Boolean, hdrOn: Boolean, nativ
         items.forEach { (label, accent) ->
             Box(Modifier.heightIn(min = 19.dp).clip(RoundedCornerShape(6.dp))
                 .background(if (accent) pc.accent.copy(0.22f) else Color.White.copy(0.14f))
-                .border(0.6.dp, if (accent) pc.accent.copy(0.62f) else Color.White.copy(0.14f), RoundedCornerShape(6.dp))
+                .border(0.6.dp, gradientBorderBrush(if (accent) pc.accent.copy(0.62f) else Color.White.copy(0.14f)), RoundedCornerShape(6.dp))
                 .padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
                 Text(label, color = if (accent) pc.accent else Color.White.copy(0.9f), fontSize = 10.sp, lineHeight = 12.sp,
                     fontWeight = FontWeight.SemiBold, letterSpacing = 0.2.sp, maxLines = 1, softWrap = false)

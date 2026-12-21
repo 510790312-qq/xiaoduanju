@@ -307,7 +307,8 @@ class PluginNovel(private val inst: PluginInstance) {
         cap in inst.bundle.manifest.capabilities || runCatching { inst.has(cap) }.getOrDefault(false)
 
     private fun call(fn: String, arg: JSONObject, timeout: Double = 30.0): JSONObject = try {
-        inst.call(fn, arg, timeout) as? JSONObject ?: JSONObject()
+        // iOS JSNovelProvider.call defaults watchdog=false: novel calls never count toward auto-disable.
+        inst.call(fn, arg, timeout, countWatchdog = false) as? JSONObject ?: JSONObject()
     } catch (e: PluginException) {
         throw ProviderException(e.friendly)
     }

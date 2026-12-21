@@ -105,7 +105,7 @@ object TvSourceRepo {
     internal fun actorSources(): List<TvSource> = enabled().filter { it.supportsActorRank }
 
     fun enabled(): List<TvSource> {
-        val real = IdjApp.instance.plugins.videoPlugins(IdjApp.instance.cms.adultUnlocked)
+        val real = IdjApp.instance.plugins.videoPlugins(IdjApp.instance.settings.adultVisible)
             .map { PluginTvSource(it) }
         return real.ifEmpty { fixtureLoader?.invoke().orEmpty() }
     }

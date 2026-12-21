@@ -1,0 +1,36 @@
+{
+  "items": [
+    {
+      "id": "welcome",
+      "feedId": "demo",
+      "title": "欢迎使用 RSS 阅读",
+      "link": "https://example.com/articles/welcome",
+      "author": "i短剧",
+      "publishedAtMs": 1700000000000,
+      "summary": "统一本地订阅与插件文章流。",
+      "content": "<article><p>这是用于验证全文阅读的第一段。</p><p>收藏、稍后读与已读状态由宿主保存。</p></article>",
+      "unread": true
+    },
+    {
+      "id": "pagination",
+      "feedId": "demo",
+      "title": "分页与稳定身份",
+      "link": "https://example.com/articles/pagination",
+      "publishedAtMs": 1699990000000,
+      "summary": "每页两篇文章，nextCursor 由宿主原样回传。",
+      "content": "<p>第二篇正文</p>",
+      "unread": true
+    },
+    {
+      "id": "search",
+      "feedId": "demo",
+      "title": "搜索与筛选",
+      "link": "https://example.com/articles/search",
+      "publishedAtMs": 1699980000000,
+      "summary": "可以按标题、摘要和作者搜索。",
+      "content": "<p>第三篇正文</p>",
+      "unread": false,
+      "starred": true
+    }
+  ]
+}

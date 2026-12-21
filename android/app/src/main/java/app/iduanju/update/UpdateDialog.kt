@@ -1,5 +1,7 @@
 package app.iduanju.update
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -175,7 +177,7 @@ fun ReleaseListDialog(u: AppUpdater, onDismiss: () -> Unit) {
                                 .background(c.surface.copy(alpha = 0.65f))
                                 .border(
                                     width = if (isCurrent) 1.dp else 0.6.dp,
-                                    color = if (isCurrent) c.accent.copy(alpha = 0.65f) else c.hairline,
+                                    brush = gradientBorderBrush(if (isCurrent) c.accent.copy(alpha = 0.65f) else c.hairline),
                                     shape = RoundedCornerShape(12.dp),
                                 )
                                 .clickable {

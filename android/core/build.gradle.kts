@@ -7,6 +7,7 @@ dependencies {
     api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
     implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
     implementation("org.mozilla:rhino:1.7.15")
+    implementation("org.yaml:snakeyaml:2.4")
     // Android provides XmlPullParser; JVM tests use KXml2 (permissive notice retained).
     compileOnly("xmlpull:xmlpull:1.1.3.1")
     testImplementation("net.sf.kxml:kxml2:2.3.0")
@@ -27,4 +28,4 @@ tasks.test {
     testLogging { events("passed", "failed", "skipped"); showStandardStreams = true; exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }
 
-sourceSets.test { resources.srcDirs("../../shared/legado-port", "../../shared/tvbox") }
+sourceSets.test { resources.srcDirs("../../shared/legado-port", "../../shared/tvbox", "../../shared/tool", "../../shared/rss") }

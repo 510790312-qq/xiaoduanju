@@ -134,7 +134,7 @@ internal fun RowDivider() = Hairline(Modifier.padding(start = 50.dp))
 @Composable
 internal fun LinkRow(title: String, icon: ImageVector?, trailing: String? = null, sub: String? = null, tint: Color? = null, iconContent: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
     val c = IdjThemeColors
-    Row(Modifier.fillMaxWidth().rowClick(onClick = onClick).heightIn(min = 50.dp).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().rowClick(onClick = onClick).semantics(mergeDescendants = true) {}.heightIn(min = 50.dp).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         if (iconContent != null) { iconContent(); Spacer(Modifier.width(14.dp)) }
         else if (icon != null) { Icon(icon, null, tint = tint ?: c.text, modifier = Modifier.size(22.dp)); Spacer(Modifier.width(14.dp)) }
         Column(Modifier.weight(1f)) {
@@ -148,22 +148,24 @@ internal fun LinkRow(title: String, icon: ImageVector?, trailing: String? = null
 
 /** iOS Toggle row with icon, title and caption; the whole row toggles. */
 @Composable
-internal fun SwitchRow(title: String, icon: ImageVector?, sub: String?, on: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(title: String, icon: ImageVector?, sub: String?, on: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     val c = IdjThemeColors
     val haptics = rememberHaptics()
     val src = remember { MutableInteractionSource() }
     Row(
-        Modifier.fillMaxWidth().pressWash(src).toggleable(on, src, null, role = Role.Switch) { haptics.toggle(it); onChange(it) }
+        Modifier.fillMaxWidth().pressWash(src).toggleable(on, src, null, role = Role.Switch, enabled = enabled) { haptics.toggle(it); onChange(it) }
+            // U19：整行合并语义，TalkBack 一次读出标题 + 开关状态（iOS Toggle 行同款）。
+            .semantics(mergeDescendants = true) {}
             .heightIn(min = 50.dp).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon != null) { Icon(icon, null, tint = c.text, modifier = Modifier.size(22.dp)); Spacer(Modifier.width(14.dp)) }
+        if (icon != null) { Icon(icon, null, tint = c.text.copy(alpha = if (enabled) 1f else 0.45f), modifier = Modifier.size(22.dp)); Spacer(Modifier.width(14.dp)) }
         Column(Modifier.weight(1f)) {
-            Text(title, color = c.text, fontSize = 16.sp)
-            sub?.let { Text(it, color = c.secondary, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 2.dp)) }
+            Text(title, color = c.text.copy(alpha = if (enabled) 1f else 0.45f), fontSize = 16.sp)
+            sub?.let { Text(it, color = c.secondary.copy(alpha = if (enabled) 1f else 0.45f), fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 2.dp)) }
         }
         Spacer(Modifier.width(10.dp))
-        GlassSwitch(on, null)
+        GlassSwitch(on, null, enabled = enabled)
     }
 }
 
@@ -190,7 +192,7 @@ internal object ProfileIcons {
     val history = Icons.Outlined.History
     val star = Icons.Outlined.StarOutline
     val heart = Icons.Outlined.FavoriteBorder
-    val telegram = Icons.Outlined.Send
+    val send = Icons.Outlined.Send
     val novel = Icons.AutoMirrored.Outlined.MenuBook
     val manga = Icons.Outlined.GridView
     val download = Icons.Outlined.Download

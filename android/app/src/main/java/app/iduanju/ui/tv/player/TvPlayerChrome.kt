@@ -1,5 +1,7 @@
 package app.iduanju.ui.tv.player
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -87,7 +89,7 @@ private fun TvBadge(
 ) {
     val shape = RoundedCornerShape(4.dp)
     val bg = if (solid) accentBg else Color.Black.copy(alpha = 0.46f)
-    val stroke = if (solid) Modifier else Modifier.border(1.dp, PillBorder, shape)
+    val stroke = if (solid) Modifier else Modifier.border(1.dp, gradientBorderBrush(PillBorder), shape)
     Text(
         text, color = if (solid) accentInk else Color.White, fontSize = TvDimens.textSmall, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.background(bg, shape).then(stroke).padding(horizontal = 6.dp, vertical = 2.dp),
@@ -182,7 +184,7 @@ private fun TvTransportButton(key: String, icon: TvIcon, label: String, onClick:
     val focus = tvFocus(key = key, onClick = onClick, shape = CircleShape, zone = "player:controls")
     val bg = if (focus.focused) IdjThemeColors.text else TransportBg
     val tint = if (focus.focused) IdjThemeColors.bg else Color.White
-    val stroke = if (focus.focused) Modifier else Modifier.border(1.dp, PillBorder, CircleShape)
+    val stroke = if (focus.focused) Modifier else Modifier.border(1.dp, gradientBorderBrush(PillBorder), CircleShape)
     Box(focus.modifier.size(36.dp).background(bg, CircleShape).then(stroke).semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
         TvIconView(icon, tint = tint, size = 20.dp)
     }
@@ -193,7 +195,7 @@ private fun TvPillButton(key: String, icon: TvIcon?, label: String, onClick: () 
     val focus = tvFocus(key = key, onClick = onClick, shape = Pill, zone = "player:controls")
     val bg = if (focus.focused) IdjThemeColors.text else PillBg
     val tint = if (focus.focused) IdjThemeColors.bg else Color.White
-    val stroke = if (focus.focused) Modifier else Modifier.border(1.dp, PillBorder, Pill)
+    val stroke = if (focus.focused) Modifier else Modifier.border(1.dp, gradientBorderBrush(PillBorder), Pill)
     Row(
         focus.modifier.height(TvDimens.controlHeight).background(bg, Pill).then(stroke).padding(horizontal = TvDimens.spaceMd),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvDimens.spaceXs),

@@ -16,11 +16,11 @@ import app.iduanju.IdjApp
  * 首页频道小眼睛：闭眼（默认）时成人源封面打雾，睁眼后清晰显示；普通源永不打雾。
  *
  * 成人判定按 seriesId 前缀逐条走（而不是按页面传标记），这样混合来源的路径
- * （继续观看、编辑版式 hero/榜单、频道帖子等）也不会漏：
+ * （继续观看、编辑版式 hero/榜单等）也不会漏：
  * - `huangguo:` 黄果整站成人源；
  * - `cms:<key>:…` 查成人 CMS 站 key 集合；
  * - `plugin:<id>:…` 查成人插件 id 集合；
- * - 其余（红果裸 id、TVBox、TG、direct 等）不是成人源。
+ * - 其余（红果裸 id、TVBox、direct 等）不是成人源。
  */
 object AdultCoverFog {
     fun fogged(adultSource: Boolean, eyeOpen: Boolean): Boolean = adultSource && !eyeOpen

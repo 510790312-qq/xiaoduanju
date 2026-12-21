@@ -22,7 +22,7 @@ manga18fx/
 | `id` | ✓ | 反向域名，全局唯一，如 `com.yourname.manga18fx`。装好后不能改，改了算另一个插件 |
 | `name` / `version` | ✓ | 显示名；版本号 `x.y.z`，升级必须变大 |
 | `author` | ✓ | `{ "name": "...", "contact": "..." }` |
-| `type` | ✓ | `video` 长视频 · `shortdrama` 短剧（竖屏、多集） · `comic` 漫画 · `live` 直播 · `music` 音乐 · `novel` 小说（见 §6.6） |
+| `type` | ✓ | `video` 长视频 · `shortdrama` 短剧（竖屏、多集） · `comic` 漫画 · `live` 直播 · `music` 音乐 · `novel` 小说（见 §6.6） · `rss` RSS 阅读（见 §6.7） |
 | `adult` | ✓ | 必须显式写 `true/false`。`true` 的插件只在「片源管理」打开成人内容并通过 Face ID 后才出现 |
 | `minAppVersion` | ✓ | 低于这个版本的 App 拒绝安装 |
 | `entry` | ✓ | 入口脚本文件名 |
@@ -34,7 +34,7 @@ manga18fx/
 | `permissions.cookieShare` | | 可选：受控同体系 Cookie 转发 `[{ "from": "a.com", "to": ["api.b.com"], "names": ["sessionid"] }]`；`from`/`to` 必须全在 `permissions.http` 白名单内且须声明 `permissions.login: true`，仅宿主 HTTPS 自动转发，JS 不可读取原始 Cookie |
 | `permissions.proxy` | | 可选：插件级代理策略，支持 `"system"`（默认，跟随系统/应用代理）或 `"direct"`（直连，绕过系统与手动代理，适用于红果等国内源；同时作用于脚本 HTTP 请求、封面/图片加载与音视频播放流） |
 | `loginUrl` | | 可选：网页登录入口（必须是 `https://` 且域名在 `permissions.http` 内）；用于无二维码接口时的通用 WebView 登录或作为扫码登录兜底 |
-| `capabilities` | ✓ | 实现了哪些函数。video/shortdrama 至少 `detail`+`play`；comic 至少 `detail`+`pages`；novel 至少 `detail`+`chapters`+`content`（见 §6.6） |
+| `capabilities` | ✓ | 实现了哪些函数。video/shortdrama 至少 `detail`+`play`；comic 至少 `detail`+`pages`；novel 至少 `detail`+`chapters`+`content`（见 §6.6）；rss 至少 `feeds`+`articles`+`article`（见 §6.7） |
 | `settings` | | 让用户填的配置项，如镜像地址、API key：`[{ "key": "mirror", "name": "镜像", "type": "text\|select\|secret", "default": "..." }]`。`secret` 类型脚本只拿到句柄，见安全说明 |
 | `update.url` | | 新版 manifest 的地址。必须是 https |
 | `integrity` | ✓(打包时) | 每个文件的 `sha256-…`，由 `idj pack` 填写；`signature` 可选（作者 Ed25519 签名） |
@@ -290,6 +290,160 @@ ChapterItem= { id, title, index?, volume?, isVip?, wordCount?, updatedAtMs? }
 - 云端拉取失败必须在 UI 显示「同步未生效：原因」，不静默吞错。
 
 可运行的参考实现：`examples/plugins/novel-fanqie/`（番茄小说，只读、无登录）。三端宿主对 `type: "novel"` 的桥接分别见 iOS `STV/Plugins/PluginNovel.swift`、Android `core/.../plugin/PluginNovel.kt`、PC `desktop/rust/src/novel.rs`。
+
+## 6.7 RSS 阅读插件（`type: "rss"`）标准导出接口
+
+RSS 插件把站点或在线服务统一成订阅目录、文章流和全文，阅读状态由 App 本地保存。必需能力为 `feeds`、`articles`、`article`；可选 `search`、`refresh`、`setRead`、`setStarred`、`setReadLater`，账号能力沿用 §3 的登录导出。
+
+| 导出函数 | 入参 | 返回结构 |
+| :--- | :--- | :--- |
+| `feeds`（必需） | `{}` | `{ groups?: [{ id, name }], feeds: [{ id, name, url, groupId?, icon?, description? }] }` |
+| `articles`（必需） | `{ feedId?, page, cursor?, filter?, query? }` | `{ items: [ArticleSummary], hasMore, nextCursor? }` |
+| `article`（必需） | `{ feedId, id }` | `ArticleSummary` 加 `content?`、`paragraphs?: [string]`、`images?`、`blocks?` |
+| `search` | `{ query, page, cursor? }` | `{ items: [ArticleSummary], hasMore, nextCursor? }`；每条必须带 `feedId` |
+| `refresh` | `{ feedId? }` | `{ ok, message? }` |
+| `setRead` / `setStarred` / `setReadLater` | `{ id, read?/starred?/readLater? }` | `{ ok, message? }`；只能回写当前账号已有的状态 |
+
+```js
+ArticleSummary = {
+  id, feedId, title, link, author?, publishedAtMs?, updatedAtMs?,
+  cover?, summary?, tags?: [string], unread?, starred?, readLater?
+}
+```
+
+- `id` 在插件内稳定且唯一，不能使用 Cookie、令牌或一次性地址；宿主生成 `plugin:<pluginId>:<base64url(id)>` 作为跨源键。本地 RSS 使用 `rss:<base64url(feedUrl)>:<base64url(guid 或 link)>`。
+- 所有时间为 **Unix 毫秒**。无法解析的日期使用 `0`，不能返回秒、ISO 字符串或 `NaN`。
+- `page` 从 1 开始；`nextCursor` 是不透明字符串，下一页由宿主原样回传。单页最多接受 500 篇，Feed 最多 500 个，重复 ID、非对象行、空 ID/标题和非法 URL 会被丢弃；没有有效新增文章时宿主强制 `hasMore=false`，防止无限分页。
+- 标题最多 2000 字，摘要最多 12000 字，正文最多 4 MiB；`tags` 最多 30 个并用于文章流展示与搜索。正文优先使用 `content`；`paragraphs` 可表示纯文本段落；图片和 `blocks` 仍受媒体白名单、输出长度与内容过滤限制。
+- 宿主提供 `host.has('rss')` 能力检测和同步 `host.rss.parse(xml, sourceUrl)`。后者使用原生安全解析器，返回 `{ title, siteUrl, icon, articles: [ArticleSummary + content] }`，支持 RSS 2.0、Atom、独立封面、作者、分类标签及全文 HTML；插件仍需通过 `host.http` 获取文档并处理 HTTP 错误。可运行实现见 `examples/plugins/rss-ifanr/`。
+- `filter` 为 `all` / `unread` / `starred` / `readLater`，`query` 是用户搜索文本。插件不支持某筛选时返回空或 `E_UNSUPPORTED`，不能把异常伪装成空列表。
+- `link`、`cover` 和正文资源必须为公网 `http(s)` 绝对地址，并在相应域名白名单内；宿主始终执行 SSRF 防护。插件返回的 `unread`/收藏建议不会覆盖较新的本地状态或删除墓碑。
+- 错误使用现有 `E_NETWORK`、`E_TIMEOUT`、`E_HTTP`、`E_RATE_LIMIT`、`E_LOGIN_REQUIRED`、`E_NOT_FOUND`、`E_PARSE`、`E_PERMISSION` 等；单个 Feed 失败不会回滚其他 Feed 的刷新结果。
+- 便携备份与 Sync v2 只携带订阅、文章元数据、阅读状态及删除时间戳，不同步正文、图片缓存、通知开关或后台任务状态。RSS 文件位于 `novels` 文件集的 `rss/` 子路径。
+- PC 端通过 `rss.list/add/plugin_add/refresh/open/remove/state/mark_read` 提供同一契约，使用相同文件路径；Flutter 采用双栏文章流与阅读器。PC 和 Android 都限制插件分页最多 20 轮，并检测重复游标，避免坏插件造成无限请求。
+
+## 6.8 工具插件（`type: "tool"`）标准导出接口
+
+工具插件把在线接口、网页工具和多步任务包装为 App 内独立工具。`toolApiVersion` 固定为 `1`，必需导出 `catalog`；Native 按需实现 `view`/`action`，Recipe 不需要这两个函数。新增权限：`web`、`webNetwork`、`streams`、`files`、`downloads`。`webNetwork` 必须同时声明 `web`；文件读取需要 `files`，文件导出同时需要 `files` 和 `downloads`。
+
+### 目录与三种模式
+
+```js
+export default {
+  async catalog() {
+    return {
+      categories: [{ id: 'text', name: '文本' }],
+      tools: [{
+        id: 'format', name: '文本格式化', description: '说明', category: 'text',
+        mode: 'recipe', // recipe | native | web
+        recipe: { /* 见下文 */ }
+      }]
+    };
+  }
+}
+```
+
+- 工具 ID 在插件内稳定且唯一，最多 200 字；名称最多 200 字；单插件最多 500 个工具。可带 `description/icon/category/tags/keywords/featured/homepage/initialPage/requiredCapabilities/requiredComponents`。
+- `recipe` 必须有 `request`、`output`；`native` 必须实现 `view` 和 `action`；`web` 必须声明 `web` 权限并提供公网 `http(s)` `homepage`。
+- 宿主校验全部目录并汇总问题；未知模式、重复 ID、缺名称或缺权限不会静默安装成空工具。
+
+### Recipe 请求与解析
+
+```js
+recipe: {
+  inputs: [{ id: 'text', type: 'textarea', label: '输入文本', required: true }],
+  request: {
+    method: 'POST', url: 'https://api.example.com/format',
+    headers: { Accept: 'application/json' },
+    body: { $json: { text: { $value: 'text' } } }, responseType: 'json',
+    timeoutMs: 30000, retries: 1, followRedirects: true
+  },
+  extract: { type: 'jsonpath', rule: '$.data.text' },
+  output: { type: 'code', title: '结果', copy: true, share: true },
+  pagination: { nextCursor: '$.next', hasMore: '$.hasMore' }
+}
+```
+
+- 请求支持 GET/POST/PUT/PATCH/DELETE/HEAD、Query、JSON、Form、Text、Base64 和由文件桥生成的 multipart；路径可使用 `{inputId}` 占位。
+- 值引用只支持 `$value/$state/$settings/$env/$response`，没有表达式执行器。Secret 永远以设置句柄参与请求，不写入生成源码。
+- 提取器：`jsonpath`、`css`、`xpath`、`regex`、`text`、`binary`、`chain`、`each`。CSS 支持 `text/html/attr/abs:href/abs:src` 和列表；Regex 可指定捕获组；Chain 最多 20 步，列表最多接受 5000 项。
+- `output.type` 支持 `text/code/json/table/cards/image/audio/video/file` 等宿主组件。分页必须准确返回 `nextCursor/nextOffset/hasMore`；没有新增内容时宿主停止翻页。
+- 网络仍由 `host.http` 同一域名白名单、跳转、Cookie、代理、超时、响应上限和 SSRF 防护执行。站点结构变化抛 `E_PARSE`，不能伪装成空结果；HTTP 错误、限流和登录沿用 `E_*`。
+- 公共查询接口的完整配方参考 `examples/plugins/tool-privacy-query/`：一个必填输入、URL 编码占位、JSONPath 全文提取和插件声明的原生字段卡片。声明 `permissions.cloudflare=true` 时，站点人机验证沿用现有可见 WebView 流程，不在配方中绕过验证。
+- PC 端 Recipe 通过 `tool.catalog/execute/state/favorite/open/clear` 运行，支持必填校验、URL 编码、JSON/JSONPath、CSS、Regex、通用组件规则及历史管理；Native 与 Web 工具仍由各平台容器能力决定，插件应通过 `requiredCapabilities` 明确声明。
+
+### Recipe 通用组件输出
+
+`output.type: "components"` 用于把结构化响应映射为宿主现有组件。组件类型、标题和样式属性都由插件规则提供，宿主不识别具体业务字段，也不会自动把整份响应 JSON 显示出来。
+
+```js
+output: {
+  type: 'components',
+  components: [
+    { component: 'badge', path: '$.code', equals: 0, text: '查询成功' },
+    { component: 'heading', text: '查询结果' },
+    {
+      component: 'card', path: '$.data.items', data: true,
+      bind: { title: '$.name' },
+      components: [
+        { component: 'text', bind: { text: '$.summary' } },
+        { component: 'image', alt: '封面', bind: { src: { path: '$.cover', default: '' } } },
+        { component: 'progress', bind: { value: '$.score' } },
+        { component: 'link', title: '打开原文', bind: { url: '$.url' } }
+      ]
+    },
+    { component: 'card', path: '$.data.tags', title: '标签', data: true, each: false, separator: '、' }
+  ],
+  empty: { component: 'empty', title: '没有查询到相关信息', text: '可更换内容后重试' }
+}
+```
+
+- `component`：选择下方 Native 组件清单中的任意组件。除 `component/id/path/equals/data/components/bind/each/separator` 外，规则中的其他字段原样进入组件 `props`，因此 `title/text/alt/rows/options/action/copy/share` 等现有及后续通用属性无需新增引擎分支。
+- `path`：从 `extract` 的结果中按 JSONPath 取值。数组默认逐项生成组件；`each: false` 时保留为一项，标量数组可用 `separator` 拼接为文本。空数组、空字符串和 `null` 不生成组件。
+- `equals`：仅在 `path` 取值与指定字符串、数字、布尔值或空值匹配时显示，适合状态徽标和条件内容。
+- `bind`：把任意组件属性绑定到 JSONPath，例如 `bind: { text: '$.name', src: '$.cover', value: '$.score' }`。路径相对于当前组件的数据项；写成 `{ path: '$.cover', default: '' }` 可提供缺省值。表格行、图表数据、选项等数组属性保持数组，不转成文本。
+- `components`：声明嵌套子组件，子规则以当前数据项为根节点，可组合卡片、分栏、列表、图片、表格、链接和操作按钮。
+- `data: true`：把该规则标记为实际结果。只有标记规则或其子孙规则产生内容时才视为有结果；静态标题和状态徽标不计入。没有实际内容时追加 `empty` 规则。
+- 未显式设置 `text` 时，标量取值会成为文本；对象不会序列化成 JSON 冒充文本，需通过 `bind` 明确选择字段。`copy/share` 默认开启，可在每条规则中覆盖。
+- 通用输出最多生成 2000 个节点，嵌套深度最多 32。插件可用工具的 `requiredComponents` 提前声明所需组件，供宿主做能力协商。
+
+### Native 页面与动作
+
+```js
+async view({ toolId, page, state, values, result, task }) {
+  return { title: '格式化', body: [
+    { type: 'textarea', id: 'input', label: '输入文本', value: values.input || '' },
+    { type: 'button', id: 'run', title: '开始', action: 'run' },
+    result ? { type: 'code', id: 'output', text: result.text, copy: true } : { type: 'empty', title: '等待处理' }
+  ] };
+}
+
+async action({ toolId, id, values, state, event, page }) {
+  return { values, state: { ...state, done: true }, result: { text: '完成' },
+    next: { action: 'poll', afterMs: 1000 }, effects: [{ type: 'copy', text: '完成' }] };
+}
+```
+
+组件只包含 JSON 数据，不包含函数。布局：`column/row/card/list/grid/tabs/pager`；展示：`text/heading/code/json/markdown/html/image/table/badge/empty/progress`；输入：`textField/textarea/number/select/multiSelect/toggle/slider/date/file`；操作：`button/iconButton/link/copy/share/download/refresh`；结果：`diff/chart/audio/video/web`。
+
+- 最多 2000 个节点、深度 32；ID 不重复，动作名为安全字符串。未知组件局部降级，非法 URL 和 HTML 主动内容被拒绝或清洗。
+- `action` 可更新 `values/state/result/page`，`next` 表示有界轮询。动作串行执行；旧任务不得覆盖新工具；离开页面立即取消。
+- Effect 仅允许 `toast/copy/share/download/open/navigate/back/pickFile/refresh/close`。Effect 是宿主命令，不是任意 UI 或系统调用。
+
+### 文件、流与 Web 宿主
+
+- `host.file.pick/readText/readBytes/stat/write`：只能使用系统选择器授予的句柄；句柄绑定插件和授权会话，读取与导出最多 20 MiB，文件名禁止路径穿越。
+- `host.stream.openHttp/openWebSocket/next/send/close`：使用 `streamId + next` 拉取事件，不跨桥传回调。事件队列有界，单消息最多 64 KiB，总流量最多 8 MiB；页面关闭后句柄失效。
+- `host.web.open/navigate/back/forward/reload/query/queryAll/click/fill/select/check/scroll/waitFor/extract/evaluate/screenshot/close`：操作当前插件的可见 Web 会话。
+- 导航、iframe、子资源和下载遵循 `http`/`media` 白名单与 SSRF 检查；禁止文件 URL、弹窗和外部协议。网页不获得任意原生接口，网络观察只发送结构化摘要；读取网络事件需要 `webNetwork`。
+- `host.tool.progress/isCancelled/share/download/open` 只更新任务状态或生成待校验 Effect。所有平台调用失败均使用标准 `E_*`，工具间不能访问彼此的文件、流、Cookie、历史或网页会话。
+
+### OpenAPI / GraphQL / PWA 导入
+
+- OpenAPI 3.x JSON/YAML 的 server、path、method、参数、requestBody 和响应转换为 Recipe；YAML 使用安全构造器，文档最多 8 MiB。
+- GraphQL introspection 的 query/mutation 转换为参数化请求；选择集深度最多 4、每段最多 20 字段，mutation 设置 `confirmationRequired=true`。
+- Web App Manifest 或普通 HTML 元数据生成 `mode: "web"` 的最小工具草稿。所有转换结果安装前重新通过目录、权限、Recipe 和完整性校验。
+- 插件包沿用 `plugins` 同步段；`portable.toolItems` 同步收藏和最近排序。临时输入、历史正文、文件句柄、流连接和 Web 会话不备份、不同步，卸载时全部清理。
 
 ## 7. 只支持 idj1 格式
 

@@ -1,5 +1,7 @@
 package app.iduanju.ui.profile
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -57,7 +59,7 @@ fun ActorProfileScreen(actor: HGCelebrity, onBack: () -> Unit, onOpen: (String) 
         error = null
         if (works != null && profile != null) return@LaunchedEffect
         val pid = actor.pluginId?.takeIf { it.isNotBlank() && ia.plugins.hasCapability(it, "person") }
-            ?: ia.plugins.videoPlugins(ia.cms.adultUnlocked, "person").firstOrNull()?.id
+            ?: ia.plugins.videoPlugins(ia.settings.adultVisible, "person").firstOrNull()?.id
         if (pid == null) {
             error = "暂未安装支持演员详情的插件"
             return@LaunchedEffect
@@ -95,7 +97,7 @@ fun ActorProfileScreen(actor: HGCelebrity, onBack: () -> Unit, onOpen: (String) 
                             Modifier
                                 .clip(CircleShape)
                                 .background(c.accentSoft)
-                                .border(0.8.dp, c.accent.copy(alpha = 0.45f), CircleShape)
+                                .border(0.8.dp, gradientBorderBrush(c.accent.copy(alpha = 0.45f)), CircleShape)
                                 .pressClick(label = "搜索全站作品") { go(searchRoute) }
                                 .padding(horizontal = 14.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,

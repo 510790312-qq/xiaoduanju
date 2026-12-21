@@ -1,5 +1,7 @@
 package app.iduanju.ui.profile
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MenuBook
@@ -19,6 +22,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Tv
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.RssFeed
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -41,6 +45,7 @@ import app.iduanju.data.BottomTabPrefs
 import app.iduanju.ui.LocalNavigate
 import app.iduanju.ui.components.ButtonTone
 import app.iduanju.ui.components.DS
+import app.iduanju.ui.components.GlassBottomSheet
 import app.iduanju.ui.components.GlassButton
 import app.iduanju.ui.components.GlassDialog
 import app.iduanju.ui.components.GlassSlider
@@ -53,6 +58,9 @@ import app.iduanju.ui.player.PlayerPrefs
 import app.iduanju.ui.theme.IdjThemeColors
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * iOS SourcesView (我的 → 片源管理): 内置 sources, 插件与采集站 link, playback options.
@@ -68,6 +76,12 @@ fun SourcesScreen(onBack: () -> Unit) {
     var adStrip by remember { mutableStateOf(app.iduanju.core.hls.HLSAdFilter.enabled) }
     var prefetch by remember { mutableStateOf(ia.settings.prefetchEnabled) }
     var cacheMB by remember { mutableIntStateOf(ia.settings.playbackCacheMB) }
+    // 长视频预取已隔离关闭（见 PlayerSession），只保留预缓冲缓存占用与清空。
+    var prefetchCacheBytes by remember { mutableLongStateOf(-1L) }
+    val prefetchScope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        prefetchCacheBytes = withContext(Dispatchers.IO) { app.iduanju.ui.player.LongVideoCache.totalBytes() }
+    }
     val speedOptions = remember { listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
     var defaultSpeed by remember {
         val saved = PlayerPrefs.getSpeed(ctx)
@@ -86,11 +100,7 @@ fun SourcesScreen(onBack: () -> Unit) {
     val bottomTabCustomized = ia.settings.bottomTabOrder.isNotEmpty() || ia.settings.bottomTabLabels.isNotEmpty()
 
     SettingsPage("片源管理", onBack) {
-        Group("首页与底部导航", footer = "可按个人使用习惯开启或隐藏首页顶部的频道标签，以及底部导航栏（平板侧栏）的漫画、小说、音乐、TVBox 入口；关闭后仍可在「我的」或设置中随时重新开启。") {
-            SwitchRow("频道", ProfileIcons.telegram, "显示首页「频道」标签", ia.settings.showChannelsTab) {
-                ia.settings.updateShowChannelsTab(it)
-            }
-            RowDivider()
+        Group("首页与底部导航", footer = "可按个人使用习惯开启或隐藏底部导航栏（平板侧栏）的漫画、小说、音乐、RSS、工具、TVBox 入口；关闭后仍可在「我的」或设置中随时重新开启。") {
             SwitchRow("底部漫画入口", ProfileIcons.manga, "在底部导航栏（平板侧栏）显示独立「漫画」标签，与小说平级", ia.settings.showMangaTab) {
                 ia.settings.updateShowMangaTab(it)
             }
@@ -120,6 +130,14 @@ fun SourcesScreen(onBack: () -> Unit) {
                 }
             }
             RowDivider()
+            SwitchRow("RSS 阅读入口", Icons.Filled.RssFeed, "显示独立 RSS 阅读标签；可在页面内添加订阅", ia.settings.showRssTab) {
+                ia.settings.updateShowRssTab(it)
+            }
+            RowDivider()
+            SwitchRow("工具入口", Icons.Filled.Build, "显示工具库、收藏和最近结果", ia.settings.showToolsTab) {
+                ia.settings.updateShowToolsTab(it)
+            }
+            RowDivider()
             SwitchRow("启用苹果 CMS 采集站", ProfileIcons.server, "默认关闭；开启后在「插件」中管理采集站并在首页与搜索中显示", ia.settings.enableCMS) {
                 ia.settings.updateEnableCMS(it)
             }
@@ -137,6 +155,8 @@ fun SourcesScreen(onBack: () -> Unit) {
                     BottomTabPrefs.KEY_NOVEL -> Icons.Filled.MenuBook
                     BottomTabPrefs.KEY_MANGA -> ProfileIcons.manga
                     BottomTabPrefs.KEY_TVBOX -> Icons.Filled.Tv
+                    BottomTabPrefs.KEY_RSS -> Icons.Filled.RssFeed
+                    BottomTabPrefs.KEY_TOOLS -> Icons.Filled.Build
                     else -> Icons.Filled.Person
                 }
                 Row(
@@ -277,6 +297,18 @@ fun SourcesScreen(onBack: () -> Unit) {
                 prefetch = it; ia.settings.prefetchEnabled = it
             }
             RowDivider()
+            LinkRow(
+                "清空预缓冲缓存", ProfileIcons.trash,
+                trailing = if (prefetchCacheBytes < 0) "…" else formatPrefetchBytes(prefetchCacheBytes),
+                sub = "上限 2GB · 长视频预缓冲专用，与播放缓存分开",
+            ) {
+                prefetchScope.launch {
+                    withContext(Dispatchers.IO) { app.iduanju.ui.player.LongVideoCache.clear() }
+                    prefetchCacheBytes = withContext(Dispatchers.IO) { app.iduanju.ui.player.LongVideoCache.totalBytes() }
+                    message = "已清空预缓冲缓存"
+                }
+            }
+            RowDivider()
             Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("播放缓存上限", color = c.text, fontSize = 16.sp, modifier = Modifier.weight(1f))
@@ -287,7 +319,7 @@ fun SourcesScreen(onBack: () -> Unit) {
             }
         }
         Group("全局弹幕偏好") {
-            SwitchRow("默认开启弹幕", ProfileIcons.telegram, "进入播放器时默认展示弹幕流", danmakuOn) {
+            SwitchRow("默认开启弹幕", ProfileIcons.send, "进入播放器时默认展示弹幕流", danmakuOn) {
                 danmakuOn = it
                 PlayerPrefs.setDanmaku(ctx, it)
             }
@@ -388,6 +420,15 @@ fun SourcesScreen(onBack: () -> Unit) {
     }
 }
 
+/** U17：预缓冲缓存占用，B/KB/MB/GB 四档（与 iOS 的 ByteCountFormatter 展示一致）。 */
+private fun formatPrefetchBytes(bytes: Long): String = when {
+    bytes < 0 -> "…"
+    bytes < 1_024L -> "$bytes B"
+    bytes < 1_048_576L -> "${bytes / 1_024L} KB"
+    bytes < 1_073_741_824L -> String.format(Locale.US, "%.1f MB", bytes / 1_048_576.0)
+    else -> String.format(Locale.US, "%.2f GB", bytes / 1_073_741_824.0)
+}
+
 @Composable
 private fun PreferencePillRow(
     labels: List<String>,
@@ -416,7 +457,7 @@ private fun PreferencePillRow(
                             .background(if (on) c.accentSoft else c.glass)
                             .border(
                                 width = if (on) 1.dp else 0.6.dp,
-                                color = if (on) c.accent.copy(alpha = 0.65f) else c.hairline,
+                                brush = gradientBorderBrush(if (on) c.accent.copy(alpha = 0.65f) else c.hairline),
                                 shape = RoundedCornerShape(10.dp),
                             )
                             .clickable { if (!on) onSelect(idx) },

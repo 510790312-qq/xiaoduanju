@@ -1,5 +1,7 @@
 package app.iduanju.ui.tv.search
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -40,7 +42,7 @@ internal fun SearchKeyboard(onEdit: (String) -> Unit) {
     val colors = IdjThemeColors
     Column(
         Modifier.fillMaxWidth().padding(top = TvDimens.spaceMd).testTag(KEYBOARD_ZONE)
-            .background(colors.surface, BoardShape).border(1.dp, colors.elevated, BoardShape)
+            .background(colors.surface, BoardShape).border(1.dp, gradientBorderBrush(colors.elevated), BoardShape)
             .padding(TvDimens.spaceMd),
         verticalArrangement = Arrangement.spacedBy(TvDimens.spaceXs),
     ) {

@@ -1,5 +1,7 @@
 package app.iduanju.novel
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
@@ -254,7 +256,7 @@ internal fun NovelBookDetail(
                     icon = if (onShelf) Icons.Rounded.Check else Icons.Rounded.BookmarkAdd,
                     label = if (onShelf) "已在书架" else "加入书架",
                     active = onShelf,
-                    enabled = enabled && !onShelf && !media,
+                    enabled = enabled && !onShelf,
                     modifier = Modifier.testTag("novel.detail.add"),
                     onClick = onAdd,
                 )
@@ -429,7 +431,7 @@ internal fun NovelBookDetail(
                     icon = if (onShelf) Icons.Rounded.Check else Icons.Rounded.BookmarkAdd,
                     label = if (onShelf) "已在书架" else "加入书架",
                     active = onShelf,
-                    enabled = enabled && !onShelf && !media,
+                    enabled = enabled && !onShelf,
                     size = 46.dp,
                     onClick = onAdd,
                 )
@@ -496,7 +498,7 @@ private fun DetailRoundAction(
             .graphicsLayer { alpha = if (enabled || active) 1f else 0.42f }
             .clip(CircleShape)
             .background(if (active) c.accentSoft else c.glass)
-            .border(1.dp, if (active) c.accentLine else c.hairline, CircleShape)
+            .border(1.dp, gradientBorderBrush(if (active) c.accentLine else c.hairline), CircleShape)
             .pressClick(0.95f, enabled = enabled, label = label, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

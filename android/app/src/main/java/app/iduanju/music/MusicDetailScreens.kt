@@ -1,5 +1,11 @@
 package app.iduanju.music
 
+import app.iduanju.ui.components.gradientTextFieldColors
+
+import app.iduanju.ui.components.gradientFieldBorder
+
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -166,7 +172,7 @@ fun MusicArtistDetailScreen(
                                 modifier = Modifier
                                     .size(196.dp)
                                     .shadow(14.dp, CircleShape)
-                                    .border(0.8.dp, CodaTheme.divider, CircleShape),
+                                    .border(0.8.dp, gradientBorderBrush(CodaTheme.divider), CircleShape),
                             )
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text(detail?.name ?: name, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = CodaTheme.fg)
@@ -198,7 +204,7 @@ fun MusicArtistDetailScreen(
                                 modifier = Modifier
                                     .size(188.dp)
                                     .shadow(14.dp, CircleShape)
-                                    .border(0.8.dp, CodaTheme.divider, CircleShape),
+                                    .border(0.8.dp, gradientBorderBrush(CodaTheme.divider), CircleShape),
                             )
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Text(detail?.name ?: name, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = CodaTheme.fg, textAlign = TextAlign.Center)
@@ -281,7 +287,7 @@ fun MusicArtistDetailScreen(
                                                 Modifier
                                                     .size(cardSide)
                                                     .clip(RoundedCornerShape(16.dp))
-                                                    .border(0.5.dp, CodaTheme.divider, RoundedCornerShape(16.dp)),
+                                                    .border(0.5.dp, gradientBorderBrush(CodaTheme.divider), RoundedCornerShape(16.dp)),
                                             ) {
                                                 YMCoverImage(al.coverURL, Modifier.fillMaxSize(), corner = 16.dp)
                                             }
@@ -747,8 +753,7 @@ fun MusicTrackListScreen(
                     onValueChange = { renameDraft = it },
                     placeholder = { Text("输入新的歌单名称") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                    modifier = Modifier.fillMaxWidth().gradientFieldBorder(), colors = gradientTextFieldColors(),)
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -1088,10 +1093,10 @@ internal fun MusicAddNASDialog(onDismiss: () -> Unit, onSave: (MusicNASConfig) -
                         }
                     }
                 }
-                OutlinedTextField(name, { name = it }, label = { Text("显示名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(url, { url = it }, label = { Text("服务器地址（含端口）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(user, { user = it }, label = { Text("用户名") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(pass, { pass = it }, label = { Text("密码 / API Token") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(name, { name = it }, label = { Text("显示名称") }, singleLine = true, modifier = Modifier.fillMaxWidth().gradientFieldBorder(), colors = gradientTextFieldColors())
+                OutlinedTextField(url, { url = it }, label = { Text("服务器地址（含端口）") }, singleLine = true, modifier = Modifier.fillMaxWidth().gradientFieldBorder(), colors = gradientTextFieldColors())
+                OutlinedTextField(user, { user = it }, label = { Text("用户名") }, singleLine = true, modifier = Modifier.fillMaxWidth().gradientFieldBorder(), colors = gradientTextFieldColors())
+                OutlinedTextField(pass, { pass = it }, label = { Text("密码 / API Token") }, singleLine = true, modifier = Modifier.fillMaxWidth().gradientFieldBorder(), colors = gradientTextFieldColors())
             }
         },
         confirmButton = {

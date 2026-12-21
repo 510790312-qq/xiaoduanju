@@ -45,9 +45,11 @@ internal object ReaderText {
         }
         return Typeface.create(if(id=="songti")"serif" else if(id=="kaiti")"cursive" else if(id=="yuanti")"sans-serif-rounded" else "sans-serif",Typeface.NORMAL)
     }
+    /** 正文清理：去每行首尾空白、丢空行、`\n` 连接；`content()` 与 TTS 共用，句子区间才能与显示文本对上。 */
+    fun cleanBody(body:String)=body.lines().map{it.trim()}.filter{it.isNotBlank()}.joinToString("\n")
     fun content(body:String,title:String,s:ReaderSettings,scale:Float):SpannableString {
         val prefix=if(title.isBlank())"" else title+"\n\n"
-        val clean=body.lines().map{it.trim()}.filter{it.isNotBlank()}.joinToString("\n")
+        val clean=cleanBody(body)
         val text=SpannableString(prefix+clean)
         if(title.isNotBlank()){
             text.setSpan(RelativeSizeSpan(1.3f),0,title.length,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -73,6 +75,8 @@ internal class NovelPageView(context:Context):View(context) {
     var onMenu:()->Unit={};var onEdge:(Int)->Unit={};var onPosition:(Int,Int,Int)->Unit={_,_,_->}
     var enabledTurns=true
     private var settings=ReaderSettings();private var body="";private var chapter="";private var key=""
+    private var highlightRange:IntRange?=null
+    private val highlightColor=Color.argb(46,0x30,0x97,0x14) // U9：当前朗读音节的底色（ReaderAccent 18% 透明度）
     private var layout:StaticLayout?=null;private var firstLines=listOf(0);private var page=0;private var pendingOffset=0
     private val ink=TextPaint(Paint.ANTI_ALIAS_FLAG);private val small=TextPaint(Paint.ANTI_ALIAS_FLAG);private val fill=Paint(Paint.ANTI_ALIAS_FLAG)
     private val foldPath=Path();private val bandPath=Path();private var header="";private var headerFor:String?=null;private var headerFit=0f
@@ -82,10 +86,12 @@ internal class NovelPageView(context:Context):View(context) {
     private val bodyHeight get()=(height-62*density).coerceAtLeast(1f)
     private val palette get()=ReaderPalette.of(settings.theme)
     private val settleCurve=android.view.animation.PathInterpolator(0.05f,0.7f,0.1f,1f) // Motion.Decelerate
-    fun update(newKey:String,text:String,title:String,s:ReaderSettings,offset:Int){
-        if(key==newKey && body==text && chapter==title && settings==s)return
+    /** U9：[highlight] 是当前朗读句在清理后正文内的区间（见 `NovelSentenceSplitter`）；有高亮时翻到该句所在页（iOS `follow(_:)` 的分页版），并给该句加底色。 */
+    fun update(newKey:String,text:String,title:String,s:ReaderSettings,offset:Int,highlight:IntRange?=null){
+        if(key==newKey && body==text && chapter==title && settings==s && highlightRange==highlight)return
         val same=key==newKey;val preserve=if(same)currentOffset() else offset
-        animator?.cancel();key=newKey;body=text;chapter=title;settings=s;pendingOffset=preserve;drag=0f;rebuild()
+        animator?.cancel();key=newKey;body=text;chapter=title;settings=s;highlightRange=highlight
+        pendingOffset=if(highlight!=null)highlight.first else preserve;drag=0f;rebuild()
     }
     fun currentOffset():Int {val l=layout?:return pendingOffset;return (l.getLineStart(firstLines.getOrElse(page){0})-(if(chapter.isBlank())0 else chapter.length+2)).coerceAtLeast(0)}
     fun goToOffset(offset:Int){pendingOffset=offset;rebuild()}
@@ -95,6 +101,13 @@ internal class NovelPageView(context:Context):View(context) {
         if(width<=0||height<=0)return
         ink.textSize=settings.font*scale;ink.typeface=ReaderText.typeface(context,settings.fontID);ink.color=palette.ink
         val text=ReaderText.content(body,chapter,settings,scale)
+        // U9：高亮区间是正文坐标，显示文本前面还有标题前缀（标题 + "\n\n"），需平移；越界时夹紧。
+        highlightRange?.let{h->
+            val prefix=if(chapter.isBlank())0 else chapter.length+2
+            val from=(prefix+h.first).coerceIn(0,text.length)
+            val to=(prefix+h.last+1).coerceIn(0,text.length)
+            if(to>from)text.setSpan(BackgroundColorSpan(highlightColor),from,to,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
         val l=buildLayout(text,(width-2*margin).roundToInt().coerceAtLeast(1))
         layout=l;val starts=mutableListOf(0);var line=0
         while(line<l.lineCount){var end=line+1;while(end<l.lineCount && l.getLineBottom(end)-l.getLineTop(line)<=bodyHeight)end++;line=end;if(line<l.lineCount)starts+=line}

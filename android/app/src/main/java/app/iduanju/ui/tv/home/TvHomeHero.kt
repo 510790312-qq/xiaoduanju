@@ -1,5 +1,7 @@
 package app.iduanju.ui.tv.home
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -187,7 +189,7 @@ internal fun TvHomeHeroStage(
                                 Row(
                                     Modifier
                                         .background(c.accent.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
-                                        .border(1.dp, c.accent.copy(alpha = 0.42f), RoundedCornerShape(999.dp))
+                                        .border(1.dp, gradientBorderBrush(c.accent.copy(alpha = 0.42f)), RoundedCornerShape(999.dp))
                                         .padding(horizontal = 10.dp, vertical = 3.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -332,7 +334,7 @@ private fun HeroDeckCard(show: HGSeries, modifier: Modifier, borderAlpha: Float)
         modifier
             .clip(shape)
             .background(Color(0xFF16171E), shape)
-            .border(1.dp, Color.White.copy(alpha = borderAlpha), shape),
+            .border(1.dp, gradientBorderBrush(Color.White.copy(alpha = borderAlpha)), shape),
     ) {
         HeroArtwork(show)
     }

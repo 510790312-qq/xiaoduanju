@@ -9,7 +9,10 @@ import android.os.Looper
 import android.os.Message
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
@@ -161,6 +164,8 @@ fun SiteVerifyHostOverlay() {
     var autoCompleteTask by remember(req) { mutableStateOf<Runnable?>(null) }
     var webView by remember(req) { mutableStateOf<WebView?>(null) }
     var pageTitle by remember(req) { mutableStateOf("") }
+    var loadError by remember(req) { mutableStateOf<String?>(null) }
+    var blankPage by remember(req) { mutableStateOf(false) }
 
     fun cancelAutoComplete() {
         autoCompleteTask?.let { mainHandler.removeCallbacks(it) }
@@ -277,6 +282,21 @@ fun SiteVerifyHostOverlay() {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (loadError != null || blankPage) {
+                Row(
+                    Modifier.fillMaxWidth().background(c.glass).padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        loadError ?: "页面已加载但没有内容，可能是站点拦截或网络（VPN）问题，可重新加载或关闭 VPN 后再试",
+                        color = c.danger, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.weight(1f),
+                    )
+                    GlassTextButton("重新加载", fontSize = 14.sp, fontWeight = FontWeight.SemiBold) {
+                        loadError = null; blankPage = false; webView?.reload()
+                    }
+                }
+            }
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
@@ -289,6 +309,16 @@ fun SiteVerifyHostOverlay() {
                         settings.loadWithOverviewMode = true
                         settings.setSupportMultipleWindows(true)
                         settings.javaScriptCanOpenWindowsAutomatically = true
+                        settings.databaseEnabled = true
+                        if (isLoginFlow) {
+                            // Some H5 login pages render blank for the Android WebView UA
+                            // ("; wv" marker); present as a normal mobile browser instead.
+                            settings.userAgentString = settings.userAgentString
+                                .replace("; wv", "")
+                                .replace(Regex(" Version/[0-9.]+"), "")
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                            settings.mediaPlaybackRequiresUserGesture = false
+                        }
                         webChromeClient = object : WebChromeClient() {
                             override fun onReceivedTitle(view: WebView?, title: String?) {
                                 if (!title.isNullOrBlank()) {
@@ -335,11 +365,32 @@ fun SiteVerifyHostOverlay() {
                             }
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 pageFinished.set(false)
+                                loadError = null
+                                blankPage = false
                                 cancelAutoComplete()
+                            }
+                            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                                if (request?.isForMainFrame == true) {
+                                    loadError = "页面加载失败（${error?.description ?: "网络错误"}），请检查网络/VPN 后重新加载"
+                                }
+                            }
+                            override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, response: WebResourceResponse?) {
+                                if (request?.isForMainFrame == true && (response?.statusCode ?: 0) >= 400) {
+                                    loadError = "页面加载失败（HTTP ${response?.statusCode}），可重新加载或关闭 VPN 后再试"
+                                }
                             }
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 runCatching { CookieManager.getInstance().flush() }
                                 pageFinished.set(true)
+                                if (isLoginFlow && loadError == null) {
+                                    // SPA login pages can finish with an empty body when their
+                                    // scripts are blocked; surface that instead of a blank sheet.
+                                    mainHandler.postDelayed({
+                                        if (!disposed.get()) view?.evaluateJavascript(
+                                            "(function(){return document.body?document.body.innerText.trim().length:0})()",
+                                        ) { v -> blankPage = (v?.toIntOrNull() ?: 0) == 0 }
+                                    }, 2_500L)
+                                }
                                 if (!isLoginFlow) {
                                     scheduleAutoCompleteIfPassed(view, url)
                                 }

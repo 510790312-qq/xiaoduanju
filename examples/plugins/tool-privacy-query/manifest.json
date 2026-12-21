@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "id": "com.example.tool.privacy",
+  "name": "隐私信息查询",
+  "version": "1.1.0",
+  "author": { "name": "iDuanJu" },
+  "description": "privacy.aiuys.com 公共查询接口示例，以原生字段卡片展示结果",
+  "type": "tool",
+  "toolApiVersion": 1,
+  "adult": false,
+  "minAppVersion": "1.6.50",
+  "entry": "main.js",
+  "permissions": { "http": ["privacy.aiuys.com"], "cloudflare": true },
+  "capabilities": ["catalog"]
+}

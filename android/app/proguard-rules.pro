@@ -1,7 +1,7 @@
 # 瘦身 R8 规则：只裁未用类/资源，不改名。
 # 原因：TVBox JAR 蜘蛛与插件经 DexClassLoader 加载，编译期链接宿主类名/签名
 # （com.github.catvod.*、Gson、OkHttp、org.json、jsoup 等）；Chaquopy/QuickJS/Rhino
-# 脚本回调 Java；ML Kit/sherpa-onnx/TDLib 走 JNI。改名会静默打断这些兼容路径，
+# 脚本回调 Java；ML Kit/sherpa-onnx 走 JNI。改名会静默打断这些兼容路径，
 # 故 -dontobfuscate，收益来自 tree-shaking（图标库等未用类）。
 -dontobfuscate
 # 优化保留默认（proguard-android-optimize），但关掉可能改变反射语义的激进优化：
@@ -28,16 +28,18 @@
 
 # JNI 原生库 Java 侧（无 consumer rules 的 sherpa-onnx/haze 一并保）。
 -keep class com.k2fsa.sherpa.onnx.** { *; }
--keep class org.drinkless.** { *; }
--keep class dev.chrisbanes.haze.** { *; }
 -keepclasseswithmembernames class * { native <methods>; }
 
-# media3 格式模块靠反射按 classpath 加载（DASH/SmoothStreaming/RTSP/RTMP/FFmpeg 扩展）。
--keep class androidx.media3.** { *; }
+# media3：只保 DefaultMediaSourceFactory/DefaultRenderersFactory 按类名反射加载的
+# 格式与解码扩展（DASH/SmoothStreaming/RTSP/RTMP/FFmpeg），其余靠 consumer rules
+# 与直接引用可达性裁剪（原整包 keep 约多留 1MB dex）。
+-keep class androidx.media3.exoplayer.dash.** { *; }
+-keep class androidx.media3.exoplayer.smoothstreaming.** { *; }
+-keep class androidx.media3.exoplayer.rtsp.** { *; }
+-keep class androidx.media3.datasource.rtmp.** { *; }
+-keep class androidx.media3.decoder.ffmpeg.** { *; }
 
-# ML Kit / GMS（consumer rules 之外再保模型与识别器入口）。
--keep class com.google.mlkit.** { *; }
--keep class com.google.android.gms.** { *; }
+# ML Kit / GMS：靠各自 consumer rules 保 JNI/模型入口，不再整包 keep。
 
 # Kotlin 序列化/反射元数据与协程续体。
 -keepattributes Signature, InnerClasses, EnclosingMethod, *Annotation*, RuntimeVisibleAnnotations

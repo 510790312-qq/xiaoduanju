@@ -238,12 +238,15 @@ internal fun NovelSourceLoginSheet(
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun NovelWebLoginDialog(
+internal fun NovelWebLoginDialog(
     url: String,
     title: String,
     userAgent: String,
     onDone: (String?) -> Unit,
     onCancel: () -> Unit,
+    // U20：脚本触发的交互式浏览器（java.startBrowserAwait）复用本对话框；iOS openBlocking 同样支持
+    // html 直载（loadHTMLString），因此 html 非空时用 loadDataWithBaseURL 而不是 loadUrl。
+    html: String? = null,
 ) {
     val c = IdjThemeColors
     var webRef by remember { mutableStateOf<WebView?>(null) }
@@ -278,7 +281,8 @@ private fun NovelWebLoginDialog(
                                 if (!u.isNullOrBlank()) currentUrl = u
                             }
                         }
-                        loadUrl(url)
+                        if (!html.isNullOrBlank()) loadDataWithBaseURL(url, html, "text/html", "UTF-8", null)
+                        else loadUrl(url)
                         webRef = this
                     }
                 },

@@ -16,7 +16,7 @@ if ([string]::IsNullOrWhiteSpace($VersionLabel)) {
   if ($verLine -match '^version:\s*([^+\s]+)') {
     $VersionLabel = $Matches[1]
   } else {
-    $VersionLabel = "1.0.5"
+    $VersionLabel = "1.0.6"
   }
 }
 $VersionLabel = $VersionLabel.TrimStart('v')

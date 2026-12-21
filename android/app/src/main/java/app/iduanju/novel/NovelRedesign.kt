@@ -1,5 +1,7 @@
 package app.iduanju.novel
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -289,13 +291,13 @@ internal fun NovelShelf(
             }
         } else if (entries.isEmpty()) {
             item(key = "empty") {
-                EmptyNovel("书架空空的", "导入本地 TXT，或添加书源后搜索并缓存喜欢的小说。")
+                EmptyNovel("书架空空的", "导入本地 TXT / EPUB，或添加书源后搜索并缓存喜欢的小说。")
             }
         } else if (filtered.isEmpty()) {
             item(key = "empty-filter") {
                 EmptyNovel(
                     if (filter == ShelfFilter.Local) "暂无本地书籍" else "暂无阅读记录",
-                    if (filter == ShelfFilter.Local) "点击上方「导入」选择本地 TXT 文件。" else "打开书架里的任意书籍开始阅读，进度会自动同步到这里。",
+                    if (filter == ShelfFilter.Local) "点击上方「导入」选择本地 TXT / EPUB 文件。" else "打开书架里的任意书籍开始阅读，进度会自动同步到这里。",
                 )
             }
         } else {
@@ -402,7 +404,7 @@ private fun ContinueHeroBanner(
                         1f to Color(0xDC0E121C),
                     )
                 )
-                .border(1.dp, Color.White.copy(0.12f), shape),
+                .border(1.dp, gradientBorderBrush(Color.White.copy(0.12f)), shape),
         )
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 15.dp),
@@ -428,7 +430,7 @@ private fun ContinueHeroBanner(
                     modifier = Modifier.padding(top = 4.dp),
                 )
                 val subtitle = entry.currentChapterTitle.ifBlank {
-                    listOf(entry.book.author, entry.book.kind, if (entry.isLocal) "TXT 文件" else "").filter { it.isNotBlank() }.joinToString(" · ")
+                    listOf(entry.book.author, entry.book.kind, if (entry.isLocal) entry.book.kind else "").filter { it.isNotBlank() }.joinToString(" · ")
                 }
                 if (subtitle.isNotBlank()) {
                     Text(
@@ -510,7 +512,7 @@ private fun ShelfBookCell(
             NovelPoster(
                 book = entry.book,
                 modifier = Modifier.fillMaxSize(),
-                badge = if (entry.isLocal) "TXT" else null,
+                badge = if (entry.isLocal) (if (entry.book.kind == "EPUB 文件") "EPUB" else "TXT") else null,
                 progress = frac,
             )
             if (managing) {
@@ -521,7 +523,7 @@ private fun ShelfBookCell(
                         .size(22.dp)
                         .clip(CircleShape)
                         .background(if (selected) c.accent else Color.Black.copy(alpha = 0.45f))
-                        .border(1.5.dp, Color.White, CircleShape),
+                        .border(1.5.dp, gradientBorderBrush(Color.White), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (selected) Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
@@ -615,7 +617,7 @@ internal fun NovelPoster(
                         0.12f to Color.Transparent,
                     )
                 )
-                .border(0.6.dp, Color.White.copy(0.18f), shape),
+                .border(0.6.dp, gradientBorderBrush(Color.White.copy(0.18f)), shape),
         )
         if (rank != null) {
             val medal = when (rank) { 1 -> Color(0xFFFFC740); 2 -> Color(0xFFAEBBD6); 3 -> Color(0xFFDB8C52); else -> Color.Black }
@@ -691,7 +693,7 @@ private fun BoxScope.GeneratedBookCover(book: NovelHit, small: Boolean) {
             val l = leftInset.toPx()
             val t = inset.toPx()
             drawRoundRect(
-                color = Color(0x3DEEF2FA),
+                brush = gradientBorderBrush(Color(0x3DEEF2FA)),
                 topLeft = Offset(l, t),
                 size = Size((size.width - l - t).coerceAtLeast(1f), (size.height - t * 2).coerceAtLeast(1f)),
                 cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
@@ -784,7 +786,7 @@ internal fun NovelSearchTopBar(
                 .heightIn(min = 36.dp)
                 .clip(CircleShape)
                 .background(c.glass)
-                .border(1.dp, c.hairline, CircleShape)
+                .border(1.dp, gradientBorderBrush(c.hairline), CircleShape)
                 .pressClick(label = "书源", onClick = onSources)
                 .padding(horizontal = 11.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,

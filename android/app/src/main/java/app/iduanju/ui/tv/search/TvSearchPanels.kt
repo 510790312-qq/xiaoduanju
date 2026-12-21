@@ -1,5 +1,7 @@
 package app.iduanju.ui.tv.search
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -135,7 +137,7 @@ private fun TopRankCard(show: HGSeries, rank: Int, onOpen: (String) -> Unit, mod
     val medal = medalColor(rank)
     Box(
         focus.modifier.then(modifier).aspectRatio(3f / 4f).clip(RoundedCornerShape(TvDimens.posterRadius)).background(c.elevated)
-            .then(if (focus.focused) Modifier.border(TvDimens.focusRing, c.accent, RoundedCornerShape(TvDimens.posterRadius)) else Modifier),
+            .then(if (focus.focused) Modifier.border(TvDimens.focusRing, gradientBorderBrush(c.accent), RoundedCornerShape(TvDimens.posterRadius)) else Modifier),
     ) {
         if (show.cover.isNotBlank()) AsyncImage(show.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.35f to Color.Transparent, 1f to Color.Black.copy(alpha = RANK_SCRIM_ALPHA))))

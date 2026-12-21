@@ -14,6 +14,7 @@ import 'ffi_bridge.dart';
 import 'http_proxy_override.dart';
 import 'models.dart';
 import 'novel_models.dart';
+import 'resource_models.dart';
 import 'season_parser.dart';
 import 'tg_models.dart';
 
@@ -23,9 +24,61 @@ part 'controller/app_controller_discover.dart';
 part 'controller/app_controller_playback.dart';
 part 'controller/app_controller_comic_music.dart';
 part 'controller/app_controller_plugins.dart';
+part 'controller/app_controller_resources.dart';
 part 'controller/app_controller_telegram.dart';
 
-enum NavTab { home, discover, player, tvbox, comic, novel, music, telegram, plugins }
+enum NavTab { home, discover, player, tvbox, comic, novel, music, telegram, rss, tools, plugins }
+
+/// Pure state machine for Issue #142 (desktop fullscreen keeping OS taskbar visible).
+class DesktopFullScreenState {
+  bool windowMaximized = false;
+  bool windowFullScreen = false;
+  bool desktopFullScreen = false;
+  bool wasMaximizedBeforeDesktopFullScreen = false;
+
+  bool get isImmersivePlayer => windowFullScreen || desktopFullScreen;
+
+  /// Returns whether `windowManager.maximize()` should be called on entry.
+  bool enterDesktopFullScreen({required bool currentlyMaximized}) {
+    wasMaximizedBeforeDesktopFullScreen = currentlyMaximized;
+    windowFullScreen = false;
+    desktopFullScreen = true;
+    if (!currentlyMaximized) {
+      windowMaximized = true;
+      return true;
+    }
+    windowMaximized = true;
+    return false;
+  }
+
+  /// Returns whether `windowManager.unmaximize()` should be called on exit.
+  bool exitDesktopFullScreen() {
+    desktopFullScreen = false;
+    if (!wasMaximizedBeforeDesktopFullScreen) {
+      windowMaximized = false;
+      return true;
+    }
+    return false;
+  }
+
+  bool onWindowMaximizedChanged(bool v) {
+    final changed = windowMaximized != v || (!v && desktopFullScreen);
+    windowMaximized = v;
+    if (!v && desktopFullScreen) {
+      desktopFullScreen = false;
+    }
+    return changed;
+  }
+
+  bool onWindowFullScreenChanged(bool v) {
+    final changed = windowFullScreen != v || (v && desktopFullScreen);
+    windowFullScreen = v;
+    if (v && desktopFullScreen) {
+      desktopFullScreen = false;
+    }
+    return changed;
+  }
+}
 
 class NextDramaRecommendation {
   final MediaItem item;
@@ -126,6 +179,26 @@ class AppController extends ChangeNotifier {
   Map<String, PluginAccountProfile> accountProfiles = {};
   AppSettings settings = const AppSettings();
   List<CoreLogEntry> logs = [];
+
+  List<RssFeedInfo> rssFeeds = [];
+  List<RssArticleInfo> rssArticles = [];
+  List<String> rssGroups = [];
+  String? rssFeedId;
+  String? rssGroup;
+  String rssFilter = 'all';
+  String rssQuery = '';
+  RssArticleInfo? rssArticle;
+  bool loadingRss = false;
+  String? rssError;
+  List<DesktopToolInfo> toolEntries = [];
+  Set<String> toolFavorites = {};
+  List<String> toolRecent = [];
+  List<ToolHistoryInfo> toolHistory = [];
+  DesktopToolInfo? activeTool;
+  Map<String, dynamic> toolValues = {};
+  List<Map<String, dynamic>> toolResultComponents = [];
+  bool runningTool = false;
+  String? toolError;
 
   // Narrow ValueNotifiers so theme/media ticks NEVER force root MaterialApp or full-shell rebuilds
   late final ValueNotifier<({ThemeMode mode, String fontPreset})> themeNotifier = ValueNotifier(
@@ -325,13 +398,19 @@ class AppController extends ChangeNotifier {
   List<AppReleaseInfo> releaseList = const [];
   bool isInstalledWindows = false;
   String? installingReleaseTag;
-  String get appVersion => (core?.appVersion.isNotEmpty ?? false) ? core!.appVersion : '1.0.5';
+  String get appVersion => (core?.appVersion.isNotEmpty ?? false) ? core!.appVersion : '1.0.6';
   final Map<String, Future<bool>> _inflightDomainAuth = {};
   final Map<String, DateTime> _deniedDomainAuthUntil = {};
   Future<void> _domainDialogSerial = Future.value();
   // Window & tray state
-  bool windowMaximized = false;
-  bool windowFullScreen = false;
+  final DesktopFullScreenState _windowState = DesktopFullScreenState();
+  bool get windowMaximized => _windowState.windowMaximized;
+  set windowMaximized(bool v) => _windowState.windowMaximized = v;
+  bool get windowFullScreen => _windowState.windowFullScreen;
+  set windowFullScreen(bool v) => _windowState.windowFullScreen = v;
+  bool get desktopFullScreen => _windowState.desktopFullScreen;
+  set desktopFullScreen(bool v) => _windowState.desktopFullScreen = v;
+  bool get isImmersivePlayer => _windowState.isImmersivePlayer;
 
   // Comic Reader state
   MediaDetail? activeComic;
@@ -1252,6 +1331,8 @@ class AppController extends ChangeNotifier {
     NavTab.novel,
     NavTab.music,
     NavTab.telegram,
+    NavTab.rss,
+    NavTab.tools,
     NavTab.plugins,
   ];
 
@@ -1263,6 +1344,8 @@ class AppController extends ChangeNotifier {
     NavTab.novel => 'novel',
     NavTab.music => 'music',
     NavTab.telegram => 'telegram',
+    NavTab.rss => 'rss',
+    NavTab.tools => 'tools',
     NavTab.plugins => 'profile',
     NavTab.player => 'player',
   };
@@ -1275,6 +1358,8 @@ class AppController extends ChangeNotifier {
     'novel' => NavTab.novel,
     'music' => NavTab.music,
     'telegram' => NavTab.telegram,
+    'rss' => NavTab.rss,
+    'tools' => NavTab.tools,
     'profile' => NavTab.plugins,
     _ => null,
   };
@@ -1287,6 +1372,8 @@ class AppController extends ChangeNotifier {
     NavTab.novel => '小说',
     NavTab.music => '音乐',
     NavTab.telegram => '频道',
+    NavTab.rss => '阅读',
+    NavTab.tools => '工具',
     NavTab.plugins => '我的',
     NavTab.player => '播放',
   };

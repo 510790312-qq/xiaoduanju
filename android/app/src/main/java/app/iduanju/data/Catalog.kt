@@ -3,6 +3,7 @@ package app.iduanju.data
 import app.iduanju.IdjApp
 import app.iduanju.core.cms.MacCMS
 import app.iduanju.core.hongguo.HGEpisode
+import app.iduanju.core.hongguo.HGSeries
 import app.iduanju.core.hongguo.HGResolvedVideo
 import app.iduanju.core.hongguo.HGSeriesDetail
 import app.iduanju.core.hongguo.HGStream
@@ -10,24 +11,23 @@ import app.iduanju.core.hongguo.LiveChannelKey
 import app.iduanju.core.plugin.PluginException
 import app.iduanju.core.plugin.PluginVideo
 import app.iduanju.core.util.ProviderException
-import app.iduanju.core.tg.TGPost
-import app.iduanju.core.tg.TGVideo
 import app.iduanju.core.tvbox.LiveKey
 import app.iduanju.core.tvbox.TVBoxId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 /**
  * Routes a namespaced series id to its provider (红果 by default, "plugin:<id>:…" → idj1 plugin,
- * "tg:…" → Telegram channel, "direct:…" → inline video block).
+ * "direct:…" → inline video block). Legacy "tg:…"/"td:…" ids from old history/favorites are
+ * rejected with a clear message instead of falling through to 红果.
  */
 object Catalog {
     private const val DETAIL_TTL_MS = 5 * 60_000L
     private val coverAlternatives = android.util.LruCache<String, List<String>>(512)
     private val previewHints = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
     private val channelHints = java.util.concurrent.ConcurrentHashMap<String, LiveChannelKey>()
+    private val sameCategoryHints = java.util.concurrent.ConcurrentHashMap<String, List<HGSeries>>()
     private val detailCache = java.util.concurrent.ConcurrentHashMap<String, Pair<HGSeriesDetail, Long>>()
     private val detailLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
 
@@ -40,6 +40,14 @@ object Catalog {
             }
         }
     }
+
+    /** The same-category list a TVBox detail was opened from, for its 同分类推荐 shelf. */
+    fun rememberSameCategory(sid: String, items: List<HGSeries>) {
+        if (sid.isEmpty() || items.size < 2) return
+        if (sameCategoryHints.size > 64) sameCategoryHints.keys.take(32).forEach { sameCategoryHints.remove(it) }
+        sameCategoryHints[sid] = items.distinctBy { it.seriesId }.take(60)
+    }
+    fun sameCategory(sid: String): List<HGSeries> = sameCategoryHints[sid].orEmpty()
 
     /** The live channel a tap means; the route only carries its number. */
     fun rememberChannel(sid: String, key: LiveChannelKey) { channelHints[sid] = key }
@@ -69,8 +77,14 @@ object Catalog {
     fun isCMS(sid: String) = sid.startsWith("cms:")
     fun isTVBox(sid: String) = TVBoxId.isVod(sid)
     fun isLive(sid: String) = TVBoxId.isLive(sid)
+
+    /** The TVBox site behind a series id runs downloaded code (JAR/JS/Python); null when not a TVBox vod id. */
+    fun tvboxIsCode(sid: String): Boolean? = TVBoxId.parseVod(sid)?.let { IdjApp.instance.tvbox.engine.site(it.uid)?.site?.kind?.isCode }
+    /** 旧版 Telegram 频道帖子 id（历史/收藏/旧备份里可能残留）：模块已移除，只报错不路由。 */
+    fun isLegacyTG(sid: String) = sid.startsWith("tg:") || sid.startsWith("td:")
+
     fun isHongguo(sid: String) = !isDirectVideo(sid) && !TVBoxId.isTVBox(sid) && !isCMS(sid) && !PluginVideo.isPlugin(sid) &&
-        !app.iduanju.core.huangguo.HuangguoClient.isHuangguo(sid) && !TGVideo.isTG(sid)
+        !app.iduanju.core.huangguo.HuangguoClient.isHuangguo(sid) && !isLegacyTG(sid)
 
     /**
      * When the external Hongguo plugin (`com.iduanju.hongguo`) is installed and enabled, route legacy
@@ -155,12 +169,7 @@ object Catalog {
                     )
                 }
                 app.iduanju.core.huangguo.HuangguoClient.isHuangguo(sid) -> IdjApp.instance.huangguo.detail(sid)
-                TGVideo.isTG(sid) -> {
-                    val app = IdjApp.instance
-                    val cached = app.tdlib.cachedPost(sid) ?: app.tg.findPost(sid)
-                    val ch = if (sid.startsWith("tg:")) app.tg.channel(sid.removePrefix("tg:").substringBefore(':')) else null
-                    TGVideo.detail(app.tg.client, sid, ch, cached)
-                }
+                isLegacyTG(sid) -> throw ProviderException.invalid("Telegram 频道已移除，该条目无法打开")
                 else -> {
                     val hgPlugin = activeHongguoPlugin()
                     if (hgPlugin != null) {
@@ -209,30 +218,8 @@ object Catalog {
     }
 
     /** [detail] off the main thread. */
-    suspend fun load(sid: String): HGSeriesDetail {
-        if (TGVideo.isTG(sid) && cachedDetail(sid) == null) {
-            ensureTGPost(sid)
-        }
-        return if (TVBoxId.isTVBox(sid)) runInterruptible(Dispatchers.IO) { detail(sid, web = false) } else withContext(Dispatchers.IO) { detail(sid, web = false) }
-    }
-
-    private suspend fun ensureTGPost(sid: String) {
-        val app = IdjApp.instance
-        val cached = app.tdlib.cachedPost(sid) ?: app.tg.findPost(sid)
-        val td = app.tdlib
-        val canUseTdlib = td.engineAvailable && (td.authState.isReady || td.authState.isStarting || td.hasLocalSession)
-        resolveTGPostIfNeeded(
-            sid = sid,
-            cached = cached,
-            canUseTdlib = canUseTdlib,
-            ensureStarted = {
-                if (!td.authState.isReady && !td.authState.isStarting && td.hasLocalSession) {
-                    runCatching { td.bootstrap() }
-                }
-            },
-            resolveViaTdlib = { s -> runCatching { td.resolvePost(s) }.getOrNull() },
-        )
-    }
+    suspend fun load(sid: String): HGSeriesDetail =
+        if (TVBoxId.isTVBox(sid)) runInterruptible(Dispatchers.IO) { detail(sid, web = false) } else withContext(Dispatchers.IO) { detail(sid, web = false) }
 
     /** Second-pass official web enrichment for Hongguo (cast / tags / rating), mirroring iOS Catalog.enriched. */
     fun enrich(sid: String, base: HGSeriesDetail): HGSeriesDetail? {
@@ -254,19 +241,7 @@ object Catalog {
         isCMS(ep.vid) -> MacCMS.resolve(cmsSite(ep.vid), ep)
         PluginVideo.isPlugin(ep.vid) -> friendly { plugin(ep.vid).resolve(ep) }
         app.iduanju.core.huangguo.HuangguoClient.isHuangguo(ep.vid) -> IdjApp.instance.huangguo.resolve(ep)
-        TGVideo.isTG(ep.vid) -> {
-            val app = IdjApp.instance
-            var cached = app.tdlib.cachedPost(ep.vid) ?: app.tg.findPost(ep.vid)
-            val idx = TGVideo.parseSid(ep.vid)?.mediaIndex ?: -1
-            if (cached?.media?.getOrNull(idx)?.video == null &&
-                app.tdlib.engineAvailable &&
-                (app.tdlib.authState.isReady || app.tdlib.authState.isStarting || app.tdlib.hasLocalSession)
-            ) {
-                runCatching { runBlocking(Dispatchers.IO) { ensureTGPost(ep.vid) } }
-                cached = app.tdlib.cachedPost(ep.vid) ?: app.tg.findPost(ep.vid)
-            }
-            TGVideo.resolve(app.tg.client, ep, cached)
-        }
+        isLegacyTG(ep.vid) -> throw ProviderException.invalid("Telegram 频道已移除，该条目无法播放")
         else -> {
             val hgPlugin = activeHongguoPlugin()
             if (hgPlugin != null) {
@@ -278,17 +253,3 @@ object Catalog {
     }
 }
 
-/** Resolves a TG/TD post via TDLib when the in-memory channel/TD cache has no playable video at [sid]'s media index. */
-internal suspend fun resolveTGPostIfNeeded(
-    sid: String,
-    cached: TGPost?,
-    canUseTdlib: Boolean,
-    ensureStarted: suspend () -> Unit = {},
-    resolveViaTdlib: suspend (String) -> TGPost?,
-): TGPost? {
-    val parsed = TGVideo.parseSid(sid) ?: return cached
-    if (cached?.media?.getOrNull(parsed.mediaIndex)?.video != null) return cached
-    if (!canUseTdlib) return cached
-    ensureStarted()
-    return resolveViaTdlib(sid) ?: cached
-}

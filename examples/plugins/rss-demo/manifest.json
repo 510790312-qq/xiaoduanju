@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "id": "com.example.rssdemo",
+  "name": "RSS 契约示例",
+  "version": "1.0.0",
+  "author": { "name": "iDuanJu" },
+  "description": "用于验证 idj1 RSS 目录、分页、搜索与全文接口",
+  "type": "rss",
+  "adult": false,
+  "minAppVersion": "1.6.50",
+  "entry": "main.js",
+  "permissions": { "http": ["example.com"] },
+  "capabilities": ["feeds", "articles", "article", "search"],
+  "update": { "url": "https://example.com/rss-demo/manifest.json" }
+}

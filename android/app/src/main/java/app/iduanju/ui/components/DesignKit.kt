@@ -63,6 +63,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
@@ -115,7 +116,7 @@ object DS {
 
 // MARK: surfaces
 
-/** `.card`: Yimeng hand-drawn dashed sketch card border + warm/obsidian surface. */
+/** `.card`: 渐变边框（与功能频道胶囊同款纵向渐变）+ warm/obsidian surface. */
 @Composable
 fun Modifier.dsCard(radius: Dp = 20.dp): Modifier {
     val c = IdjThemeColors; val s = RoundedCornerShape(radius)
@@ -127,39 +128,37 @@ fun Modifier.dsCard(radius: Dp = 20.dp): Modifier {
             val sw = 1.15.dp.toPx()
             val cr = radius.toPx()
             drawRoundRect(
-                color = c.cardBorder,
+                brush = gradientBorderBrush(c.cardBorder),
                 topLeft = Offset(sw / 2f, sw / 2f),
                 size = androidx.compose.ui.geometry.Size(size.width - sw, size.height - sw),
                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(cr, cr),
                 style = androidx.compose.ui.graphics.drawscope.Stroke(
                     width = sw,
                     cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                    pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx())),
                 ),
             )
         }
 }
 
-/** Draws a dashed pill outline (Yimeng hand-drawn sketch rim). */
+/** Draws a gradient pill outline（与功能频道胶囊同款；dash/gap 参数保留兼容，不再画虚线）. */
 internal fun Modifier.dashedCapsuleBorder(color: Color, width: Dp = 1.dp, dash: Dp = 5.dp, gap: Dp = 3.5.dp): Modifier =
     this.drawWithContent {
         drawContent()
         val sw = width.toPx()
         val r = size.height / 2f
         drawRoundRect(
-            color = color,
+            brush = gradientBorderBrush(color),
             topLeft = Offset(sw / 2f, sw / 2f),
             size = androidx.compose.ui.geometry.Size(size.width - sw, size.height - sw),
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r),
             style = androidx.compose.ui.graphics.drawscope.Stroke(
                 width = sw,
                 cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(dash.toPx(), gap.toPx())),
             ),
         )
     }
 
-/** Draws Yimeng's organic hand-drawn scribble ellipse around a badge, icon well, or tab item. */
+/** Draws a smooth gradient ellipse around a badge, icon well, or tab item（原手绘曲线椭圆改渐变边框）. */
 internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawScribbleEllipse(
     color: Color,
     strokeWidth: Float,
@@ -175,12 +174,12 @@ internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawScribbleEllips
     for (i in 0..steps) {
         val t = i.toFloat() / steps
         val a = (t * 2.0 * kotlin.math.PI * 1.08 - 0.35)
-        val wob = (1.0 + 0.045 * kotlin.math.sin(a * 3.0 + seed)).toFloat()
+        val wob = 1.0f // seed 保留兼容；不再手绘抖动
         val x = cx + (kotlin.math.cos(a).toFloat() * wob) * rx
         val y = cy + (kotlin.math.sin(a).toFloat() * wob) * ry
         if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
     }
-    drawPath(path, color = color, style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeWidth, cap = androidx.compose.ui.graphics.StrokeCap.Round))
+    drawPath(path, brush = gradientBorderBrush(color), style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeWidth, cap = androidx.compose.ui.graphics.StrokeCap.Round))
 }
 
 @Composable
@@ -406,7 +405,7 @@ fun YMTabIcon(glyph: YMTabGlyph, size: Dp = 21.dp, active: Boolean = false, modi
 /**
  * Floating dock surface: real-time AGSL Liquid Glass on API 33+ when [GlassStylePref.style] == [GlassStyle.LIQUID]
  * and a [GlassBackdropState] is available (explicit or via [LocalGlassBackdrop]); otherwise obsidian/warm-paper
- * translucent surface with signature dashed sketch rim.
+ * translucent surface with gradient rim.
  */
 @Composable
 fun Modifier.ymDockSurface(
@@ -450,13 +449,10 @@ fun Modifier.ymDockSurface(
             translate(sw / 2f, sw / 2f) {
                 drawOutline(
                     outline = outline,
-                    color = rim,
+                    brush = gradientBorderBrush(rim),
                     style = androidx.compose.ui.graphics.drawscope.Stroke(
                         width = sw,
                         cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                        pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(
-                            floatArrayOf(6.dp.toPx(), 4.dp.toPx()),
-                        ),
                     ),
                 )
             }
@@ -465,7 +461,7 @@ fun Modifier.ymDockSurface(
 
 /**
  * Unified Yimeng obsidian/paper control surface for search pills, nav circles, toolbar capsules and heart buttons.
- * Matches iOS `YMControlSurface`: crisp deep-ink translucency + signature dashed sketch rim (zero muddy grey fog).
+ * Matches iOS `YMControlSurface`: crisp deep-ink translucency + gradient rim (zero muddy grey fog).
  */
 @Composable
 fun Modifier.ymControlSurface(
@@ -500,7 +496,7 @@ fun Modifier.ymControlSurface(
         .ymDashedRim(shape, rim, strokeWidth = 1.dp, dashOn = 5.5.dp, dashOff = 3.8.dp)
 }
 
-/** Draws an inset dashed sketch border along any Compose [Shape]. */
+/** Draws an inset gradient border along any Compose [Shape]（原虚线手绘边框改渐变；dash 参数保留兼容）. */
 fun Modifier.ymDashedRim(
     shape: Shape,
     color: Color,
@@ -518,13 +514,10 @@ fun Modifier.ymDashedRim(
     translate(sw / 2f, sw / 2f) {
         drawOutline(
             outline = outline,
-            color = color,
+            brush = gradientBorderBrush(color),
             style = androidx.compose.ui.graphics.drawscope.Stroke(
                 width = sw,
                 cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(
-                    floatArrayOf(dashOn.toPx(), dashOff.toPx()),
-                ),
             ),
         )
     }
@@ -540,7 +533,7 @@ fun Modifier.dsBar(radius: Dp, haze: HazeState? = null): Modifier {
         .clip(s)
         .then(if (blur) Modifier.hazeEffect(haze!!, HazeStyle(c.bar, emptyList(), 22.dp, noiseFactor = 0f)) else Modifier.background(c.sheet.copy(alpha = 0.94f)))
         .background(if (blur) Color.Transparent else c.bar)
-        .border(1.dp, c.glassBorder, s)
+        .border(1.dp, gradientBorderBrush(c.glassBorder), s)
 }
 
 /** Pinned header: page colour 80 % over blur + bottom hairline; fades in with [on]. */
@@ -751,9 +744,9 @@ fun ToneChip(title: String, on: Boolean, neutral: Boolean = false, small: Boolea
     Row(Modifier
         .graphicsLayer { alpha = if (enabled) 1f else 0.38f }
         .clip(CircleShape).background(fill)
-        .then(if (on) Modifier.border(0.9.dp, borderCol, CircleShape) else Modifier.dashedCapsuleBorder(c.hairline, width = 0.9.dp, dash = 4.5.dp, gap = 3.5.dp))
+        .then(if (on) Modifier.border(0.9.dp, gradientBorderBrush(borderCol), CircleShape) else Modifier.dashedCapsuleBorder(c.hairline, width = 0.9.dp, dash = 4.5.dp, gap = 3.5.dp))
         .pressClick(0.97f, enabled, onClick = onClick)
-        .semantics { selected = on }
+        .semantics { selected = on; contentDescription = title + (count?.let { " $it" } ?: "") }
         .testTag("chip.$title")
         .heightIn(min = if (small) 28.dp else 32.dp).padding(horizontal = if (small) 12.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -901,7 +894,7 @@ fun <T> SlidingChipRow(
                             .height(with(density) { target.height.toDp() })
                             .then(thumbMod)
                             // 「全部」keeps ToneChip's neutral meaning: no accent rim, other picks keep it.
-                            .border(0.9.dp, accentRim, CircleShape),
+                            .border(0.9.dp, gradientBorderBrush(accentRim), CircleShape),
                     )
                 }
                 Row(Modifier.selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
@@ -965,7 +958,7 @@ fun RoundIconButton(icon: ImageVector, label: String, tone: Tone = Tone.Glass, s
     val bg = when (tone) { Tone.Accent -> c.accentSoft; Tone.Overlay -> Color.Black.copy(0.30f); Tone.Glass -> c.glass }
     val fg = when (tone) { Tone.Accent -> c.accent; Tone.Overlay -> Color.White; Tone.Glass -> c.text }
     val br = when (tone) { Tone.Accent -> Color.Transparent; Tone.Overlay -> Color.White.copy(0.16f); Tone.Glass -> c.hairline }
-    Box(Modifier.size(size).clip(CircleShape).background(bg).border(1.dp, br, CircleShape).pressClick(label = label, onClick = onClick),
+    Box(Modifier.size(size).clip(CircleShape).background(bg).border(1.dp, gradientBorderBrush(br), CircleShape).pressClick(label = label, onClick = onClick),
         contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(18.dp), tint = fg) }
 }
 
@@ -977,7 +970,7 @@ fun BackButton(tone: Tone = Tone.Glass, onClick: () -> Unit) =
 @Composable
 fun CapsuleButton(title: String, icon: ImageVector? = null, trailing: ImageVector? = null, onClick: () -> Unit) {
     val c = IdjThemeColors
-    Row(Modifier.height(36.dp).clip(CircleShape).background(c.glass).border(1.dp, c.hairline, CircleShape).pressClick(label = title, onClick = onClick)
+    Row(Modifier.height(36.dp).clip(CircleShape).background(c.glass).border(1.dp, gradientBorderBrush(c.hairline), CircleShape).pressClick(label = title, onClick = onClick)
         .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         if (icon != null) Icon(icon, null, Modifier.size(16.dp), tint = c.secondary)
         Text(title, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp))
@@ -1000,7 +993,7 @@ fun PillButton(title: String, modifier: Modifier = Modifier, icon: ImageVector? 
     val fg = when (tone) { PillTone.Accent -> c.onAccent; PillTone.Ink -> c.bg; PillTone.White -> Color(0xFF0A0A0C); PillTone.Play -> c.onAccent }
     val fill = if (tone == PillTone.Play && c.dark) Modifier
         .clip(CircleShape).background(playGradient(c.accent))
-        .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+        .border(1.dp, gradientBorderBrush(Color.White.copy(alpha = 0.25f)), CircleShape)
     else Modifier.clip(CircleShape).background(bg)
     Row(modifier.height(height ?: if (small) 32.dp else 48.dp).then(fill).pressClick(0.98f, enabled, title, onClick)
         .padding(horizontal = if (small) 14.dp else 22.dp), verticalAlignment = Alignment.CenterVertically,
@@ -1050,7 +1043,7 @@ fun SectionHeader2(title: String, note: String? = null, inset: Dp = 16.dp, modif
     Row(modifier.fillMaxWidth().padding(horizontal = inset), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         DoodleSparkle(c.accent, size = 11.dp)
         Column {
-            Text(title, color = c.text, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
+            Text(title, color = c.text, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.semantics { heading() })
             androidx.compose.foundation.Canvas(Modifier.size(24.dp, 4.dp)) {
                 val p = androidx.compose.ui.graphics.Path().apply {
                     moveTo(1f, size.height * 0.7f)

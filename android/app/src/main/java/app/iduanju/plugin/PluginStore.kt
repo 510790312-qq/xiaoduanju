@@ -28,6 +28,13 @@ class PluginStore(private val ctx: Context,
         val enabled: Boolean,
         val origin: String,
         val extraDomains: List<String> = emptyList(),
+        /** Consecutive E_TIMEOUT/E_MEMORY failures (iOS `InstalledPlugin.failures`); reset on success / reinstall / manual re-enable. */
+        val failures: Int = 0,
+        /** Set when [failures] reaches 3 and the plugin is auto-disabled (iOS `disabledReason`). */
+        val disabledReason: String? = null,
+        /** U21: 首次安装带签名插件时固定下来的作者公钥（base64 32 字节裸公钥，对标 iOS
+         * `InstalledPlugin.publicKey` / `signedBy`）。null = 未签名插件（列表标注「未签名」）。 */
+        val signedBy: String? = null,
     ) {
         fun toJSON() = JSONObject()
             .put("id", id)
@@ -39,6 +46,9 @@ class PluginStore(private val ctx: Context,
             .put("origin", origin)
             .apply {
                 if (extraDomains.isNotEmpty()) put("extraDomains", JSONArray(extraDomains))
+                if (failures > 0) put("failures", failures)
+                if (disabledReason != null) put("disabledReason", disabledReason)
+                if (signedBy != null) put("signedBy", signedBy)
             }
         companion object {
             fun of(o: JSONObject): Installed {
@@ -57,6 +67,9 @@ class PluginStore(private val ctx: Context,
                     enabled = o.optBoolean("enabled", true),
                     origin = o.optString("origin"),
                     extraDomains = extra,
+                    failures = o.optInt("failures", 0),
+                    disabledReason = o.optString("disabledReason").takeIf { it.isNotEmpty() },
+                    signedBy = o.optString("signedBy").takeIf { it.isNotEmpty() },
                 )
             }
         }
@@ -184,23 +197,61 @@ class PluginStore(private val ctx: Context,
         synchronized(logs) { logs.remove(id) }
     }
 
-    /** Validates + test-loads in a fresh engine before saving (a broken plugin never gets installed). */
-    fun install(text: String, origin: String = "manual"): Installed {
+    /** iOS `PendingInstall` (PluginStore.swift:39-48): a validated bundle waiting for the user to
+     * confirm a permission change (if any) before it is written to disk. */
+    data class PendingInstall(
+        val bundle: PluginBundle,
+        val text: String,
+        val existing: Installed?,
+        val diff: PluginPermissionDiff?,
+        /** U21: 校验通过后要固定下来的作者公钥；无签名插件为 null（不 pin，列表标注「未签名」）。 */
+        val signedBy: String?,
+    )
+
+    /** Thrown by [install] when the update asks for new permissions; the UI shows [pending].diff
+     * and re-runs the install with `confirmPermissionChange=true`, or calls [commitInstall]. */
+    class PluginPermissionChangeException(val pending: PendingInstall, val origin: String) :
+        PluginException("E_INSTALL_PERMISSION", pending.diff?.describe() ?: "插件权限有变更")
+
+    /** iOS `PluginStore.validate` (PluginStore.swift:690-704): manifest problems (via
+     * [PluginBundle.parse], 含 U21 文件哈希比对）→ downgrade rejection → U21 Ed25519 安装验签
+     * （TOFU pin + 签名验证，在探针执行脚本之前）→ offline syntax check in a throw-away sandbox
+     * with neutered permissions → required exports → permission diff vs the installed manifest.
+     * Does not write anything to disk. */
+    fun prepareInstall(text: String): PendingInstall {
         val b = PluginBundle.parse(text)
-        val dir = File(root, b.manifest.id)
-        val probe = PluginInstance(b, PluginHost(b.manifest, dir, log = { log(b.manifest.id, it) }), ::QuickJSEngine)
+        val m = b.manifest
+        val existing = plugins.firstOrNull { it.id == m.id }
+        PluginInstallValidation.downgradeError(m.version, existing?.version)?.let { throw PluginException("E_INSTALL", it) }
+        // U21: 验签接在降级拒绝之后、探针之前——被篡改的包不执行任何代码。无签名插件放行
+        // （返回 null，不 pin）；已 pin 的插件收到未签名更新或换公钥/坏签名时抛错。
+        val signedBy = PluginSignature.verifyForInstall(b, existing?.signedBy)
+        // iOS syntaxCheck: load the script in a throw-away sandbox whose manifest allows nothing
+        // (http=["offline.invalid"], no media, no CF/storage/login) so top-level code cannot phone
+        // home; a syntax error throws here and the plugin is never installed.
+        val neutered = m.copy(http = listOf("offline.invalid"), media = emptyList(), cloudflare = false, storage = false, login = false)
+        val dir = File(root, m.id)
+        val probe = PluginInstance(b.copy(manifest = neutered), PluginHost(neutered, dir, log = { log(m.id, it) }), ::QuickJSEngine)
         try {
-            val missing = b.manifest.type?.required.orEmpty().filterNot { probe.has(it) }
+            val missing = m.type?.required.orEmpty().filterNot { probe.has(it) }
             if (missing.isNotEmpty()) {
                 throw PluginException("E_INSTALL", "脚本缺少必需导出函数：${missing.joinToString("、")}")
             }
         } finally {
             probe.close()
         }
-        dir.mkdirs(); File(dir, "bundle.idjplugin").writeText(text)
+        val diff = existing?.let { manifest(m.id)?.let { old -> PluginPermissionDiff.between(old, m) } }
+        return PendingInstall(b, text, existing, diff, signedBy)
+    }
+
+    /** Applies a validated [PendingInstall] (writes the bundle, refreshes the index/caches). */
+    fun commitInstall(pending: PendingInstall, origin: String = "manual"): Installed {
+        val b = pending.bundle
+        val m = b.manifest
+        val dir = File(root, m.id)
+        dir.mkdirs(); File(dir, "bundle.idjplugin").writeText(pending.text)
         synchronized(live) { live.remove(b.manifest.id)?.inst?.close() }
         refreshDanmakuCap(b.manifest.id, b)
-        val m = b.manifest
         var rec: Installed? = null
         onMainSync {
             val prev = plugins.firstOrNull { it.id == m.id }
@@ -213,6 +264,12 @@ class PluginStore(private val ctx: Context,
                 enabled = prev?.enabled ?: true,
                 origin = origin,
                 extraDomains = prev?.extraDomains.orEmpty(),
+                // iOS PluginStore.commit: reinstall resets the watchdog (failures / disabledReason).
+                failures = 0,
+                disabledReason = null,
+                // U21: 新包带签名则固定其公钥；无签名且此前未 pin 时保持 null（列表标注「未签名」）。
+                // 已 pin 的插件收到无签名更新时 prepareInstall 已抛错，不会走到这里。
+                signedBy = pending.signedBy ?: prev?.signedBy,
             )
             extraDomainsCache[m.id] = r.extraDomains
             val i = plugins.indexOfFirst { it.id == m.id }
@@ -226,11 +283,27 @@ class PluginStore(private val ctx: Context,
             rec = r
         }
         log(m.id, "✓ 已安装 ${m.name} ${m.version}")
+        if (pending.signedBy == null) {
+            log(m.id, "⚠︎ 该插件未签名（未固定签名公钥）；插件列表会标注「未签名」")
+        }
         return rec!!
+    }
+
+    /** Validates + test-loads in a fresh engine before saving (a broken plugin never gets installed).
+     * When the update asks for new permissions ([PluginPermissionDiff.needsConsent]) and
+     * [confirmPermissionChange] is false, throws [PluginPermissionChangeException] instead of
+     * installing; the UI shows the diff and confirms. */
+    fun install(text: String, origin: String = "manual", confirmPermissionChange: Boolean = false): Installed {
+        val pending = prepareInstall(text)
+        if (pending.diff?.needsConsent == true && !confirmPermissionChange) {
+            throw PluginPermissionChangeException(pending, origin)
+        }
+        return commitInstall(pending, origin)
     }
 
     fun remove(id: String) {
         synchronized(live) { live.remove(id)?.inst?.close() }
+        PluginCfSolver.removeStore(id)
         danmakuCaps.remove(id)
         manifestCache.remove(id)
         capsCache.remove(id)
@@ -248,10 +321,15 @@ class PluginStore(private val ctx: Context,
             app.iduanju.ui.profile.invalidateActorRanking()
         }
         runCatching { app.iduanju.IdjApp.instance.pluginAccounts.onPluginRemoved(id) }
+        runCatching { app.iduanju.IdjApp.instance.toolStore.clearPlugin(id) }
+        runCatching { app.iduanju.IdjApp.instance.toolFiles.clearPlugin(id) }
+        runCatching { app.iduanju.tool.WebToolSessions.clearPlugin(id) }
+        runCatching { app.iduanju.IdjApp.instance.toolStreams.clearPlugin(id) }
     }
 
     fun clearData(id: String) {
         synchronized(live) { live.remove(id)?.inst?.close() }
+        PluginCfSolver.removeStore(id)
         val dir = File(root, id)
         runCatching { File(dir, "cookies.json").delete() }
         runCatching { File(dir, "storage.json").delete() }
@@ -264,7 +342,11 @@ class PluginStore(private val ctx: Context,
             app.iduanju.ui.profile.invalidateActorRanking()
         }
         runCatching { app.iduanju.IdjApp.instance.pluginAccounts.onPluginDataCleared(id) }
-        log(id, "已清除 cookie 与插件存储")
+        runCatching { app.iduanju.IdjApp.instance.toolStore.clearPlugin(id) }
+        runCatching { app.iduanju.IdjApp.instance.toolFiles.clearPlugin(id) }
+        runCatching { app.iduanju.tool.WebToolSessions.clearPlugin(id) }
+        runCatching { app.iduanju.IdjApp.instance.toolStreams.clearPlugin(id) }
+        log(id, "已清除 cookie、插件存储与工具状态")
     }
 
     fun clearCookies(id: String) {
@@ -388,11 +470,44 @@ class PluginStore(private val ctx: Context,
         return pairs.size
     }
 
+    /** iOS PluginStore.recordOutcome (PluginStore.swift:316-330): 3 consecutive E_TIMEOUT/E_MEMORY
+     * calls → auto-disable + persist; any other outcome resets the failure count. Called from the
+     * [PluginInstance] outcome callback wired in [video]. */
+    fun recordOutcome(id: String, error: PluginException?) {
+        var disabledNow = false
+        onMainSync {
+            val i = plugins.indexOfFirst { it.id == id }
+            if (i < 0) return@onMainSync
+            val cur = plugins[i]
+            val tracker = PluginFailureTracker(cur.failures)
+            val disabled = tracker.record(error)
+            if (tracker.failures == cur.failures) return@onMainSync // success with an already-clean count
+            if (disabled) {
+                plugins[i] = cur.copy(
+                    failures = tracker.failures,
+                    enabled = false,
+                    disabledReason = "连续 ${tracker.failures} 次超时或内存超限，已自动停用",
+                )
+                disabledNow = true
+            } else {
+                plugins[i] = cur.copy(failures = tracker.failures)
+            }
+            save()
+        }
+        if (disabledNow) {
+            synchronized(live) { live.remove(id)?.inst?.close() }
+            log(id, "⛔︎ 连续 3 次超时/内存超限，已自动停用")
+            app.iduanju.data.Catalog.invalidatePlugin(id)
+            app.iduanju.ui.profile.invalidateActorRanking()
+        }
+    }
+
     fun setEnabled(id: String, on: Boolean) {
         onMainSync {
             val i = plugins.indexOfFirst { it.id == id }
             if (i >= 0) {
-                plugins[i] = plugins[i].copy(enabled = on)
+                // iOS PluginStore.setEnabled: re-enabling clears the watchdog (failures / disabledReason).
+                plugins[i] = plugins[i].copy(enabled = on, failures = if (on) 0 else plugins[i].failures, disabledReason = if (on) null else plugins[i].disabledReason)
                 save()
                 app.iduanju.data.Catalog.invalidatePlugin(id)
                 app.iduanju.ui.profile.invalidateActorRanking()
@@ -406,8 +521,9 @@ class PluginStore(private val ctx: Context,
         onMainSync {
             for (i in plugins.indices) {
                 val p = plugins[i]
-                if (p.id in ids && p.enabled != on) {
-                    plugins[i] = p.copy(enabled = on)
+                if (p.id in ids && (p.enabled != on || (on && (p.failures != 0 || p.disabledReason != null)))) {
+                    // iOS PluginStore.setEnabledBatch: re-enabling clears the watchdog.
+                    plugins[i] = p.copy(enabled = on, failures = if (on) 0 else p.failures, disabledReason = if (on) null else p.disabledReason)
                     app.iduanju.data.Catalog.invalidatePlugin(p.id)
                     changed++
                 }
@@ -451,6 +567,10 @@ class PluginStore(private val ctx: Context,
         }
         for (id in ids) {
             runCatching { app.iduanju.IdjApp.instance.pluginAccounts.onPluginRemoved(id) }
+            runCatching { app.iduanju.IdjApp.instance.toolStore.clearPlugin(id) }
+            runCatching { app.iduanju.IdjApp.instance.toolFiles.clearPlugin(id) }
+            runCatching { app.iduanju.tool.WebToolSessions.clearPlugin(id) }
+            runCatching { app.iduanju.IdjApp.instance.toolStreams.clearPlugin(id) }
         }
         return removed
     }
@@ -509,11 +629,31 @@ class PluginStore(private val ctx: Context,
     /** Loaded video/shortdrama/live provider (lazily creates the QuickJS instance on the caller's IO thread). */
     fun video(id: String): PluginVideo = synchronized(live) {
         live[id]?.takeIf { it.inst.broken == null }?.let { return it }
+        // iOS PluginRuntime.instance: a disabled plugin (incl. watchdog auto-disable) cannot load.
+        val rec = plugins.firstOrNull { it.id == id }
+        if (rec?.enabled == false) throw PluginException("E_UNSUPPORTED", "插件已停用" + (rec.disabledReason?.let { "：$it" } ?: ""))
         val text = File(root, "$id/bundle.idjplugin").takeIf { it.exists() }?.readText() ?: throw PluginException("E_INTERNAL", "插件未安装")
         val b = PluginBundle.parse(text)
         refreshDanmakuCap(id, b)
         val initialExtra = extraDomains(id)
         val host = PluginHost(b.manifest, File(root, id), extraDomains = initialExtra, log = { log(id, it) }).apply {
+            onCfAutoSolve = { url ->
+                // U13: hidden-WebView auto-solve (iOS PluginCF.solveBlocking). Only cookies for
+                // allow-listed hosts are imported — the per-plugin isolation boundary, since
+                // Android's CookieManager is process-global (see PluginCfSolver).
+                val res = PluginCfSolver.solveBlocking(ctx.applicationContext, id, url) { h -> allowsDomain(h) }
+                if (res.ok) {
+                    for ((u, raw) in res.cookiesByUrl) {
+                        if (allowed(u) && raw.isNotBlank()) importCookies(u, raw)
+                    }
+                    if (res.ua.isNotBlank()) learnedUA = res.ua
+                    log(id, "☁︎ 后台验证通过 · 同步 ${res.cookiesByUrl.size} 个地址的 cookie")
+                    true
+                } else false
+            }
+            onCfFetch = { url ->
+                PluginCfSolver.fetchBlocking(ctx.applicationContext, id, url) { h -> allowsDomain(h) }
+            }
             onVerifyRequired = { url ->
                 val probeUrls = authorizedCookieProbeUrls(id)
                 app.iduanju.ui.components.SiteVerifyHost.requestUserVerificationBlocking(
@@ -528,6 +668,8 @@ class PluginStore(private val ctx: Context,
                 ) { rawCookies, ua ->
                     importCookies(url, rawCookies)
                     if (ua.isNotBlank()) learnedUA = ua
+                    // Explicit manual verify clears the auto-solve 30 s back-off (iOS resetCooldown).
+                    PluginCfSolver.resetCooldown(id)
                 }
             }
             onDomainPermissionRequired = { reqHost ->
@@ -543,12 +685,17 @@ class PluginStore(private val ctx: Context,
                 )
             }
         }
-        val v = PluginVideo(PluginInstance(b, host, ::QuickJSEngine), extraDomains = initialExtra)
+        val v = PluginVideo(PluginInstance(b, host, ::QuickJSEngine, onOutcome = { e -> recordOutcome(id, e) }), extraDomains = initialExtra)
         live[id] = v; v
     }
 
     /** Novel plugin runtime (shares the QuickJS instance with [video]) — idj1 `type: "novel"`. */
     fun novel(id: String): PluginNovel = PluginNovel(video(id).inst)
+
+    fun rss(id: String): app.iduanju.core.rss.RssPlugin = app.iduanju.core.rss.RssPlugin(video(id).inst)
+
+    fun rssPlugins(adultUnlocked: Boolean = false): List<Installed> =
+        visible(adultUnlocked).filter { it.type == "rss" }
 
     /** Enabled `type: "novel"` plugins, optionally filtered by a declared capability (e.g. `accountBookshelf`). */
     fun novelPlugins(adultUnlocked: Boolean = false, capability: String? = null): List<Installed> =
@@ -747,6 +894,10 @@ class PluginStore(private val ctx: Context,
             // type: "novel" (SPEC_ZH §6.6)
             "chapters", "content", "contentBatch", "reviews", "paragraphComments", "audioPlay",
             "accountBookshelf", "accountSetBookshelf", "accountReportNovelProgress",
+            // type: "rss" (SPEC_ZH §6.7)
+            "feeds", "articles", "article", "refresh", "setRead", "setStarred", "setReadLater",
+            // type: "tool" (SPEC_ZH §6.8)
+            "catalog", "view", "action", "task",
         )
         private val http: okhttp3.OkHttpClient get() = app.iduanju.core.plugin.PluginInstallHttp.client
 

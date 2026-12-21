@@ -1,5 +1,9 @@
 package app.iduanju.ui.profile
 
+import app.iduanju.ui.components.gradientTextFieldColors
+
+import app.iduanju.ui.components.gradientFieldBorder
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -119,7 +123,6 @@ private fun WordField(count: Int, value: String, onChange: (String) -> Unit) {
             onValueChange = onChange,
             placeholder = { Text("每行一个词", fontSize = 13.sp) },
             textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 132.dp, max = 260.dp),
-        )
+            modifier = Modifier.fillMaxWidth().heightIn(min = 132.dp, max = 260.dp).gradientFieldBorder(), colors = gradientTextFieldColors(),)
     }
 }

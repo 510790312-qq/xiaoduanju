@@ -979,9 +979,64 @@ struct JSVideoProvider: SiteProvider {
         return !NetGuard.resolvesToBlocked(host)
     }
 
+    static func validatedPublicPlaybackURL(_ raw: String) async -> URL? {
+        guard let url = URL(string: raw), let host = url.host, url.scheme == "https",
+              url.user == nil, url.password == nil, (url.port == nil || url.port == 443) else {
+            return nil
+        }
+        let cleanHost = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        let blocked: Bool
+        if NetGuard.isIPLiteral(host) {
+            blocked = NetGuard.isBlockedIP(cleanHost)
+        } else {
+            blocked = await Task.detached { NetGuard.resolvesToBlocked(host) }.value
+        }
+        return blocked ? nil : url
+    }
+
+    private static func subtitleDisplayName(name: String, lang: String, format: String) -> String {
+        if !name.isEmpty { return name }
+        let base: String = switch lang.lowercased() {
+        case "zh", "zh-cn", "zh-hans", "chi", "zho": "简体中文"
+        case "zh-tw", "zh-hant", "zh-hk": "繁体中文"
+        case "en", "en-us", "eng": "English"
+        case "ja", "jpn": "日本語"
+        case "ko", "kor": "한국어"
+        default: lang.isEmpty ? "外挂字幕" : lang
+        }
+        return format.isEmpty ? base : "\(base) (\(format.uppercased()))"
+    }
+
+    private static func parseSubtitles(_ raw: Any?, defaultHeaders: [String: String], pluginID: String) async -> [HGSubtitle] {
+        guard let list = raw as? [[String: Any]], !list.isEmpty else { return [] }
+        var out: [HGSubtitle] = []
+        for item in list.prefix(20) {
+            let u = PluginOut.url(item["url"])
+            guard let url = await validatedPublicPlaybackURL(u) else {
+                PluginLog.add(pluginID, "✕ 丢弃非公网 HTTPS 的字幕地址 \(URL(string: u)?.host ?? u.prefix(40).description)")
+                continue
+            }
+            let lang = PluginOut.s(item["lang"], max: 24).nilIfEmpty ?? PluginOut.s(item["language"], max: 24).nilIfEmpty
+            let rawFmt = PluginOut.s(item["format"], max: 16).lowercased()
+            let extFmt = ["vtt", "srt", "ass", "ssa"].contains(url.pathExtension.lowercased()) ? url.pathExtension.lowercased() : ""
+            let fmt = rawFmt.isEmpty ? extFmt : rawFmt
+            let rawName = PluginOut.s(item["name"], max: 60).nilIfEmpty
+                ?? PluginOut.s(item["label"], max: 60).nilIfEmpty
+                ?? PluginOut.s(item["title"], max: 60).nilIfEmpty
+                ?? ""
+            let name = subtitleDisplayName(name: rawName, lang: lang ?? "", format: fmt)
+            var hdrs = defaultHeaders
+            for (k, v) in PluginOut.headers(item["headers"]) { hdrs[k] = v }
+            out.append(HGSubtitle(name: name, url: u, language: lang, format: fmt.nilIfEmpty, headers: hdrs))
+        }
+        return PluginOut.unique(out) { $0.url }
+    }
+
     func resolve(_ s: HGSeries, _ ep: HGEpisode) async throws -> HGResolvedVideo {
         let o = try await PluginRuntime.call(pluginID, "play", ["line": ep.page ?? "", "episodeId": ep.vid, "id": s.seriesId]) as? [String: Any] ?? [:]
         guard let rec = PluginStore.snapshot(pluginID) else { throw ProviderError.invalid("插件未安装") }
+        let defaultUA = rec.learnedUA ?? PluginHostContext.defaultUA
+        let topSubtitles = await Self.parseSubtitles(o["subtitles"], defaultHeaders: ["User-Agent": defaultUA], pluginID: pluginID)
         let rawStreams: [[String: Any]] = {
             if let list = o["streams"] as? [[String: Any]], !list.isEmpty { return list }
             if !PluginOut.url(o["url"]).isEmpty { return [o] }
@@ -993,18 +1048,11 @@ struct JSVideoProvider: SiteProvider {
             // Session-authorized playback URLs: allow any public HTTPS-443 CDN host (including public
             // IP-literal nodes with valid IP TLS certs) while enforcing strict scheme/port/credential/
             // non-private-IP/public-DNS SSRF guards.
-            guard let url = URL(string: u), let host = url.host, url.scheme == "https", url.user == nil, url.password == nil, (url.port == nil || url.port == 443) else {
-                PluginLog.add(pluginID, "✕ 丢弃非公网 HTTPS 的流地址 \(URL(string: u)?.host ?? u.prefix(40).description)")
+            guard let url = await Self.validatedPublicPlaybackURL(u) else {
+                PluginLog.add(pluginID, "✕ 丢弃非公网 HTTPS / 内网的流地址 \(URL(string: u)?.host ?? u.prefix(40).description)")
                 continue
             }
-            let cleanHost = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-            let blocked: Bool
-            if NetGuard.isIPLiteral(host) {
-                blocked = NetGuard.isBlockedIP(cleanHost)
-            } else {
-                blocked = await Task.detached { NetGuard.resolvesToBlocked(host) }.value
-            }
-            if blocked { PluginLog.add(pluginID,"✕ 丢弃解析到内网的媒体地址");continue }
+            let host = url.host ?? ""
             let rawFmt = PluginOut.s(st["format"], max: 32).lowercased()
             let urlContainer = MediaContainer.from(url: url)
             let fmt = rawFmt.isEmpty ? (urlContainer == .hls ? "hls" : (urlContainer == .mp4 ? "mp4" : "")) : rawFmt
@@ -1028,7 +1076,7 @@ struct JSVideoProvider: SiteProvider {
                 return key.isEmpty ? .mp4Clear : .mp4Cenc
             }()
             var h = PluginOut.headers(st["headers"])
-            if h["User-Agent"] == nil { h["User-Agent"] = rec.learnedUA ?? PluginHostContext.defaultUA }
+            if h["User-Agent"] == nil { h["User-Agent"] = defaultUA }
             let mimeHint: String? = {
                 if fmt == "hls" || fmt == "m3u8" || inlineManifest != nil { return "application/x-mpegURL" }
                 if fmt == "mp4" { return "video/mp4" }
@@ -1038,8 +1086,10 @@ struct JSVideoProvider: SiteProvider {
                 if !fmt.isEmpty && fmt != "cenc" { return fmt }
                 return nil
             }()
+            let streamSubtitles = await Self.parseSubtitles(st["subtitles"], defaultHeaders: h, pluginID: pluginID)
+            let mergedSubtitles = PluginOut.unique(streamSubtitles + topSubtitles) { $0.url }
             streams.append(HGStream(streamId: "p\(i)", quality: PluginOut.s(st["name"], max: 40).nonEmptyOr(host), url: u, key: key,
-                                    kind: kind, headers: h, format: mimeHint, hlsManifest: inlineManifest))
+                                    kind: kind, headers: h, subtitles: mergedSubtitles, format: mimeHint, hlsManifest: inlineManifest))
         }
         guard let first = streams.first else { throw ProviderError.upstream("插件没有返回可播放的公网 HTTPS 地址") }
         let danmakuURL = PluginDanmaku.capturePlayDanmaku(
@@ -1322,8 +1372,7 @@ final class PluginAccountManager: ObservableObject {
                     cloudFavs.append((series, Int64(updMs)))
                 }
                 if !cloudFavs.isEmpty {
-                    LibraryStore.shared.mergeCloudFavorites(cloudFavs)
-                    syncedFav = cloudFavs.count
+                    syncedFav = LibraryStore.shared.mergeCloudFavorites(cloudFavs, restoreCleared: force)
                 }
             } catch {
                 if firstErr == nil { firstErr = error.localizedDescription }
@@ -1357,6 +1406,19 @@ final class PluginAccountManager: ObservableObject {
             lastSyncNote[pluginID] = "同步未生效：\(err)"
         } else if force {
             lastSyncNote[pluginID] = "已是最新状态"
+        }
+    }
+
+    /// Pulls cloud history & favorites for all logged-in account plugins (throttled unless `force == true`).
+    func syncAllLoggedIn(force: Bool = false) async {
+        let ids = profiles.keys.sorted()
+        for pid in ids where isLoggedIn(pid) {
+            let supports = PluginRuntime.supportsCapability(pid, "accountFavorites")
+                || PluginRuntime.supportsCapability(pid, "accountHistory")
+                || PluginRuntime.supportsCapability(pid, "account")
+            if supports {
+                await syncAccount(pid, force: force)
+            }
         }
     }
 

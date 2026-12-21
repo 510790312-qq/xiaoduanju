@@ -1,5 +1,7 @@
 package app.iduanju.ui.player
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -138,7 +140,7 @@ internal fun BoxScope.TranslateOverlay(translate: TranslateController, dims: Pla
                 Column(
                     Modifier.clip(RoundedCornerShape(12.dp))
                         .background(Color.Black.copy(translate.bgAlpha))
-                        .border(0.5.dp, Color.White.copy(0.10f + translate.bgAlpha * 0.08f), RoundedCornerShape(12.dp))
+                        .border(0.5.dp, gradientBorderBrush(Color.White.copy(0.10f + translate.bgAlpha * 0.08f)), RoundedCornerShape(12.dp))
                         .padding(horizontal = 14.dp, vertical = 8.dp)
                         .semantics { liveRegion = LiveRegionMode.Polite },
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -166,7 +168,7 @@ internal fun BoxScope.TranslateOverlay(translate: TranslateController, dims: Pla
                 Spacer(Modifier.height(8.dp))
                 Row(
                     Modifier.clip(CircleShape).background(Color(0xFF181A20).copy(0.88f))
-                        .border(0.5.dp, Color.White.copy(0.10f), CircleShape)
+                        .border(0.5.dp, gradientBorderBrush(Color.White.copy(0.10f)), CircleShape)
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

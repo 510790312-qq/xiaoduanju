@@ -1,5 +1,7 @@
 package app.iduanju.ui.tv.components
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -195,7 +197,7 @@ private fun TvSideSheet(spec: TvOverlaySpec, modifier: Modifier) {
         modifier.fillMaxHeight().width(SideSheetWidth)
             .pointerInput(Unit) { detectTapGestures {} }
             .verticalScroll(rememberScrollState())
-            .background(SheetBackground, sheetShape).border(1.dp, IdjThemeColors.glassBorder, sheetShape)
+            .background(SheetBackground, sheetShape).border(1.dp, gradientBorderBrush(IdjThemeColors.glassBorder), sheetShape)
             .padding(horizontal = TvDimens.spaceXl, vertical = TvDimens.safeY),
         verticalArrangement = Arrangement.spacedBy(TvDimens.spaceLg),
     ) {
@@ -210,7 +212,7 @@ private fun TvCenterSheet(spec: TvOverlaySpec, modifier: Modifier) {
         modifier.width(spec.centerWidth ?: CenterSheetWidth)
             .pointerInput(Unit) { detectTapGestures {} }
             .background(SheetBackground, RoundedCornerShape(TvDimens.sheetRadius))
-            .border(1.dp, IdjThemeColors.glassBorder, RoundedCornerShape(TvDimens.sheetRadius))
+            .border(1.dp, gradientBorderBrush(IdjThemeColors.glassBorder), RoundedCornerShape(TvDimens.sheetRadius))
             .padding(TvDimens.spaceXl),
         verticalArrangement = Arrangement.spacedBy(TvDimens.spaceLg),
     ) {

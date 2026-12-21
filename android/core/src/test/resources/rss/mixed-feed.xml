@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:media="http://search.yahoo.com/mrss/">
+  <channel>
+    <title>示例频道</title>
+    <link>https://example.com/</link>
+    <description>测试频道</description>
+    <item>
+      <guid>guide-1</guid>
+      <title>第一篇文章</title>
+      <link>https://example.com/articles/1</link>
+      <author>作者甲</author>
+      <pubDate>Tue, 14 Nov 2023 22:13:20 GMT</pubDate>
+      <description><![CDATA[<p>第一篇摘要</p>]]></description>
+      <content:encoded><![CDATA[<p><strong>完整正文</strong></p>]]></content:encoded>
+      <media:thumbnail url="/cover.jpg" />
+    </item>
+    <item>
+      <guid>guide-2</guid>
+      <title>第二篇文章</title>
+      <link>/articles/2</link>
+      <pubDate>not-a-date</pubDate>
+      <description>第二篇摘要</description>
+    </item>
+  </channel>
+</rss>

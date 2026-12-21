@@ -2,6 +2,8 @@
 
 package app.iduanju.ui.player
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -46,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.selected
@@ -173,7 +176,7 @@ private fun PanelLabel(text: String) =
 internal fun PanelRow(title: String, detail: String, on: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val pc = IdjDarkColors
     Row(Modifier.fillMaxWidth().heightIn(min = 46.dp).clip(RoundedCornerShape(12.dp)).background(if (on) pc.accentSoft else Color.Transparent)
-        .pressClick(0.98f, enabled = enabled, onClick = onClick).semantics { selected = on }.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        .pressClick(0.98f, enabled = enabled, onClick = onClick).semantics { selected = on; contentDescription = title + if (detail.isNotEmpty()) " $detail" else "" }.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, color = if (on) pc.accent else Color.White, fontSize = 15.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         if (detail.isNotEmpty()) Text(detail, color = if (on) pc.accent.copy(0.8f) else Color.White.copy(0.55f), fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(start = 10.dp))
@@ -480,7 +483,7 @@ private fun MorePanel(session: PlayerSession, ui: PlayerUi, enhance: EnhanceStat
     if (session.danmakuCapable) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 46.dp).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(0.08f))
-                .border(0.8.dp, Color.White.copy(0.10f), RoundedCornerShape(12.dp))
+                .border(0.8.dp, gradientBorderBrush(Color.White.copy(0.10f)), RoundedCornerShape(12.dp))
                 .pressClick(0.98f, label = "弹幕设置") { ui.panel = PlayerPanel.Danmaku }.padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -517,7 +520,7 @@ private fun QuickPill(title: String, icon: ImageVector, active: Boolean, modifie
     val pc = IdjDarkColors
     val shape = RoundedCornerShape(10.dp)
     Row(modifier.clip(shape).background(if (active) pc.accent.copy(0.18f) else Color.White.copy(0.08f))
-        .border(0.8.dp, if (active) pc.accent.copy(0.55f) else Color.White.copy(0.12f), shape)
+        .border(0.8.dp, gradientBorderBrush(if (active) pc.accent.copy(0.55f) else Color.White.copy(0.12f)), shape)
         .pressClick(0.97f, label = title, onClick = onClick).heightIn(min = 40.dp).padding(horizontal = 6.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
         val ink = if (active) pc.accent else Color.White.copy(0.86f)

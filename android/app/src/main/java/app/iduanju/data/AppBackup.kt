@@ -16,7 +16,6 @@ import app.iduanju.core.novel.NovelHit
 import app.iduanju.core.plugin.DomainRule
 import app.iduanju.core.plugin.PluginBundle
 import app.iduanju.core.plugin.PluginSubscription
-import app.iduanju.core.tg.TGChannel
 import app.iduanju.core.tvbox.LenientJson
 import app.iduanju.core.tvbox.TVBoxState
 import app.iduanju.manga.MangaStore
@@ -62,7 +61,8 @@ import java.util.zip.Inflater
  *
  * Binary framing (`IDJB\x01` + raw deflate RFC 1951) and JSON schema are 100% compatible with iOS `AppBackup.swift`,
  * including the `portable` cross-platform payload so iOS <-> Android WebDAV sync merges watch progress, favorites,
- * installed plugins, subscriptions, MacCMS sites, TVBox configs, Legado book sources, manga & TG channels seamlessly.
+ * installed plugins, subscriptions, MacCMS sites, TVBox configs, Legado book sources and manga seamlessly.
+ * Legacy backups may still carry tgChannels / stv.tg.* keys: restore ignores them (module removed).
  */
 object AppBackup {
     const val FILE_EXTENSION = "idjbackup"

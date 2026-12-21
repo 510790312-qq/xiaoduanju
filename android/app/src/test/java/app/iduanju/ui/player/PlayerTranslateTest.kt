@@ -88,4 +88,32 @@ class PlayerTranslateTest {
         val loud = constant(12_000)
         assertEquals(pcm16Rms(loud), pcm16Rms(normalizePcm16(loud)), 0.0001)
     }
+
+    @Test fun asrRuntimeSliceTableSane() {
+        // 按需下载的运行时切片表：两 ABI、偏移递增、校验和格式正确。
+        assertEquals(setOf("arm64-v8a", "armeabi-v7a"), AsrRuntime.libsByAbi.keys)
+        for ((_, libs) in AsrRuntime.libsByAbi) {
+            assertEquals(listOf("libonnxruntime.so", "libsherpa-onnx-jni.so"), libs.map { it.name })
+            assertTrue(libs[0].dataOffset + libs[0].compSize <= libs[1].dataOffset)
+            for (lib in libs) {
+                assertTrue(lib.sha256.matches(Regex("[0-9a-f]{64}")))
+                assertTrue(lib.compSize < lib.sizeBytes)
+            }
+        }
+    }
+
+    @Test fun inflateRawRoundTrip() {
+        val data = ByteArray(100_000) { (it * 31 % 251).toByte() }
+        val deflater = java.util.zip.Deflater(9, true)
+        deflater.setInput(data); deflater.finish()
+        val comp = ByteArray(data.size + 1024)
+        val n = deflater.deflate(comp); deflater.end()
+        val src = java.io.File.createTempFile("slice", ".deflate")
+        val dest = java.io.File.createTempFile("lib", ".so")
+        try {
+            src.writeBytes(comp.copyOf(n))
+            AsrRuntime.inflateRaw(src, dest)
+            assertTrue(data.contentEquals(dest.readBytes()))
+        } finally { src.delete(); dest.delete() }
+    }
 }

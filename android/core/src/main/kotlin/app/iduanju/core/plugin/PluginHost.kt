@@ -1,6 +1,7 @@
 package app.iduanju.core.plugin
 
 import app.iduanju.core.util.Base64Codec
+import app.iduanju.core.util.CFDetect
 import app.iduanju.core.util.NetGuard
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -25,6 +26,7 @@ import java.security.SecureRandom
 import java.security.spec.X509EncodedKeySpec
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
+import java.util.zip.InflaterInputStream
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
@@ -121,6 +123,19 @@ class PluginHost(
     @Volatile var learnedUA: String? = null
     /** Optional interactive user-verification hook (opens visible WebView so the user can complete verification). */
     @Volatile var onVerifyRequired: ((String) -> Boolean)? = null
+    /**
+     * Optional hidden-WebView auto-solve hook (iOS `PluginCF.solveBlocking`): loads [url] in a hidden
+     * WebView, waits for the challenge to clear (≤ 20 s), imports the allow-listed cookies into this
+     * host's jar and adopts the WebView's UA. Returns true when the challenge cleared. Runs on the
+     * calling IO thread (blocks, like [onVerifyRequired]).
+     */
+    @Volatile var onCfAutoSolve: ((String) -> Boolean)? = null
+    /**
+     * Optional hidden-WebView fetch hook (iOS `PluginCF.fetchBlocking`): fetches [url] through the
+     * already-solved hidden WebView (same TLS/JS fingerprint that passed the challenge) and returns
+     * the page text, or null. Only used for GET after a successful auto-solve.
+     */
+    @Volatile var onCfFetch: ((String) -> String?)? = null
     /** Optional interactive domain-consent hook when a plugin accesses an undeclared public domain (#79). */
     @Volatile var onDomainPermissionRequired: ((String) -> Boolean)? = null
     /** Test hook: request → (status, headers, body). */
@@ -316,6 +331,9 @@ class PluginHost(
     }
     fun allowed(u: String) = try { check(u, promptIfBlocked = false); true } catch (_: Exception) { false }
 
+    /** Pure allow-list check without DNS resolution or prompts (for main-thread WebView guards). */
+    fun allowsDomain(host: String): Boolean = policy.allows(host.lowercase().trim())
+
     private fun rateLimit() {
         val deadline = System.currentTimeMillis() + if (fixture == null) 15_000L else 0L
         while (true) {
@@ -357,9 +375,12 @@ class PluginHost(
             is Map<*, *> -> JSONObject(v).toString(); is List<*> -> JSONArray(v).toString()
             else -> JSONObject.quote(v.toString())
         }
+        if (name.startsWith("file.") || name.startsWith("stream.") || name.startsWith("web.") || name.startsWith("tool.")) {
+            return out(callToolHost(name, a))
+        }
         return when (name) {
             "host.version" -> out(JSONObject().put("app", PluginManifest.APP_VERSION).put("spec", "idj1"))
-            "host.has" -> out(str("cap") in setOf("http", "http.direct", "http.cookies", "cookie", "cookieShare", "html", "crypto.hash", "crypto.hmac", "crypto.aes", "crypto.rsa", "codec", "m3u8", "storage", "settings", "url"))
+            "host.has" -> out(str("cap").let { cap -> cap in setOf("http", "http.direct", "http.cookies", "cookie", "cookieShare", "html", "crypto.hash", "crypto.hmac", "crypto.aes", "crypto.rsa", "codec", "m3u8", "storage", "settings", "url", "rss", "files", "streams", "web") || cap.startsWith("component.") })
             "http.request" -> out(httpRequest(a))
             "http.allowed" -> out(allowed(str("url")))
             "cookie.get" -> out(cookieGet(a))
@@ -395,9 +416,10 @@ class PluginHost(
             }
             "crypto.random" -> out(ByteArray(a.optInt("n", 16).coerceIn(1, 1024)).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) })
             "codec.convert" -> out(enc(dec(str("data"), a.optString("from", "utf8")), a.optString("to", "hex")))
-            "codec.gunzip" -> out(String(GZIPInputStream(ByteArrayInputStream(dec(str("data"), "base64"))).readBytes(), Charsets.UTF_8))
+            "codec.gunzip" -> out(String(gunzip(dec(str("data"), "base64")), Charsets.UTF_8))
             "codec.unpack" -> out(JSUnpacker.unpack(str("js")) ?: "")
             "m3u8.parse" -> out(m3u8(str("text"), str("base")))
+            "rss.parse" -> out(rssParse(a))
             "storage.get" -> { needStorage(); out(synchronized(kv) { kv.opt(str("k")) }) }
             "storage.set", "storage.remove" -> {
                 needStorage()
@@ -418,6 +440,34 @@ class PluginHost(
             "log" -> { log("📝 " + str("m").take(500)); null }
             else -> throw PluginException("E_UNSUPPORTED", "未知的宿主能力 $name")
         }
+    }
+
+    private fun callToolHost(name: String, args: JSONObject): Any? {
+        val allowed = when {
+            name.startsWith("file.") -> if (name == "file.write") manifest.files && manifest.downloads else manifest.files
+            name.startsWith("stream.") -> manifest.streams
+            name.startsWith("web.") -> manifest.web
+            else -> manifest.type == PluginType.tool
+        }
+        if (!allowed) throw PluginException("E_PERMISSION", "manifest 没有声明 $name 所需权限")
+        val bridge = toolCapabilityBridge ?: throw PluginException("E_UNSUPPORTED", "当前平台未实现 $name")
+        return bridge.invoke(manifest, name, args)
+    }
+
+    private fun rssParse(args: JSONObject): JSONObject {
+        val feed = app.iduanju.core.rss.RssFeedParser.parse(args.optString("text"), args.optString("sourceUrl"))
+        val articles = JSONArray()
+        feed.articles.forEach { article ->
+            articles.put(JSONObject()
+                .put("id", article.id).put("title", article.title).put("link", article.link)
+                .put("author", article.author).put("publishedAtMs", article.publishedAtMs)
+                .put("updatedAtMs", article.updatedAtMs).put("summary", article.summary)
+                .put("content", article.content).put("cover", article.cover)
+                .put("read", article.read).put("starred", article.starred).put("readLater", article.readLater)
+                .put("tags", JSONArray(article.tags)))
+        }
+        return JSONObject().put("title", feed.title).put("siteUrl", feed.siteUrl)
+            .put("icon", feed.icon).put("articles", articles)
     }
 
     private fun needStorage() { if (!manifest.storage) throw PluginException("E_PERMISSION", "manifest 没有声明 permissions.storage") }
@@ -505,7 +555,11 @@ class PluginHost(
         val extraCookies = sanitizeCookieMap(a.optJSONObject("cookies"))
         val respType = a.optString("responseType", "text")
         val cfMode = a.optString("cloudflare", "auto").trim().lowercase()
-        var hops = 0; var m = method; var bd = body; var retriedCf = false
+        var hops = 0; var m = method; var bd = body
+        // Cloudflare retry chain (U13 + v1.0.36 interactive verify fallback):
+        // hidden-WebView auto-solve -> retry once -> (GET) fetch through the solved WebView ->
+        // interactive user verification -> retry once -> E_CF_REQUIRED.
+        var cfAutoSolved = false; var cfSolvedOk = false; var cfFetched = false; var cfInteractiveTried = false
         if (extraCookies.isNotEmpty()) pendingExtraCookies.set(extraCookies)
         try {
         while (true) {
@@ -537,17 +591,59 @@ class PluginHost(
                 continue
             }
             val text = if (respType != "base64") decodeText(data, hdrs["content-type"]) else null
-            if (!retriedCf && cfMode != "off" && app.iduanju.core.util.CFDetect.isChallenge(status, { k -> hdrs[k.lowercase()] }, text.orEmpty())) {
-                val handler = onVerifyRequired
-                if (handler != null) {
-                    log("⚠ ${url.host} 触发站点验证，等待用户完成验证")
-                    if (handler(url.toString())) {
-                        retriedCf = true
-                        headers.keys.removeAll { it.equals("user-agent", ignoreCase = true) }
-                        headers["User-Agent"] = learnedUA ?: DEFAULT_UA
-                        continue
+            if (text != null && cfMode != "off" && CFDetect.isChallenge(status, { k -> hdrs[k.lowercase()] }, text)) {
+                if (!manifest.cloudflare) {
+                    val handler = onVerifyRequired
+                    if (!cfInteractiveTried && handler != null) {
+                        cfInteractiveTried = true
+                        log("⚠ ${url.host} 触发站点验证，等待用户完成验证")
+                        if (handler(url.toString())) {
+                            headers.keys.removeAll { it.equals("user-agent", ignoreCase = true) }
+                            headers["User-Agent"] = learnedUA ?: DEFAULT_UA
+                            continue
+                        }
+                        throw PluginException("E_CF_REQUIRED", "已取消站点验证（$url）")
                     }
-                    throw PluginException("E_CF_REQUIRED", "已取消站点验证（$url）")
+                    log("⚠ ${url.host} 返回 Cloudflare 验证页（插件未申请 cloudflare 权限）")
+                    // Fall through: the challenge page is returned as-is when no interactive verifier is wired.
+                } else {
+                    var retry = false
+                    if (!cfAutoSolved) {
+                        cfAutoSolved = true
+                        val solver = onCfAutoSolve
+                        if (solver != null) {
+                            log("☁︎ ${url.host} 需要 Cloudflare 验证，后台验证中…")
+                            if (solver(url.toString())) {
+                                cfSolvedOk = true
+                                headers.keys.removeAll { it.equals("user-agent", ignoreCase = true) }
+                                headers["User-Agent"] = learnedUA ?: DEFAULT_UA
+                                retry = true
+                            }
+                        }
+                    } else if (cfSolvedOk && !cfFetched && m == "GET") {
+                        cfFetched = true
+                        val page = onCfFetch?.invoke(url.toString())
+                        if (page != null) {
+                            log("☁︎ App 请求仍被拦，改用验证浏览器取页面")
+                            return JSONObject().put("status", 200).put("url", url.toString())
+                                .put("headers", JSONObject()).put("body", page)
+                        }
+                    }
+                    if (retry) continue
+                    if (!cfInteractiveTried) {
+                        cfInteractiveTried = true
+                        val handler = onVerifyRequired
+                        if (handler != null) {
+                            log("⚠ ${url.host} 触发站点验证，等待用户完成验证")
+                            if (handler(url.toString())) {
+                                headers.keys.removeAll { it.equals("user-agent", ignoreCase = true) }
+                                headers["User-Agent"] = learnedUA ?: DEFAULT_UA
+                                continue
+                            }
+                            throw PluginException("E_CF_REQUIRED", "已取消站点验证")
+                        }
+                    }
+                    throw PluginException("E_CF_REQUIRED", url.toString())
                 }
             }
             val o = JSONObject().put("status", status).put("url", url.toString()).put("headers", JSONObject(hdrs))
@@ -588,7 +684,30 @@ class PluginHost(
         val FORBIDDEN_HEADERS = setOf("cookie", "cookie2", "host", "proxy-authorization", "connection",
             "content-length", "transfer-encoding", "te", "upgrade", "proxy-connection", "keep-alive")
 
+        @Volatile var toolCapabilityBridge: ((PluginManifest, String, JSONObject) -> Any?)? = null
         fun fail(m: String) = PluginException("E_INTERNAL", m)
+
+        /**
+         * iOS PluginCrypto.gunzip (STV/Plugins/PluginCrypto.swift:162-178): gzip (`1f 8b`, incl. optional
+         * FEXTRA/FNAME/FCOMMENT/FHCRC fields, handled by [GZIPInputStream]) or a zlib stream (`0x78…`,
+         * decoded with [InflaterInputStream]). Anything else, or corrupt input, fails like iOS ("解压失败").
+         */
+        fun gunzip(bytes: ByteArray): ByteArray {
+            val input = ByteArrayInputStream(bytes)
+            return try {
+                when {
+                    bytes.size > 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte() ->
+                        GZIPInputStream(input).readBytes()
+                    bytes.size > 2 && bytes[0] == 0x78.toByte() ->
+                        InflaterInputStream(input).readBytes()
+                    else -> throw fail("解压失败：不是 gzip / zlib 流")
+                }
+            } catch (e: PluginException) {
+                throw e
+            } catch (_: Exception) {
+                throw fail("解压失败")
+            }
+        }
 
         /** InputStream.readNBytes is API 33+; Android 11 needs this. */
         fun readCapped(s: java.io.InputStream, cap: Int): ByteArray {

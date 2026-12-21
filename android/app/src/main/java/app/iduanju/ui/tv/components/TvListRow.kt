@@ -1,5 +1,7 @@
 package app.iduanju.ui.tv.components
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -82,7 +84,7 @@ fun TvListGroup(modifier: Modifier = Modifier, content: @Composable () -> Unit) 
     val shape = RoundedCornerShape(TvDimens.cardRadius)
     Column(
         modifier.background(Color(0xFF14151B), shape)
-            .border(1.dp, Color.White.copy(alpha = 0.09f), shape)
+            .border(1.dp, gradientBorderBrush(Color.White.copy(alpha = 0.09f)), shape)
             .padding(TvDimens.spaceSm),
         verticalArrangement = Arrangement.spacedBy(TvDimens.spaceXs),
     ) { content() }
@@ -122,7 +124,7 @@ fun TvHealthCard(value: String, label: String, modifier: Modifier = Modifier) {
     val c = IdjThemeColors
     Column(
         modifier.background(Color.White.copy(alpha = 0.055f), RoundedCornerShape(TvDimens.cardRadius))
-            .border(1.dp, Color.White.copy(alpha = 0.11f), RoundedCornerShape(TvDimens.cardRadius))
+            .border(1.dp, gradientBorderBrush(Color.White.copy(alpha = 0.11f)), RoundedCornerShape(TvDimens.cardRadius))
             .padding(TvDimens.spaceMd),
     ) {
         Text(value, color = c.text, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)

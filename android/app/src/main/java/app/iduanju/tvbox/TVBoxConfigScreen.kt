@@ -20,6 +20,8 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -99,6 +101,7 @@ fun TVBoxConfigScreen(onBack: () -> Unit) {
     var confirmAllowJar by remember { mutableStateOf(false) }
     var sandboxBytes by remember { mutableStateOf(0L) }
     var tab by remember { mutableStateOf("点播站点") }
+    var listCollapsed by remember { mutableStateOf(false) }
     val settings = IdjApp.instance.settings
     LaunchedEffect(Unit) {
         clipboardCandidate = readClipboardTvBoxCandidate(ctx)
@@ -332,9 +335,12 @@ fun TVBoxConfigScreen(onBack: () -> Unit) {
                                     if (store.testing) store.stopSpeedTest() else store.testSpeed(store.visibleSites(repo, IdjApp.instance.cms.adultUnlocked).filter { !it.site.kind.isCode || repo.trusted }.map { it.uid })
                                 }
                             }
+                            Row(Modifier.padding(horizontal = 16.dp)) {
+                                CapsuleButton(if (listCollapsed) "一键展开" else "一键收起", if (listCollapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess) { listCollapsed = !listCollapsed }
+                            }
                         }
                     }
-                    if (tab == "点播站点") {
+                    if (!listCollapsed && tab == "点播站点") {
                         items(shown, key = { "s" + it.uid }, contentType = { "site" }) { s ->
                             Box(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.card)) {
                                 TvRow(s.site.name, s.site.api, leading = { KindBadge(s.site.kind) }) {
@@ -343,7 +349,7 @@ fun TVBoxConfigScreen(onBack: () -> Unit) {
                                 }
                             }
                         }
-                    } else items(repo.lives, key = { "l" + it.uid }, contentType = { "live" }) { l ->
+                    } else if (!listCollapsed) items(repo.lives, key = { "l" + it.uid }, contentType = { "live" }) { l ->
                         Box(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.card)) {
                             TvRow(l.live.name, l.live.url.ifEmpty { l.live.api.ifEmpty { "配置内置" } }, leading = { l.live.kind?.let { KindBadge(it) } }) { TvSwitch(repo.enabled(l.uid), l.live.name) { store.setEnabled(repo.id, l.uid, it) } }
                         }

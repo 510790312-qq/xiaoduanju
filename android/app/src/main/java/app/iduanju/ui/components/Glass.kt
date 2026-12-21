@@ -27,6 +27,9 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -177,6 +180,28 @@ fun liquidRimBrush(dark: Boolean, accent: Color? = null): Brush = when {
     else -> Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.08f), Color.Black.copy(alpha = 0.05f)))
 }
 
+/**
+ * 全软件统一的渐变边框（与功能频道胶囊的 [liquidRimBrush] 同款：纵向、上亮下淡）。
+ * 保留调用方原边框色（含浅色/深色与主题色、选中态语义色），只把纯色线换成
+ * 同色纵向渐变：顶部为原色，底部淡到原透明度的 38%（与 accent rim 0.65→0.25 同比例）。
+ */
+fun gradientBorderBrush(color: Color): Brush =
+    Brush.verticalGradient(listOf(color, color.copy(alpha = color.alpha * 0.38f)))
+
+/** 输入框渐变边框：M3 OutlinedTextField 自带边框只能纯色，改透明后由外层画渐变。 */
+@Composable
+fun Modifier.gradientFieldBorder(shape: Shape = RoundedCornerShape(4.dp)): Modifier =
+    this.border(1.dp, gradientBorderBrush(IdjThemeColors.text.copy(alpha = if (IdjThemeColors.dark) 0.30f else 0.26f)), shape)
+
+/** 与 [gradientFieldBorder] 配套：关掉 OutlinedTextField 自带的纯色边框。 */
+@Composable
+fun gradientTextFieldColors() = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = Color.Transparent,
+    unfocusedBorderColor = Color.Transparent,
+    disabledBorderColor = Color.Transparent,
+    errorBorderColor = Color.Transparent,
+)
+
 /** Liquid-lens specular sheen: subtle top highlight -> clear centre. */
 fun liquidSheenBrush(dark: Boolean, strong: Boolean = false): Brush = Brush.verticalGradient(
     0f to Color.White.copy(alpha = if (dark) (if (strong) 0.08f else 0.04f) else (if (strong) 0.22f else 0.12f)),
@@ -229,7 +254,7 @@ fun Modifier.glassPill(
             dark -> Color.White.copy(alpha = 0.10f)
             else -> Color.Black.copy(alpha = 0.07f)
         }
-        this.clip(shape).background(fill).border(0.7.dp, line, shape)
+        this.clip(shape).background(fill).border(0.7.dp, gradientBorderBrush(line), shape)
     }
 }
 
@@ -316,9 +341,10 @@ fun GlassTabBar(
     // The morphed dock never grabs focus / pops the keyboard by itself; tapping its capsule enters typing mode.
     LaunchedEffect(searchSelected) { if (!searchSelected) focusManager.clearFocus() }
 
+    val dense = items.size >= 6
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         BoxWithConstraints(
-            Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(horizontal = 16.dp),
+            Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(horizontal = if (dense) 10.dp else 16.dp),
         ) {
             val gap = 10.dp
             val circleSize = 58.dp
@@ -344,12 +370,12 @@ fun GlassTabBar(
                                 Modifier.clickable {
                                     focusManager.clearFocus()
                                     onCloseSearch()
-                                }
+                                }.semantics { contentDescription = "关闭搜索" }
                             } else {
                                 Modifier
                             },
                         )
-                        .padding(if (t < 0.5f) 5.dp else 0.dp),
+                        .padding(if (t < 0.5f) (if (dense) 4.dp else 5.dp) else 0.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (t < 0.5f) {
@@ -373,7 +399,9 @@ fun GlassTabBar(
                                                 else -> Modifier.clip(PillShape)
                                             },
                                         )
-                                        .clickable { onSelect(i) },
+                                        .clickable { onSelect(i) }
+                                        // U19：iOS RootTabView 以 tab 标题作 accessibilityLabel + isSelected。
+                                        .semantics { contentDescription = label; this.selected = on },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -382,9 +410,10 @@ fun GlassTabBar(
                                         Text(
                                             label,
                                             color = if (on) c.text else c.secondary,
-                                            fontSize = 11.sp,
+                                            fontSize = if (dense) 10.sp else 11.sp,
                                             fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
                                             maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
@@ -411,7 +440,9 @@ fun GlassTabBar(
                             .glassSurface(shape = PillShape, backdrop = backdrop, shadowRadius = 18.dp, activeOverlay = if (searchSelected) c.accent.copy(alpha = if (c.dark) 0.06f else 0.04f) else Color.Transparent)
                             .clickable {
                                 if (!searchSelected) onSearch?.invoke() else searchDockState?.isTyping = true
-                            },
+                            }
+                            // U19：iOS NavSearchButton accessibilityLabel "搜索"。
+                            .semantics { contentDescription = "搜索" },
                         contentAlignment = Alignment.Center,
                     ) {
                         if (t < 0.38f && !searchSelected) {
@@ -521,7 +552,9 @@ fun GlassNavigationRail(
                         .fillMaxWidth()
                         .height(54.dp)
                         .clip(RoundedCornerShape(18.dp))
-                        .clickable { onSelect(i) },
+                        .clickable { onSelect(i) }
+                        // U19：与 GlassTabBar 的 tab 同款文案（iOS RootTabView 以标题作 label）。
+                        .semantics { contentDescription = label; this.selected = on },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
@@ -561,7 +594,7 @@ fun GlassChip(title: String, selected: Boolean, onClick: () -> Unit) {
         Modifier
             .clip(PillShape)
             .background(if (selected) c.text else c.glass)
-            .then(if (selected) Modifier.border(0.9.dp, c.accent.copy(alpha = 0.55f), PillShape) else Modifier.dashedCapsuleBorder(c.hairline, width = 0.9.dp, dash = 4.5.dp, gap = 3.5.dp))
+            .then(if (selected) Modifier.border(0.9.dp, gradientBorderBrush(c.accent.copy(alpha = 0.55f)), PillShape) else Modifier.dashedCapsuleBorder(c.hairline, width = 0.9.dp, dash = 4.5.dp, gap = 3.5.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {

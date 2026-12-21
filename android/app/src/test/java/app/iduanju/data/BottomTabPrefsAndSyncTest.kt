@@ -79,6 +79,8 @@ class BottomTabPrefsAndSyncTest {
     fun syncPrefKeysOwnershipAndDeviceLocalExclusion() {
         assertTrue(SyncPrefKeys.isPortableOwned(SyncPrefKeys.PREFS_IDJ, SettingsStore.KEY_BOTTOM_TAB_ORDER))
         assertTrue(SyncPrefKeys.isPortableOwned(SyncPrefKeys.PREFS_IDJ, SettingsStore.KEY_BOTTOM_TAB_LABELS))
+        assertTrue(SyncPrefKeys.isPortableOwned(SyncPrefKeys.PREFS_IDJ, "stv.home.showRss"))
+        assertTrue(SyncPrefKeys.isPortableOwned(SyncPrefKeys.PREFS_IDJ, "stv.home.showTools"))
         assertFalse(SyncPrefKeys.isThreeWayScalar(SyncPrefKeys.PREFS_IDJ, SettingsStore.KEY_BOTTOM_TAB_ORDER))
         assertFalse(SyncPrefKeys.isThreeWayScalar(SyncPrefKeys.PREFS_IDJ, SettingsStore.KEY_BOTTOM_TAB_LABELS))
 

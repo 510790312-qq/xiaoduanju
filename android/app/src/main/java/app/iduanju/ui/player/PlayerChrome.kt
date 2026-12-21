@@ -1,5 +1,7 @@
 package app.iduanju.ui.player
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
@@ -157,7 +159,7 @@ internal fun CenterTransport(session: PlayerSession, dims: PlayerDimens, visible
                 Modifier.size(dims.main)
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.46f))
-                    .border(0.6.dp, Color.White.copy(alpha = 0.10f), CircleShape)
+                    .border(0.6.dp, gradientBorderBrush(Color.White.copy(alpha = 0.10f)), CircleShape)
                     .pressClick(0.92f, label = if (session.playing) "暂停" else "播放") { session.togglePlay() },
                 contentAlignment = Alignment.Center,
             ) {
@@ -329,7 +331,7 @@ internal fun PortraitDockRow(
                 Modifier.weight(1f, fill = false).height(36.dp)
                     .clip(CircleShape)
                     .background(if (episodesActive) pc.accentSoft else Color.Black.copy(0.32f))
-                    .border(0.7.dp, if (episodesActive) pc.accentLine else Color.White.copy(0.14f), CircleShape)
+                    .border(0.7.dp, gradientBorderBrush(if (episodesActive) pc.accentLine else Color.White.copy(0.14f)), CircleShape)
                     .pressClick(0.95f, enabled = enabled, label = epPillText, onClick = onEpisodes)
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -360,7 +362,7 @@ internal fun PortraitDockRow(
             Modifier.height(36.dp)
                 .clip(CircleShape)
                 .background(if (speedActive) pc.accentSoft else Color.Black.copy(0.32f))
-                .border(0.7.dp, if (speedActive) pc.accentLine else Color.White.copy(0.14f), CircleShape)
+                .border(0.7.dp, gradientBorderBrush(if (speedActive) pc.accentLine else Color.White.copy(0.14f)), CircleShape)
                 .pressClick(0.95f, enabled = enabled, label = "倍速 $speedLabel", onClick = onSpeed)
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -479,7 +481,7 @@ internal fun BoxScope.PlayerStatus(session: PlayerSession, backdrop: GlassBackdr
         Column(
             Modifier.clip(RoundedCornerShape(16.dp))
                 .background(Color(0xFF181A20).copy(alpha = 0.88f))
-                .border(0.5.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                .border(0.5.dp, gradientBorderBrush(Color.White.copy(alpha = 0.08f)), RoundedCornerShape(16.dp))
                 .semantics { liveRegion = LiveRegionMode.Polite }.padding(horizontal = 20.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -502,7 +504,7 @@ internal fun BoxScope.PlayerStatus(session: PlayerSession, backdrop: GlassBackdr
             Modifier.height(34.dp)
                 .clip(CircleShape)
                 .background(Color(0xFF14161B).copy(alpha = 0.84f))
-                .border(0.7.dp, if (locked) pc.accent.copy(0.45f) else Color.White.copy(0.14f), CircleShape)
+                .border(0.7.dp, gradientBorderBrush(if (locked) pc.accent.copy(0.45f) else Color.White.copy(0.14f)), CircleShape)
                 .then(if (locked) Modifier.pressClick(0.95f, label = "恢复正常倍速") { session.endHold(force = true) } else Modifier)
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -536,7 +538,7 @@ private fun Hint(session: PlayerSession, modifier: Modifier) {
         modifier = modifier.offset(y = (-96).dp).padding(horizontal = 32.dp).semantics { liveRegion = LiveRegionMode.Polite }
             .clip(RoundedCornerShape(12.dp))
             .background(Color(0xFF181A20).copy(alpha = 0.86f))
-            .border(0.5.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+            .border(0.5.dp, gradientBorderBrush(Color.White.copy(alpha = 0.08f)), RoundedCornerShape(12.dp))
             .padding(horizontal = 16.dp, vertical = 8.dp),
     )
 }
@@ -548,7 +550,7 @@ private fun ErrorCard(session: PlayerSession, message: String, backdrop: GlassBa
         modifier.padding(28.dp).widthIn(max = 320.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(Color(0xFF1A1C22).copy(alpha = 0.92f))
-            .border(0.5.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(20.dp))
+            .border(0.5.dp, gradientBorderBrush(Color.White.copy(alpha = 0.08f)), RoundedCornerShape(20.dp))
             .pointerInput(Unit) { detectTapGestures { } }
             .padding(horizontal = 22.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -598,7 +600,7 @@ internal fun LandChip(icon: ImageVector, title: String, value: String?, on: Bool
     val pc = IdjDarkColors
     Row(Modifier.heightIn(min = 34.dp).graphicsLayer { alpha = if (enabled) 1f else 0.45f }
         .clip(CircleShape).background(if (on) pc.accentSoft else Color.White.copy(0.10f))
-        .border(0.8.dp, if (on) pc.accentLine else Color.White.copy(0.12f), CircleShape)
+        .border(0.8.dp, gradientBorderBrush(if (on) pc.accentLine else Color.White.copy(0.12f)), CircleShape)
         .pressClick(enabled = enabled, label = title + (value?.let { " $it" } ?: ""), onClick = onClick).padding(horizontal = 13.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Icon(icon, null, tint = if (on) pc.accent else Color.White, modifier = Modifier.size(17.dp))

@@ -1,5 +1,7 @@
 package app.iduanju.novel
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -35,6 +37,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
@@ -253,7 +256,7 @@ private fun AudioCover(book: String, cover: String, modifier: Modifier) {
             }
             Icon(Icons.Rounded.Headphones, null, Modifier.fillMaxSize(.15f), tint = c.onAccent)
             if (cover.isNotBlank()) AsyncImage(cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            Box(Modifier.matchParentSize().border(0.8.dp, Color.White.copy(0.16f), shape))
+            Box(Modifier.matchParentSize().border(0.8.dp, gradientBorderBrush(Color.White.copy(0.16f)), shape))
         }
     }
 }
@@ -325,13 +328,15 @@ private fun AudioPlayButton(loading: Boolean, enabled: Boolean, playing: () -> B
         Modifier.size(76.dp).pressScale(src, 0.94f)
             .graphicsLayer { alpha = if (enabled || loading) 1f else 0.45f }
             .glassSurface(CircleShape, backdrop = backdrop, shadowRadius = 18.dp, activeOverlay = c.accent.copy(alpha = 0.85f))
-            .clickable(src, null, enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(src, null, enabled = enabled, role = Role.Button, onClick = onClick)
+            // U19：iOS NovelMediaPlayer 播放/暂停同款文案；label 放到可点击节点上，图标置 null，避免读两遍。
+            .semantics { contentDescription = if (playing()) "暂停" else "播放" },
         contentAlignment = Alignment.Center,
     ) {
         if (loading) GlassSpinner(size = 28.dp, color = c.onAccent)
         else {
             val on = playing()
-            Icon(if (on) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (on) "暂停" else "播放", Modifier.size(38.dp), tint = c.onAccent)
+            Icon(if (on) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, Modifier.size(38.dp), tint = c.onAccent)
         }
     }
 }

@@ -1,5 +1,7 @@
 package app.iduanju.ui.tv
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -133,7 +135,7 @@ private fun RailBody(currentTab: String, expanded: Boolean, onSelect: (String) -
         Modifier
             .width(railWidth)
             .background(Color(0xE0111218), shape)
-            .border(1.dp, Color.White.copy(alpha = 0.14f), shape)
+            .border(1.dp, gradientBorderBrush(Color.White.copy(alpha = 0.14f)), shape)
             .padding(horizontal = 6.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -186,7 +188,7 @@ private fun RailItem(tab: RailTab, isCurrent: Boolean, expanded: Boolean, onSele
             .fillMaxWidth()
             .height(44.dp)
             .background(background, itemShape)
-            .border(1.dp, borderColor, itemShape)
+            .border(1.dp, gradientBorderBrush(borderColor), itemShape)
             .padding(horizontal = if (expanded) 12.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = if (expanded) Arrangement.Start else Arrangement.Center,

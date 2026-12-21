@@ -623,14 +623,12 @@ extension AppControllerSourcesExt on AppController {
   }
 
   void setWindowMaximized(bool v) {
-    if (windowMaximized == v) return;
-    windowMaximized = v;
+    if (!_windowState.onWindowMaximizedChanged(v)) return;
     notifyListeners();
   }
 
   void setWindowFullScreen(bool v) {
-    if (windowFullScreen == v) return;
-    windowFullScreen = v;
+    if (!_windowState.onWindowFullScreenChanged(v)) return;
     notifyListeners();
   }
 
@@ -642,10 +640,59 @@ extension AppControllerSourcesExt on AppController {
         await toggleMiniDramaWindow();
       }
       await windowManager.setFullScreen(next);
-      windowFullScreen = next;
+      _windowState.onWindowFullScreenChanged(next);
       notifyListeners();
     } catch (e) {
       showToast('全屏切换失败：$e');
+    }
+  }
+
+  /// Desktop fullscreen (Issue #142): hides app chrome and maximizes the window while keeping the OS taskbar visible.
+  Future<void> toggleDesktopFullScreen([bool? force]) async {
+    final next = force ?? !desktopFullScreen;
+    if (next == desktopFullScreen) return;
+    try {
+      if (next) {
+        if (miniDramaWindowMode) {
+          await toggleMiniDramaWindow();
+        }
+        if (windowFullScreen) {
+          try {
+            await windowManager.setFullScreen(false);
+          } on MissingPluginException {
+            // Headless unit test environment
+          }
+        }
+        var alreadyMaximized = windowMaximized;
+        try {
+          alreadyMaximized = await windowManager.isMaximized();
+        } on MissingPluginException {
+          // Headless unit test environment
+        }
+        final shouldMaximize = _windowState.enterDesktopFullScreen(currentlyMaximized: alreadyMaximized);
+        if (shouldMaximize) {
+          try {
+            await windowManager.maximize();
+          } on MissingPluginException {
+            // Headless unit test environment
+          }
+        }
+        notifyListeners();
+      } else {
+        final shouldUnmaximize = _windowState.exitDesktopFullScreen();
+        if (shouldUnmaximize) {
+          try {
+            if (await windowManager.isMaximized()) {
+              await windowManager.unmaximize();
+            }
+          } on MissingPluginException {
+            // Headless unit test environment
+          }
+        }
+        notifyListeners();
+      }
+    } catch (e) {
+      showToast('桌面全屏切换失败：$e');
     }
   }
 
@@ -841,6 +888,8 @@ extension AppControllerSourcesExt on AppController {
       ensureMusicHubLoaded();
     } else if (tab == NavTab.telegram) {
       ensureTelegramLoaded();
+    } else if (tab == NavTab.rss || tab == NavTab.tools) {
+      ensureResourcesLoaded();
     } else if (tab == NavTab.plugins) {
       refreshLogs();
     }
@@ -857,6 +906,9 @@ extension AppControllerSourcesExt on AppController {
     }
     if (windowFullScreen) {
       await togglePlayerFullScreen(false);
+    }
+    if (desktopFullScreen) {
+      await toggleDesktopFullScreen(false);
     }
     if (miniDramaWindowMode) {
       await toggleMiniDramaWindow();
@@ -913,6 +965,8 @@ extension AppControllerSourcesExt on AppController {
       if (novelPlugins.isNotEmpty) NavTab.novel,
       NavTab.music,
       if (settings.enableTelegram) NavTab.telegram,
+      NavTab.rss,
+      NavTab.tools,
       NavTab.plugins,
     ];
     return AppController.resolveOrderedNavTabs(

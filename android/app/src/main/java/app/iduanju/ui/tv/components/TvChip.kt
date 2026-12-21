@@ -1,5 +1,7 @@
 package app.iduanju.ui.tv.components
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -81,8 +83,8 @@ fun TvChip(
     val bg = chipBackground(isSelected, focus.focused, c)
     val stroke = when {
         focus.focused -> Modifier
-        isSelected -> Modifier.border(1.dp, c.accent.copy(alpha = 0x8C / 255f), PillShape)
-        else -> Modifier.border(1.dp, Color.White.copy(alpha = 0.1f), PillShape)
+        isSelected -> Modifier.border(1.dp, gradientBorderBrush(c.accent.copy(alpha = 0x8C / 255f)), PillShape)
+        else -> Modifier.border(1.dp, gradientBorderBrush(Color.White.copy(alpha = 0.1f)), PillShape)
     }
     val content = if (focus.focused) c.bg else if (isSelected) c.accent else c.text
     Row(
@@ -121,7 +123,7 @@ fun TvIconButton(
     val c = IdjThemeColors
     val focus = tvFocus(key = key, onClick = onClick, shape = CircleShape, zone = zone)
     val bg = if (focus.focused) c.text else Color.White.copy(alpha = 0.07f)
-    val stroke = if (focus.focused) Modifier else Modifier.border(1.dp, c.glassBorder, CircleShape)
+    val stroke = if (focus.focused) Modifier else Modifier.border(1.dp, gradientBorderBrush(c.glassBorder), CircleShape)
     val tint = when {
         isActive -> c.favorite
         focus.focused -> c.bg
@@ -169,8 +171,8 @@ fun TvTopTab(
     }
     val stroke = when {
         focus.focused -> Modifier
-        isSelected -> Modifier.border(1.dp, c.accent.copy(alpha = 0x8C / 255f), PillShape)
-        else -> Modifier.border(1.dp, Color.White.copy(alpha = 0.08f), PillShape)
+        isSelected -> Modifier.border(1.dp, gradientBorderBrush(c.accent.copy(alpha = 0x8C / 255f)), PillShape)
+        else -> Modifier.border(1.dp, gradientBorderBrush(Color.White.copy(alpha = 0.08f)), PillShape)
     }
     val color = when {
         focus.focused -> c.onAccent

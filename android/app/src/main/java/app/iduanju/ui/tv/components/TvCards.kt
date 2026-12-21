@@ -1,5 +1,7 @@
 package app.iduanju.ui.tv.components
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -64,7 +66,7 @@ fun TvPosterCard(
     }, shape = PosterShape, zone = zone)
     val c = IdjThemeColors
     Column(focus.modifier.then(modifier).width(TvDimens.posterWidth)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(3f / 4f).clip(PosterShape).background(c.elevated).border(1.dp, c.cardBorder, PosterShape)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(3f / 4f).clip(PosterShape).background(c.elevated).border(1.dp, gradientBorderBrush(c.cardBorder), PosterShape)) {
             var unavailable by androidx.compose.runtime.remember(series.cover) { androidx.compose.runtime.mutableStateOf(false) }
             if (series.cover.isBlank() || unavailable) TvPosterPlaceholder(series.title)
             else {
@@ -136,7 +138,7 @@ fun TvRankBadge(rank: Int, modifier: Modifier = Modifier) {
     val c = IdjThemeColors
     val medal: Color = when (rank) { 1 -> c.gold; 2 -> c.silver; 3 -> c.bronze; else -> Color.White }
     Box(
-        modifier.size(26.dp).background(Color.Black.copy(alpha = 0.68f), CircleShape).border(1.5.dp, medal, CircleShape),
+        modifier.size(26.dp).background(Color.Black.copy(alpha = 0.68f), CircleShape).border(1.5.dp, gradientBorderBrush(medal), CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         Text(rank.toString(), color = medal, fontSize = TvDimens.textSmall, fontWeight = FontWeight.ExtraBold, maxLines = 1)
@@ -160,7 +162,7 @@ fun TvContinueCard(progress: WatchProgress, key: String, onClick: () -> Unit, mo
     val c = IdjThemeColors
     val focus = tvFocus(key = key, onClick = onClick, shape = WideShape, zone = zone)
     val ratio = progress.fraction
-    Box(focus.modifier.then(modifier).width(TvDimens.wideCardWidth).aspectRatio(16f / 9f).clip(WideShape).background(c.elevated).border(1.dp, c.cardBorder, WideShape)) {
+    Box(focus.modifier.then(modifier).width(TvDimens.wideCardWidth).aspectRatio(16f / 9f).clip(WideShape).background(c.elevated).border(1.dp, gradientBorderBrush(c.cardBorder), WideShape)) {
         val cover = progress.cover.ifEmpty { Catalog.peekCover(progress.seriesId) }
         val ctx = LocalContext.current
         val req = androidx.compose.runtime.remember(cover) {
@@ -197,7 +199,7 @@ fun TvShelfMoreTile(
     val tint = if (focus.focused) c.bg else c.text
     Column(
         focus.modifier.then(modifier).width(TvDimens.shelfMoreWidth).height(tileHeight)
-            .background(bg, PosterShape).border(1.dp, if (focus.focused) c.text else c.glassBorder, PosterShape),
+            .background(bg, PosterShape).border(1.dp, gradientBorderBrush(if (focus.focused) c.text else c.glassBorder), PosterShape),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

@@ -1,5 +1,7 @@
 package app.iduanju.ui.detail
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -74,6 +76,8 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -181,7 +185,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> 
         }
     }
 
-    val availableSwitchSources = remember(activeSid, ia.plugins.plugins.toList(), ia.settings.adultUnlocked) {
+    val availableSwitchSources = remember(activeSid, ia.plugins.plugins.toList(), ia.settings.adultVisible) {
         collectSwitchableSources(ia, activeSid)
     }
     val canSwitchSource = availableSwitchSources.isNotEmpty() && d?.isLive != true
@@ -241,10 +245,16 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> 
         d?.lines?.getOrNull(i)?.let { lib.setPreferredLine(activeSid, it.id) }
     }
     LaunchedEffect(eps, resume?.episodeNumber, activeSid) {
-        if (eps.isEmpty() || !activeSid.all { it.isDigit() } || !IdjApp.instance.settings.prefetchEnabled) return@LaunchedEffect
-        kotlinx.coroutines.delay(1_200)
+        // Pre-resolve + warm the resume/first episode while the user reads the detail page, so
+        // tapping play starts from cache. TVBox included (its resolve is the slowest: spider call,
+        // parse chain, maybe a sniffed page); code sites wait longer so a quick pass through
+        // details does not queue script work ahead of the next detail, and live is never warmed.
+        if (eps.isEmpty() || app.iduanju.data.Catalog.isLive(activeSid) || !IdjApp.instance.settings.prefetchEnabled) return@LaunchedEffect
+        kotlinx.coroutines.delay(if (app.iduanju.data.Catalog.tvboxIsCode(activeSid) == true) 1_200 else 400)
         val ep = eps.firstOrNull { it.ep == resume?.episodeNumber } ?: eps.first()
-        app.iduanju.ui.player.EpisodeCache.warm(ep, lib.preferredQuality(activeSid))
+        // TVBox: resolve only, never pull media bytes before the player (signed token safety).
+        if (app.iduanju.data.Catalog.isTVBox(activeSid)) app.iduanju.ui.player.EpisodeCache.resolveOnly(ep, lib.preferredQuality(activeSid))
+        else app.iduanju.ui.player.EpisodeCache.warm(ep, lib.preferredQuality(activeSid))
     }
     val scroll = rememberScrollState()
     LaunchedEffect(scroll.value, scroll.maxValue, d?.nestedHasMore, d?.nestedItems?.size, nestedLoadingMore, nestedLoadError) {
@@ -800,7 +810,7 @@ private fun DetailHero(
                     .size(114.dp, 152.dp)
                     .continuitySharedElement("poster-$sid")
                     .shadow(16.dp, RoundedCornerShape(14.dp), ambientColor = Color.Black.copy(0.42f), spotColor = Color.Black.copy(0.42f))
-                    .border(0.7.dp, Color.White.copy(if (c.dark) 0.16f else 0.45f), RoundedCornerShape(14.dp)),
+                    .border(0.7.dp, gradientBorderBrush(Color.White.copy(if (c.dark) 0.16f else 0.45f)), RoundedCornerShape(14.dp)),
             ) {
                 PosterArt(coverUrl, Modifier.fillMaxSize(), corner = 14.dp)
             }
@@ -890,7 +900,7 @@ private fun PrimaryReserveButton(
             .height(height)
             .clip(CircleShape)
             .background(if (reserved) c.accentSoft else c.accent)
-            .then(if (reserved) Modifier.border(1.dp, c.accent.copy(alpha = 0.42f), CircleShape) else Modifier)
+            .then(if (reserved) Modifier.border(1.dp, gradientBorderBrush(c.accent.copy(alpha = 0.42f)), CircleShape) else Modifier)
             .pressClick(label = label) {
                 haptics.tick()
                 lib.toggleFavorite(sid, d.title, d.cover)
@@ -964,7 +974,7 @@ private fun SourceBadgePill(source: String, switchable: Boolean, onSwitch: () ->
             .height(22.dp)
             .clip(CircleShape)
             .background(c.accentSoft)
-            .border(0.6.dp, c.accent.copy(alpha = 0.35f), CircleShape)
+            .border(0.6.dp, gradientBorderBrush(c.accent.copy(alpha = 0.35f)), CircleShape)
             .pressClick(label = "$source，点击换源", onClick = onSwitch)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1108,7 +1118,7 @@ private fun TabletPortraitHero(
                             Text("主演", color = c.secondary, fontSize = 12.sp)
                             actors.take(6).forEach { actorName ->
                                 Box(
-                                    Modifier.height(26.dp).clip(CircleShape).background(c.glass).border(0.6.dp, c.hairline, CircleShape)
+                                    Modifier.height(26.dp).clip(CircleShape).background(c.glass).border(0.6.dp, gradientBorderBrush(c.hairline), CircleShape)
                                         .clickable { go(actorSearchRoute(actorName, sid)) }.padding(horizontal = 10.dp),
                                     contentAlignment = Alignment.Center,
                                 ) { Text(actorName, color = c.text, fontSize = 12.sp, maxLines = 1) }
@@ -1146,7 +1156,7 @@ private fun HeroStatChip(text: String) {
             .height(24.dp)
             .clip(CircleShape)
             .background(c.glass)
-            .border(0.6.dp, c.hairline, CircleShape)
+            .border(0.6.dp, gradientBorderBrush(c.hairline), CircleShape)
             .padding(horizontal = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -1206,7 +1216,7 @@ private fun DetailBody(
             items(uniqueTags, key = { it }) { t ->
                 Box(
                     Modifier.height(24.dp).clip(RoundedCornerShape(7.dp)).background(c.glass)
-                        .border(0.6.dp, c.hairline, RoundedCornerShape(7.dp))
+                        .border(0.6.dp, gradientBorderBrush(c.hairline), RoundedCornerShape(7.dp))
                         .clickable { go(actorSearchRoute(t, sid)) }
                         .padding(horizontal = 9.dp),
                     contentAlignment = Alignment.Center,
@@ -1228,7 +1238,7 @@ private fun DetailBody(
                 item { Text("主演", color = c.secondary, fontSize = 12.sp) }
                 items(actors, key = { it }) { actorName ->
                     Box(
-                        Modifier.height(26.dp).clip(CircleShape).background(c.glass).border(0.6.dp, c.hairline, CircleShape)
+                        Modifier.height(26.dp).clip(CircleShape).background(c.glass).border(0.6.dp, gradientBorderBrush(c.hairline), CircleShape)
                             .clickable { go(actorSearchRoute(actorName, sid)) }.padding(horizontal = 10.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -1260,6 +1270,11 @@ private fun DetailBody(
         )
     } else {
         if (d.desc.isNotEmpty()) Intro(d.desc)
+        // TVBox 同分类推荐: below play + synopsis, from the list this detail was opened from.
+        if (app.iduanju.data.Catalog.isTVBox(sid)) {
+            val same = app.iduanju.data.Catalog.sameCategory(sid).filter { it.seriesId != sid }
+            if (same.isNotEmpty()) SameCategoryShelf(same, onOpenSeries)
+        }
 
         val epCols = when (LocalLayoutMetrics.current.tier) { SizeTier.Compact -> 6; SizeTier.Medium -> 8; SizeTier.Expanded -> 10 }
         EpisodeSection(d, sid, resume, eps, lineIndex, onLine, picker, onPlay, onOpenAllEpisodes, inset = 20.dp, epCols = epCols, groupSize = 30)
@@ -1344,7 +1359,7 @@ private fun RichNestedListSection(
                                 Modifier.fillMaxWidth().aspectRatio(aspect)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(c.glass)
-                                    .border(0.6.dp, c.hairline, RoundedCornerShape(12.dp)),
+                                    .border(0.6.dp, gradientBorderBrush(c.hairline), RoundedCornerShape(12.dp)),
                             ) {
                                 if (item.cover.isNotEmpty()) {
                                     AsyncImage(item.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -1385,7 +1400,7 @@ private fun RichNestedListSection(
                     Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
                         .background(c.card)
-                        .border(0.7.dp, c.hairline, RoundedCornerShape(14.dp))
+                        .border(0.7.dp, gradientBorderBrush(c.hairline), RoundedCornerShape(14.dp))
                         .pressClick(0.985f, label = item.title) {
                             app.iduanju.data.Catalog.rememberPreview(item.seriesId, item.title, item.cover)
                             onOpenSeries(item.seriesId)
@@ -1561,7 +1576,7 @@ private fun RichDetailBlocksSection(
                                 Modifier.fillMaxWidth().aspectRatio(imageAspectRatio)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(c.glass)
-                                    .border(0.6.dp, c.hairline, RoundedCornerShape(12.dp))
+                                    .border(0.6.dp, gradientBorderBrush(c.hairline), RoundedCornerShape(12.dp))
                                     .pressClick(0.99f, label = block.caption ?: "查看大图") { lightboxUrl = block.url },
                             ) {
                                 val widthPx = with(LocalDensity.current) { maxWidth.roundToPx() }.coerceAtLeast(1)
@@ -1736,7 +1751,7 @@ private fun InlineBlockVideoPlayer(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(14.dp))
                 .background(Color.Black)
-                .border(0.8.dp, c.hairline, RoundedCornerShape(14.dp)),
+                .border(0.8.dp, gradientBorderBrush(c.hairline), RoundedCornerShape(14.dp)),
         ) {
             if (isActive && exoPlayer != null) {
                 AndroidView(
@@ -1794,7 +1809,7 @@ private fun InlineBlockVideoPlayer(
                                 Modifier.size(32.dp).clip(CircleShape).background(Color.Black.copy(0.52f)).clickable {
                                     isMuted = !isMuted
                                     exoPlayer.volume = if (isMuted) 0f else 1f
-                                },
+                                }.semantics { contentDescription = if (isMuted) "取消静音" else "静音" },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp, null, tint = Color.White, modifier = Modifier.size(16.dp))
@@ -1802,7 +1817,7 @@ private fun InlineBlockVideoPlayer(
                             Box(
                                 Modifier.size(32.dp).clip(CircleShape).background(Color.Black.copy(0.52f)).clickable {
                                     onFullscreen(current)
-                                },
+                                }.semantics { contentDescription = "全屏播放" },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(Icons.Filled.Fullscreen, null, tint = Color.White, modifier = Modifier.size(18.dp))
@@ -1819,7 +1834,7 @@ private fun InlineBlockVideoPlayer(
                         Box(
                             Modifier.size(32.dp).clickable {
                                 if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                            },
+                            }.semantics { contentDescription = if (isPlaying) "暂停" else "播放" },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(20.dp))
@@ -1834,7 +1849,7 @@ private fun InlineBlockVideoPlayer(
                                     exoPlayer.seekTo(target)
                                 }
                             },
-                            modifier = Modifier.weight(1f).height(24.dp),
+                            modifier = Modifier.weight(1f).height(24.dp).semantics { contentDescription = "播放进度" },
                             colors = SliderDefaults.colors(thumbColor = c.accent, activeTrackColor = c.accent),
                         )
                         Text(formatInlineClock(durMs / 1000L), color = Color.White.copy(0.75f), fontSize = 11.sp)
@@ -1852,7 +1867,7 @@ private fun InlineBlockVideoPlayer(
                         Modifier.align(Alignment.Center).size(56.dp)
                             .clip(CircleShape)
                             .background(Color.Black.copy(0.56f))
-                            .border(1.dp, Color.White.copy(0.36f), CircleShape),
+                            .border(1.dp, gradientBorderBrush(Color.White.copy(0.36f)), CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(30.dp))
@@ -1944,7 +1959,7 @@ private fun InlineBlockAudioPlayer(
 
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.card)
-            .border(0.8.dp, c.hairline, RoundedCornerShape(16.dp)).padding(12.dp),
+            .border(0.8.dp, gradientBorderBrush(c.hairline), RoundedCornerShape(16.dp)).padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1955,7 +1970,7 @@ private fun InlineBlockAudioPlayer(
                 } else {
                     onActivate(block.id)
                 }
-            },
+            }.semantics { contentDescription = if (isActive && isPlaying) "暂停" else "播放" },
             contentAlignment = Alignment.Center,
         ) {
             Icon(if (isActive && isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, null, tint = c.onAccent, modifier = Modifier.size(22.dp))
@@ -1973,7 +1988,7 @@ private fun InlineBlockAudioPlayer(
                             exoPlayer.seekTo(target)
                         }
                     },
-                    modifier = Modifier.weight(1f).height(24.dp),
+                    modifier = Modifier.weight(1f).height(24.dp).semantics { contentDescription = "播放进度" },
                     colors = SliderDefaults.colors(thumbColor = c.accent, activeTrackColor = c.accent),
                 )
                 Text(formatInlineClock(durMs / 1000L), color = c.tertiary, fontSize = 11.sp)
@@ -2172,7 +2187,9 @@ private fun Intro(
     var clamped by remember { mutableStateOf(false) }
     Column(
         Modifier.padding(horizontal = horizontalPadding).padding(top = topPadding).fillMaxWidth().animateContentSize(DS.panel())
-            .clickable(remember { MutableInteractionSource() }, null, enabled = clamped || open) { open = !open },
+            .clickable(remember { MutableInteractionSource() }, null, enabled = clamped || open) { open = !open }
+            // U19：只有可展开/收起时才给 label，不可折叠的简介不冒充按钮。
+            .then(if (clamped || open) Modifier.semantics { contentDescription = if (open) "收起简介" else "展开简介" } else Modifier),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(
@@ -2209,6 +2226,25 @@ fun SectionHeader(title: String, modifier: Modifier = Modifier, trailing: (@Comp
 }
 
 @Composable
+private fun SameCategoryShelf(items: List<HGSeries>, onOpen: (String) -> Unit) {
+    val c = IdjThemeColors
+    SectionHeader2("同分类推荐", "", inset = 20.dp, modifier = Modifier.padding(top = 20.dp))
+    LazyRow(Modifier.padding(top = 12.dp), contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        items(items.distinctBy { it.seriesId }.take(30), key = { it.seriesId }) { s ->
+            Column(Modifier.width(104.dp).pressClick(0.97f, label = s.title) {
+                // Keep the same list for the next detail's shelf.
+                app.iduanju.data.Catalog.rememberSameCategory(s.seriesId, items)
+                app.iduanju.data.Catalog.rememberPreview(s.seriesId, s.title, s.cover)
+                onOpen(s.seriesId)
+            }) {
+                PosterArt(s.cover, Modifier.size(104.dp, 139.dp), corner = 12.dp, badge = s.subtitle?.ifEmpty { null })
+                Text(s.title, color = c.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+            }
+        }
+    }
+}
+
+@Composable
 private fun RelatedShelf(
     items: List<HGSeries>,
     currentId: String,
@@ -2229,7 +2265,7 @@ private fun RelatedShelf(
         items(items.distinctBy { it.seriesId }, key = { it.seriesId }) { s ->
             val on = s.seriesId == currentId
             Column(Modifier.width(cardWidth).pressClick(0.97f, enabled = !on, label = s.title) { onOpen(s.seriesId) }) {
-                Box(Modifier.size(cardWidth, cardHeight).then(if (on) Modifier.border(2.dp, c.accent, RoundedCornerShape(16.dp)).padding(4.dp) else Modifier)) {
+                Box(Modifier.size(cardWidth, cardHeight).then(if (on) Modifier.border(2.dp, gradientBorderBrush(c.accent), RoundedCornerShape(16.dp)).padding(4.dp) else Modifier)) {
                     PosterArt(s.cover, Modifier.fillMaxSize(), corner = 12.dp)
                     if (on) Box(Modifier.padding(6.dp).height(18.dp).clip(RoundedCornerShape(5.dp)).background(c.accent).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
                         Text("当前", color = c.onAccent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
@@ -2281,7 +2317,7 @@ internal fun mergeSwitchableSources(
 }
 
 private fun collectSwitchableSources(ia: IdjApp, currentSid: String): List<Pair<String, String>> {
-    val adult = ia.settings.adultUnlocked
+    val adult = ia.settings.adultVisible
     val st = ia.settings
     val pluginSources = ia.plugins.visible(adult)
         .filter { app.iduanju.plugin.PluginStore.isVodType(it.type) }
@@ -2422,7 +2458,7 @@ private fun SwitchSourceSheet(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .background(c.card)
-                            .border(0.7.dp, c.cardBorder, RoundedCornerShape(14.dp))
+                            .border(0.7.dp, gradientBorderBrush(c.cardBorder), RoundedCornerShape(14.dp))
                             .pressClick(0.98f, label = "${cand.sourceLabel} ${item.title}") { onSelect(cand) }
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,

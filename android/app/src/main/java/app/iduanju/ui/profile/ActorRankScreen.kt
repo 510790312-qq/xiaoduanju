@@ -1,5 +1,7 @@
 package app.iduanju.ui.profile
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
@@ -83,7 +85,7 @@ private object ActorRanking {
 
     fun availablePlugins(): List<app.iduanju.plugin.PluginStore.Installed> {
         val ia = IdjApp.instance
-        return ia.plugins.videoPlugins(ia.cms.adultUnlocked, "peopleRank")
+        return ia.plugins.videoPlugins(ia.settings.adultVisible, "peopleRank")
     }
 
     fun resolvedPluginId(): String? {
@@ -251,7 +253,7 @@ fun ActorRankList(bottomPadding: Dp = 24.dp, state: LazyListState = rememberLazy
 @Composable
 internal fun ActorAvatar(url: String, size: Dp, modifier: Modifier = Modifier, fogged: Boolean = false) {
     val c = IdjThemeColors
-    Box(modifier.size(size).clip(CircleShape).background(c.glass).border(0.8.dp, c.text.copy(alpha = 0.12f), CircleShape)) {
+    Box(modifier.size(size).clip(CircleShape).background(c.glass).border(0.8.dp, gradientBorderBrush(c.text.copy(alpha = 0.12f)), CircleShape)) {
         AsyncImage(url, null, Modifier.fillMaxSize().then(fogBlurModifier(fogged)), contentScale = ContentScale.Crop)
         FogVeil(fogged)
     }
@@ -275,11 +277,11 @@ private fun PodiumCell(a: HGRankedActor, place: Int, modifier: Modifier, fogged:
     val fill = remember(tint, glass) { Brush.verticalGradient(listOf(tint.copy(alpha = .22f), glass)) }
     val src = remember { MutableInteractionSource() }
     Column(modifier.pressScale(src).clip(shape).background(fill)
-        .border(1.dp, tint.copy(alpha = .35f), shape).clickable(src, null, onClickLabel = "第${place}名，${a.name}", role = Role.Button) { open(a) }
+        .border(1.dp, gradientBorderBrush(tint.copy(alpha = .35f)), shape).clickable(src, null, onClickLabel = "第${place}名，${a.name}", role = Role.Button) { open(a) }
         .padding(vertical = 12.dp, horizontal = 4.dp).padding(top = if (place == 1) 0.dp else 18.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(contentAlignment = Alignment.TopCenter) {
-            ActorAvatar(a.avatar, if (place == 1) 84.dp else 66.dp, Modifier.padding(top = 14.dp).border(2.5.dp, tint, CircleShape), fogged = fogged)
+            ActorAvatar(a.avatar, if (place == 1) 84.dp else 66.dp, Modifier.padding(top = 14.dp).border(2.5.dp, gradientBorderBrush(tint), CircleShape), fogged = fogged)
             if (place == 1) Crown(tint) else Icon(Icons.Rounded.MilitaryTech, null, Modifier.size(22.dp), tint = tint)
         }
         Text(a.name, color = IdjThemeColors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)

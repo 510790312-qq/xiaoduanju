@@ -46,7 +46,9 @@ class VodListState(private val scope: CoroutineScope, private val uid: String, v
     private var job: Job? = null
     /** The job on screen; a cancelled one ends after its successor has begun. */
     private var run = 0
-    private var loadingPage = 0
+    private var loadingPage by mutableIntStateOf(0)
+    /** Next-page load: the footer spinner owns it; first-page/refresh loads use the pull disc alone. */
+    val loadingMore get() = loading && loadingPage > 1
     /** The first page was given up before it was up to date. */
     private var unfinished = false
     private val seen = HashSet<String>()
@@ -83,6 +85,9 @@ class VodListState(private val scope: CoroutineScope, private val uid: String, v
     }
 
     fun ensure() { if (!loading && (unfinished || page == 0 && items.isEmpty())) start(1, false) }
+
+    /** Pull-to-refresh: page 1 again from the site, superseding whatever page is in flight. */
+    fun refresh() { job?.cancel(); start(1, true) }
 
     /** Left for another list: a script or jar site answers one request at a time, the next one must not wait for this. */
     fun leave() {
@@ -175,6 +180,8 @@ class SearchPane(private val scope: CoroutineScope) {
         private set
     private var hasMore = false
     private var page = 0
+    private var loadingPage by mutableIntStateOf(0)
+    val loadingMore get() = loading && !all && loadingPage > 1
     private var job: Job? = null
     private var run = 0
     private val seen = HashSet<String>()
@@ -183,7 +190,7 @@ class SearchPane(private val scope: CoroutineScope) {
 
     fun clear() { job?.cancel(); query = ""; submitted = ""; reset() }
 
-    private fun reset() { items.clear(); sites.clear(); seen.clear(); only = ""; done = 0; total = 0; failed = 0; page = 0; hasMore = false; error = null; loading = false }
+    private fun reset() { items.clear(); sites.clear(); seen.clear(); only = ""; done = 0; total = 0; failed = 0; page = 0; loadingPage = 0; hasMore = false; error = null; loading = false }
 
     fun submit(current: String, searchable: List<TVBoxSiteRef>) {
         val q = query.trim()
@@ -194,6 +201,7 @@ class SearchPane(private val scope: CoroutineScope) {
         if (!all) { more(current); return }
         val mine = ++run
         loading = true
+        loadingPage = 1
         val uids = searchable.map { it.uid }
         total = uids.size
         job = scope.launch {
@@ -217,6 +225,7 @@ class SearchPane(private val scope: CoroutineScope) {
         loading = true
         error = null
         val next = page + 1
+        loadingPage = next
         job = scope.launch {
             try {
                 val r = engine.search(uid, submitted, next)

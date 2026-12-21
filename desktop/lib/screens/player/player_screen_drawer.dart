@@ -806,6 +806,8 @@ extension _PlayerScreenDrawerExt on _PlayerScreenState {
         const SizedBox(width: 14),
         cap('P', '9:16 小窗'),
         const SizedBox(width: 14),
+        cap('W', '桌面全屏'),
+        const SizedBox(width: 14),
         cap('F / F11', '全屏'),
         const Spacer(),
         Text('双击画面切换全屏 · 9:16 竖屏支持滚轮切集', style: TextStyle(color: c.tertiary, fontSize: 12)),

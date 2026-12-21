@@ -1,5 +1,7 @@
 package app.iduanju.ui.profile
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -414,7 +416,7 @@ internal fun ModeSwitcherRow(
             Modifier.weight(1f)
                 .clip(RoundedCornerShape(13.dp))
                 .background(c.card)
-                .border(0.8.dp, c.cardBorder, RoundedCornerShape(13.dp))
+                .border(0.8.dp, gradientBorderBrush(c.cardBorder), RoundedCornerShape(13.dp))
                 .padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
@@ -448,7 +450,7 @@ internal fun ModeSwitcherRow(
             Box(
                 Modifier.clip(RoundedCornerShape(12.dp))
                     .background(if (batchMode) c.accentSoft else c.card)
-                    .border(0.8.dp, if (batchMode) c.accentLine else c.cardBorder, RoundedCornerShape(12.dp))
+                    .border(0.8.dp, gradientBorderBrush(if (batchMode) c.accentLine else c.cardBorder), RoundedCornerShape(12.dp))
                     .clickable { onBatchModeChange(!batchMode) }
                     .padding(horizontal = 11.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
@@ -488,7 +490,7 @@ internal fun WorkbenchSearchBar(
             }
             if (showFoldToggle) {
                 Box(
-                    Modifier.clip(CircleShape).background(c.card).border(0.8.dp, c.cardBorder, CircleShape)
+                    Modifier.clip(CircleShape).background(c.card).border(0.8.dp, gradientBorderBrush(c.cardBorder), CircleShape)
                         .clickable(onClick = onToggleFoldAll).padding(horizontal = 9.dp, vertical = 5.dp),
                 ) {
                     Text(if (anyCollapsed) "全展开" else "全收起", color = c.secondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
@@ -519,7 +521,7 @@ internal fun BucketHeaderRow(
             .padding(top = 6.dp)
             .clip(shape)
             .background(c.card)
-            .border(0.8.dp, c.cardBorder, shape)
+            .border(0.8.dp, gradientBorderBrush(c.cardBorder), shape)
             .clickable(onClick = onToggleCollapse)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -653,7 +655,7 @@ private fun HealthStatCard(
     Column(
         modifier.clip(shape)
             .background(if (active) c.accentSoft else c.card)
-            .border(0.8.dp, if (active) c.accentLine else c.cardBorder, shape)
+            .border(0.8.dp, gradientBorderBrush(if (active) c.accentLine else c.cardBorder), shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -677,7 +679,7 @@ internal fun WorkbenchChip(label: String, selected: Boolean, tint: Color = IdjTh
     Box(
         Modifier.clip(CircleShape)
             .background(if (selected) tint.copy(alpha = 0.18f) else c.card)
-            .border(0.8.dp, if (selected) tint.copy(alpha = 0.55f) else c.cardBorder, CircleShape)
+            .border(0.8.dp, gradientBorderBrush(if (selected) tint.copy(alpha = 0.55f) else c.cardBorder), CircleShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 5.dp),
     ) {
@@ -1072,7 +1074,7 @@ internal fun CMSDialog(adultUnlocked: Boolean, onDismiss: () -> Unit, onDone: (S
     }
 }
 
-internal fun typeLabel(t: String) = when (t) { "video" -> "长视频"; "shortdrama" -> "短剧"; "comic" -> "漫画"; "live" -> "直播"; "music" -> "音乐"; "novel" -> "小说"; else -> t }
+internal fun typeLabel(t: String) = when (t) { "video" -> "长视频"; "shortdrama" -> "短剧"; "comic" -> "漫画"; "live" -> "直播"; "music" -> "音乐"; "novel" -> "小说"; "rss" -> "RSS 阅读"; "tool" -> "工具"; else -> t }
 internal fun originLabel(o: String) = when {
     o == "内置" -> "X短剧"; o == "paste" -> "粘贴"; o == "file" -> "文件"; o.startsWith("订阅：") -> "订阅"
     o.startsWith("https://") -> runCatching { java.net.URI(o).host }.getOrNull() ?: "网址"; else -> o

@@ -1,5 +1,7 @@
 package app.iduanju.ui
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.fadeIn
@@ -17,11 +19,13 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.RssFeed
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -88,7 +92,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /** The root tab pages: they cross-fade, everything else is pushed. */
-private val RootRoutes = setOf("home", "tvbox", "category", "music", "novel", "manga", "profile")
+private val RootRoutes = setOf("home", "tvbox", "category", "music", "novel", "manga", "rss", "tools", "profile")
 
 /** Lets deep rows (继续观看 · 全部) open a route without threading callbacks through every page. */
 val LocalNavigate = androidx.compose.runtime.staticCompositionLocalOf<(String) -> Unit> { {} }
@@ -139,10 +143,13 @@ fun RootScreen(initialRoute: String? = null) {
     val showNovelTab = settings.showNovelTab
     val showMangaTab = settings.showMangaTab
     val showTVBoxTab = settings.showTVBoxTab
+    val showRssTab = settings.showRssTab
+    val showToolsTab = settings.showToolsTab
     val bottomTabOrder = settings.bottomTabOrder
     val bottomTabLabels = settings.bottomTabLabels
-    val tabKeys = remember(bottomTabOrder, showMusicTab, showNovelTab, showMangaTab, showTVBoxTab) {
-        settings.orderedBottomTabKeys(showMusicTab, showNovelTab, showMangaTab, showTVBoxTab)
+    val tabKeys = remember(bottomTabOrder, showMusicTab, showNovelTab, showMangaTab, showTVBoxTab, showRssTab, showToolsTab) {
+        // 命名参数：本地漫画/TVBox 与上游 RSS/工具六开关并存，位置参数会串位。
+        settings.orderedBottomTabKeys(showMusic = showMusicTab, showNovel = showNovelTab, showManga = showMangaTab, showTVBox = showTVBoxTab, showRss = showRssTab, showTools = showToolsTab)
     }
     val tabRoutes = remember(tabKeys) {
         tabKeys.mapNotNull { app.iduanju.data.BottomTabPrefs.routeForKey(it) }
@@ -155,10 +162,11 @@ fun RootScreen(initialRoute: String? = null) {
     val route = back?.destination?.route ?: "home"
     val activeTab = tabRoutes.indexOf(route).takeIf { it >= 0 } ?: tab.coerceIn(0, (tabRoutes.size - 1).coerceAtLeast(0))
     LaunchedEffect(activeTab) { tab = activeTab }
-    // 上游 v1.0.22：只在开关变化时检查（不带 route），底部入口关闭时仍可从「我的」进二级页；漫画同理。
-    LaunchedEffect(showTVBoxTab, showMusicTab, showNovelTab, showMangaTab) {
+    // 只在开关变化时检查（不带 route），底部入口关闭时仍可从「我的」进二级页；漫画/RSS/工具同理。
+    LaunchedEffect(showTVBoxTab, showMusicTab, showNovelTab, showMangaTab, showRssTab, showToolsTab) {
         val cur = nav.currentBackStackEntry?.destination?.route
-        if ((!showMusicTab && cur == "music") || (!showNovelTab && cur == "novel") || (!showMangaTab && cur == "manga") || (!showTVBoxTab && cur == "tvbox")) {
+        if ((!showMusicTab && cur == "music") || (!showNovelTab && cur == "novel") || (!showMangaTab && cur == "manga") || (!showTVBoxTab && cur == "tvbox") ||
+            (!showRssTab && cur == "rss") || (!showToolsTab && cur == "tools")) {
             nav.navigate("home") {
                 popUpTo(nav.graph.id) { inclusive = true }
                 launchSingleTop = true
@@ -189,6 +197,22 @@ fun RootScreen(initialRoute: String? = null) {
                     // 自绘翻书图标（小说文字行 / 漫画分镜格），选中翻一页；平板侧栏复用同一份 navItems。
                     app.iduanju.data.BottomTabPrefs.KEY_NOVEL -> { on -> YMBookTabIcon(manga = false, size = 21.dp, active = on) }
                     app.iduanju.data.BottomTabPrefs.KEY_MANGA -> { on -> YMBookTabIcon(manga = true, size = 21.dp, active = on) }
+                    app.iduanju.data.BottomTabPrefs.KEY_RSS -> { on ->
+                        Icon(
+                            Icons.Filled.RssFeed,
+                            contentDescription = null,
+                            tint = if (on) IdjThemeColors.accent else IdjThemeColors.secondary,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                    app.iduanju.data.BottomTabPrefs.KEY_TOOLS -> { on ->
+                        Icon(
+                            Icons.Filled.Build,
+                            contentDescription = null,
+                            tint = if (on) IdjThemeColors.accent else IdjThemeColors.secondary,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
                     else -> { on -> YMTabIcon(YMTabGlyph.PROFILE, size = 21.dp, active = on) }
                 }
                 label to icon
@@ -233,7 +257,14 @@ fun RootScreen(initialRoute: String? = null) {
                 if (profileTapCounter.onProfileTap(android.os.SystemClock.uptimeMillis())) {
                     val cms = app.iduanju.IdjApp.instance.cms
                     cms.adultUnlocked = !cms.adultUnlocked
-                    app.iduanju.IdjApp.instance.settings.adultUnlocked = cms.adultUnlocked
+                    val st = app.iduanju.IdjApp.instance.settings
+                    st.adultUnlocked = cms.adultUnlocked
+                    // 上游三分开关与总开关同步：片源管理无可见成人入口，只靠 5 连点，
+                    // 不同步则黄果/成人漫画会被持久化的分开关旧值一直挡住。
+                    st.adultChannels = cms.adultUnlocked
+                    st.adultManga = cms.adultUnlocked
+                    st.adultHuangguo = cms.adultUnlocked
+                    if (cms.adultUnlocked) st.unlockSources() else st.relockSources()
                     GlassToast.show(if (cms.adultUnlocked) "已显示成人片源" else "已隐藏成人片源")
                 }
             } else {
@@ -241,7 +272,7 @@ fun RootScreen(initialRoute: String? = null) {
             }
         }
 
-        // "home/<source>" (我的 → Telegram 频道) switches to the 首页 tab and shows that source page.
+        // "home/<source>" (我的 → 漫画) switches to the 首页 tab and shows that source page.
         val navigate: (String) -> Unit = { r ->
             val targetTabIdx = tabRoutes.indexOf(r)
             if (targetTabIdx >= 0) {
@@ -250,7 +281,7 @@ fun RootScreen(initialRoute: String? = null) {
                 val musicIdx = tabRoutes.indexOf("music")
                 if (musicIdx >= 0) onSelectTab(musicIdx) else nav.navigate("music")
             } else if (r.startsWith("home/")) {
-                app.iduanju.ui.home.HomeJump.label = mapOf("channels" to "频道", "manga" to "漫画")[r.removePrefix("home/")]
+                app.iduanju.ui.home.HomeJump.label = mapOf("manga" to "漫画")[r.removePrefix("home/")]
                 tab = tabRoutes.indexOf("home").coerceAtLeast(0)
                 goHome()
             } else nav.navigate(r)
@@ -413,44 +444,6 @@ fun RootScreen(initialRoute: String? = null) {
                                 }
                             }
                         composable("profile") { ProfileScreen(onOpenDetail = { nav.navigate(Routes.detail(it)) }) }
-                        composable("tg/tdlib") {
-                            app.iduanju.tg.TDLibSettingsScreen(
-                                onBack = { nav.popBackStack() },
-                                onOpenChat = { chatId, title ->
-                                    nav.navigate("tg/chat/$chatId/" + android.net.Uri.encode(title))
-                                },
-                            )
-                        }
-                        composable(
-                            "tg/chat/{chatId}/{title}",
-                            arguments = listOf(
-                                navArgument("chatId") { type = NavType.LongType },
-                                navArgument("title") { type = NavType.StringType },
-                            ),
-                        ) { e ->
-                            val args = requireNotNull(e.arguments)
-                            app.iduanju.tg.TDChatScreen(
-                                chatId = args.getLong("chatId"),
-                                title = android.net.Uri.decode(args.getString("title").orEmpty()),
-                                onBack = { nav.popBackStack() },
-                                onPlay = { sid -> nav.navigate(Routes.player(sid, 1)) },
-                            )
-                        }
-                        composable(
-                            "tg/preview/{username}?msgId={msgId}",
-                            arguments = listOf(
-                                navArgument("username") { type = NavType.StringType },
-                                navArgument("msgId") { type = NavType.IntType; defaultValue = 0 },
-                            ),
-                        ) { e ->
-                            val args = requireNotNull(e.arguments)
-                            app.iduanju.tg.TGChannelPreviewScreen(
-                                username = android.net.Uri.decode(args.getString("username").orEmpty()),
-                                focusMsgId = args.getInt("msgId"),
-                                onBack = { nav.popBackStack() },
-                                onPlay = { sid -> nav.navigate(Routes.player(sid, 1)) },
-                            )
-                        }
                         composable("webdav") { app.iduanju.ui.profile.WebDAVSyncScreen(onBack = { nav.popBackStack() }) }
                         composable("hongguo-login") { app.iduanju.ui.profile.HongguoLoginScreen(onBack = { nav.popBackStack() }) }
                         composable("sources") { app.iduanju.ui.profile.SourcesScreen(onBack = { nav.popBackStack() }) }
@@ -460,6 +453,35 @@ fun RootScreen(initialRoute: String? = null) {
                         composable("manga") {
                             // isRootTab：补首页外层原先给的背景/AmbientGlow/statusBarsPadding，否则裸页顶到状态栏（入口关闭从「我的」进也需要）。
                             app.iduanju.manga.MangaHomePage(onOpen = { id -> nav.navigate("manga/" + android.net.Uri.encode(id)) }, isRootTab = true)
+                        }
+                        composable("rss") {
+                            app.iduanju.ui.rss.RssHomeScreen(
+                                onOpenArticle = { nav.navigate("rss/article/" + android.net.Uri.encode(it)) },
+                                onSettings = { nav.navigate("rss/settings") },
+                            )
+                        }
+                        composable("rss/article/{id}") { entry ->
+                            app.iduanju.ui.rss.RssArticleScreen(
+                                id = android.net.Uri.decode(entry.arguments?.getString("id").orEmpty()),
+                                onBack = { nav.popBackStack() },
+                            )
+                        }
+                        composable("rss/settings") { app.iduanju.ui.rss.RssSettingsScreen(onBack = { nav.popBackStack() }) }
+                        composable("tools") {
+                            app.iduanju.ui.tool.ToolLibraryScreen(
+                                onOpen = { pluginId, toolId ->
+                                    nav.navigate("tool/" + android.net.Uri.encode(pluginId) + "/" + android.net.Uri.encode(toolId))
+                                },
+                                onMarket = { nav.navigate("tools/market") },
+                            )
+                        }
+                        composable("tools/market") { app.iduanju.ui.tool.ToolMarketScreen(onBack = { nav.popBackStack() }) }
+                        composable("tool/{pluginId}/{toolId}") { entry ->
+                            app.iduanju.ui.tool.ToolWorkspaceScreen(
+                                pluginId = android.net.Uri.decode(entry.arguments?.getString("pluginId").orEmpty()),
+                                toolId = android.net.Uri.decode(entry.arguments?.getString("toolId").orEmpty()),
+                                onBack = { nav.popBackStack() },
+                            )
                         }
                         composable("music") { app.iduanju.music.MusicHomePage(isRootTab = showMusicTab, onBack = { nav.popBackStack() }) }
                         composable("music/daily") { app.iduanju.music.MusicDailyRecScreen(onBack = { nav.popBackStack() }) }

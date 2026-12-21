@@ -1,5 +1,7 @@
 package app.iduanju.ui.tv.discover
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -68,7 +70,7 @@ private fun FilterCard(state: TvDiscoverState, source: TvSource, onReset: () -> 
     val rows = if (current) state.rows() else emptyList()
     Column(
         Modifier.fillMaxWidth().background(Color.White.copy(alpha = 0.055f), RoundedCornerShape(TvDimens.cardRadius))
-            .border(1.dp, CardBorder, RoundedCornerShape(TvDimens.cardRadius))
+            .border(1.dp, gradientBorderBrush(CardBorder), RoundedCornerShape(TvDimens.cardRadius))
             .padding(horizontal = TvDimens.spaceXl, vertical = TvDimens.spaceLg),
         verticalArrangement = Arrangement.spacedBy(TvDimens.spaceSm),
     ) {

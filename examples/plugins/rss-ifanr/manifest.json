@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "com.ifanr.rss",
+  "name": "爱范儿 RSS",
+  "version": "1.0.0",
+  "author": { "name": "iDuanJu" },
+  "description": "爱范儿全文 RSS 测试源，使用宿主原生 RSS 解析能力",
+  "type": "rss",
+  "adult": false,
+  "minAppVersion": "1.6.50",
+  "entry": "main.js",
+  "permissions": { "http": ["www.ifanr.com", "s3.ifanr.com"] },
+  "capabilities": ["feeds", "articles", "article", "search"]
+}

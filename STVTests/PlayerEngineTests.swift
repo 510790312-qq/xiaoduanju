@@ -178,6 +178,23 @@ final class PlayerEngineTests: XCTestCase {
         XCTAssertEqual(ExternalSubtitles.parse(Data(ass.utf8), format: nil, name: "a.ass"), [.init(start: 3, end: 4.5, text: "一\n二,三")])
     }
 
+    @MainActor
+    func testExternalSubtitlesAttachAndPreferredTrackSelection() {
+        let ext = ExternalSubtitles()
+        ext.attach([
+            HGSubtitle(name: "English (SRT)", url: "https://110.42.52.12/en.srt", language: "en", format: "srt"),
+            HGSubtitle(name: "简体中文 (VTT)", url: "https://110.42.52.12/zh.vtt", language: "zh", format: "vtt"),
+        ])
+        XCTAssertEqual(ext.tracks.count, 2)
+        XCTAssertEqual(ext.tracks.map(\.title), ["English (SRT)", "简体中文 (VTT)"])
+        XCTAssertEqual(ext.preferredTrackID(), ExternalSubtitles.idBase + 1)
+
+        ext.attach([
+            HGSubtitle(name: "日本語 (ASS)", url: "https://110.42.52.12/ja.ass", language: "ja", format: "ass"),
+        ])
+        XCTAssertEqual(ext.preferredTrackID(), ExternalSubtitles.idBase)
+    }
+
     func testDanmakuFileParsing() {
         let xml = "<?xml version=\"1.0\"?><i><d p=\"2.5,1,25,16711680,0,0,0,0\">红</d><d p=\"1,5,25,16777215\">顶 &amp; 部</d><d p=\"x\">坏</d></i>"
         let a = DanmakuFile.parse(Data(xml.utf8))

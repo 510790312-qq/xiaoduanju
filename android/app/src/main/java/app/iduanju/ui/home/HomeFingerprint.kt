@@ -91,6 +91,6 @@ internal fun homePrefsFingerprint(st: SettingsStore): List<String> = listOf(
     "aliases=" + st.homeAliases.toSortedMap().entries.joinToString(",") { "${it.key}=${it.value}" },
     "pinned=" + st.pinnedSearchSources.joinToString(","),
     "tabs=" + listOf(
-        st.showChannelsTab, st.showMangaTab, st.showNovelTab, st.showMusicTab, st.showTVBoxTab, st.enableCMS,
+        st.showMangaTab, st.showNovelTab, st.showMusicTab, st.showTVBoxTab, st.enableCMS,
     ).joinToString(","),
 )

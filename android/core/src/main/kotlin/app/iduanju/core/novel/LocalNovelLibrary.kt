@@ -19,6 +19,10 @@ class LocalNovelLibrary(private val root: File) {
         val author: String,
         val chapters: List<NovelParsed.Chapter>,
         val addedAt: Long,
+        /** "TXT" or "EPUB" — drives the shelf kind label ("TXT 文件" / "EPUB 文件") and badge. */
+        val format: String = "TXT",
+        /** Absolute path of the stored cover image file under the book dir, or "" when none. */
+        val coverPath: String = "",
     )
 
     data class Loaded(
@@ -41,6 +45,8 @@ class LocalNovelLibrary(private val root: File) {
             normalizedText = parsed.text,
             chapters = parsed.chapters,
             nowMs = nowMs,
+            format = if (fileName.substringAfterLast('.', "").equals("epub", ignoreCase = true)) "EPUB" else "TXT",
+            cover = parsed.cover,
         )
     }
 
@@ -121,27 +127,38 @@ class LocalNovelLibrary(private val root: File) {
         normalizedText: String,
         chapters: List<NovelParsed.Chapter>,
         nowMs: Long,
+        format: String = "TXT",
+        cover: ByteArray? = null,
     ): Loaded {
         val id = bookId(title, normalizedText)
         val dir = File(root, id)
         val textFile = File(dir, "book.txt")
         val metaFile = File(dir, "meta.json")
-        val existingAddedAt = if (metaFile.isFile) {
-            runCatching { JSONObject(metaFile.readText(Charsets.UTF_8)).optLong("addedAt", 0L) }
-                .getOrDefault(0L)
-                .takeIf { it > 0L }
+        val existingMeta = if (metaFile.isFile) {
+            runCatching { JSONObject(metaFile.readText(Charsets.UTF_8)) }.getOrNull()
         } else {
             null
         }
+        val existingAddedAt = existingMeta?.optLong("addedAt", 0L)?.takeIf { it > 0L }
         val addedAt = existingAddedAt ?: nowMs
         if (!textFile.isFile) {
             atomicWrite(textFile, normalizedText)
         }
+        // EPUB cover: persist beside book.txt so the shelf can render it via NovelHit.cover;
+        // a re-import keeps the previously stored cover when the new file has none.
+        val coverExt = cover?.let { coverExtFor(it) }
+        val newCoverFile = coverExt?.let { "cover.$it" }
+        if (newCoverFile != null && cover != null && !File(dir, newCoverFile).isFile) {
+            atomicWriteBytes(File(dir, newCoverFile), cover)
+        }
+        val storedCoverFile = newCoverFile ?: existingMeta?.optString("coverFile").orEmpty()
         val meta = JSONObject()
             .put("id", id)
             .put("title", title)
             .put("author", author)
+            .put("format", format)
             .put("addedAt", addedAt)
+            .apply { if (storedCoverFile.isNotBlank()) put("coverFile", storedCoverFile) }
             .put(
                 "chapters",
                 JSONArray().apply {
@@ -151,13 +168,19 @@ class LocalNovelLibrary(private val root: File) {
                 },
             )
         atomicWrite(metaFile, meta.toString())
-        return Loaded(Entry(id, title, author, chapters, addedAt), normalizedText)
+        val coverPath = storedCoverFile.takeIf { it.isNotBlank() }?.let { File(dir, it) }
+            ?.takeIf { it.isFile }?.absolutePath.orEmpty()
+        return Loaded(Entry(id, title, author, chapters, addedAt, format, coverPath), normalizedText)
     }
 
     private fun parseEntry(id: String, metaFile: File, textFile: File): Entry? = runCatching {
         val obj = JSONObject(metaFile.readText(Charsets.UTF_8))
         val title = obj.optString("title").ifBlank { "本地小说" }
         val author = obj.optString("author")
+        val format = obj.optString("format").ifBlank { "TXT" }
+        val coverFile = obj.optString("coverFile")
+        val coverPath = coverFile.takeIf { it.isNotBlank() }?.let { File(metaFile.parentFile, it) }
+            ?.takeIf { it.isFile }?.absolutePath.orEmpty()
         val addedAt = obj.optLong("addedAt", textFile.lastModified())
         val chArr = obj.optJSONArray("chapters")
         val chapters = if (chArr != null && chArr.length() > 0) {
@@ -177,14 +200,17 @@ class LocalNovelLibrary(private val root: File) {
         val resolvedChapters = chapters.ifEmpty {
             NovelImport.splitChapters(textFile.readText(Charsets.UTF_8))
         }
-        Entry(id, title, author, resolvedChapters, addedAt)
+        Entry(id, title, author, resolvedChapters, addedAt, format, coverPath)
     }.getOrNull()
 
-    private fun atomicWrite(file: File, text: String) {
+    private fun atomicWrite(file: File, text: String) =
+        atomicWriteBytes(file, text.toByteArray(Charsets.UTF_8))
+
+    private fun atomicWriteBytes(file: File, bytes: ByteArray) {
         file.parentFile!!.mkdirs()
         val tmp = File.createTempFile("local-", ".part", file.parentFile)
         try {
-            tmp.writeText(text, Charsets.UTF_8)
+            tmp.writeBytes(bytes)
             Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
         } finally {
             tmp.delete()
@@ -195,6 +221,16 @@ class LocalNovelLibrary(private val root: File) {
         private val safeIdPattern = Regex("^[a-f0-9]{16,64}$")
 
         fun isSafeId(id: String): Boolean = safeIdPattern.matches(id)
+
+        /** File extension for a cover image from its magic bytes, or null when unrecognized. */
+        fun coverExtFor(bytes: ByteArray): String? = when {
+            bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte() -> "jpg"
+            bytes.size >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte() -> "png"
+            bytes.size >= 6 && bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() -> "gif"
+            bytes.size >= 12 && bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte()
+                && bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte() && bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte() -> "webp"
+            else -> null
+        }
 
         fun bookId(title: String, normalizedText: String): String {
             val digest = MessageDigest.getInstance("SHA-256")

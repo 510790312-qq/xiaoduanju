@@ -1,6 +1,13 @@
 package app.iduanju.tvbox
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -77,8 +84,11 @@ import app.iduanju.ui.components.SegmentedTabs
 import app.iduanju.ui.components.SizeTier
 import app.iduanju.ui.components.StatusTone
 import app.iduanju.ui.components.ToneChip
+import app.iduanju.ui.components.GlassPullToRefresh
 import app.iduanju.ui.components.dsCard
 import app.iduanju.ui.components.pressClick
+import app.iduanju.ui.home.BackToTopDisc
+import app.iduanju.ui.home.rootBottomInset
 import app.iduanju.ui.theme.IdjThemeColors
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -106,6 +116,8 @@ fun TVBoxHubScreen(onOpenConfig: () -> Unit, onOpenDetail: (sid: String) -> Unit
     val site = sites.firstOrNull { it.uid == store.state.lastSite[repo?.id] } ?: sites.firstOrNull { !it.site.kind.isCode || repo?.trusted == true } ?: sites.firstOrNull()
     val live = lives.firstOrNull { it.uid == store.state.lastLive[repo?.id] } ?: lives.firstOrNull()
     LaunchedEffect(repo?.id, sites.isEmpty(), lives.isEmpty()) { if (sites.isEmpty() && lives.isNotEmpty()) model.mode = 1 else if (lives.isEmpty() && sites.isNotEmpty()) model.mode = 0 }
+    // First WebView creation pays the provider init; pay it while browsing, not while a play page is being sniffed.
+    LaunchedEffect(Unit) { store.warmSniffer() }
     var picker by remember { mutableStateOf(false) }
     var asking by remember(repo?.id) { mutableStateOf(false) }
     var pairingFiles by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -276,7 +288,7 @@ private fun VodSection(
             }
         }
         when {
-            search.active -> SearchResults(search, site, open)
+            search.active -> SearchResults(search, site, open, onRefresh = submit)
             blocked -> TvEmpty("${site.site.kind.badge} 站点尚未启用", "这个站点的代码需要你先信任「${repo.name}」才会运行。", "信任配置", onAction = onTrust)
             pane.folders.isNotEmpty() -> FolderList(pane, open, onImportLocal)
             else -> SiteContent(model, pane, site, open, onPlay, onImportLocal)
@@ -300,12 +312,12 @@ private fun SiteContent(model: TVBoxHubModel, pane: SitePane, site: TVBoxSiteRef
     if (pane.category.isEmpty()) {
         LaunchedEffect(pane) { pane.show(null) }
         val items = home?.items.orEmpty()
-        PosterGrid(pane.homeGrid, items, landscape = items.firstOrNull()?.landscape == true, open = open, header = {
+        PosterGrid(pane.homeGrid, items, landscape = items.firstOrNull()?.landscape == true, open = open, refreshing = pane.loading, onRefresh = { pane.load(true) }, header = {
             item(key = "continue", span = { GridItemSpan(maxLineSpan) }) { ContinueRow(onPlay) }
             item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
-                SectionHeader2("推荐", site.site.name, inset = 0.dp, modifier = Modifier.padding(top = 4.dp)) { if (pane.loading && items.isNotEmpty()) TvSpinner(16) else MoreLink("刷新", Icons.Rounded.Refresh) { pane.refresh() } }
+                SectionHeader2("推荐", site.site.name, inset = 0.dp, modifier = Modifier.padding(top = 4.dp)) { if (!pane.loading) MoreLink("刷新", Icons.Rounded.Refresh) { pane.refresh() } }
             }
-        }, footer = { ListStatus(pane.loading, items.isEmpty(), pane.error, "这个站点没有推荐内容", { pane.load(true) }, onImportLocal = onImportLocal) })
+        }, footer = { ListStatus(false, items.isEmpty() && !pane.loading, pane.error, "这个站点没有推荐内容", { pane.load(true) }, onImportLocal = onImportLocal) })
     } else {
         val list = pane.list(pane.category, pane.picked(pane.category))
         LaunchedEffect(list) { pane.show(list) }
@@ -318,7 +330,7 @@ private fun SiteContent(model: TVBoxHubModel, pane: SitePane, site: TVBoxSiteRef
 private fun PagedList(list: VodListState, open: (VodItem) -> Unit, onImportLocal: (String, (() -> Unit)?) -> Unit) {
     LaunchedEffect(list) { list.ensure() }
     LoadMore(list.grid, !list.loading && list.error == null) { list.load() }
-    PosterGrid(list.grid, list.items, landscape = list.items.firstOrNull()?.landscape == true, open = open, footer = { ListStatus(list.loading, list.items.isEmpty(), list.error, "这里还没有内容", { if (list.items.isEmpty()) list.load(true) else list.load() }, onImportLocal = onImportLocal) })
+    PosterGrid(list.grid, list.items, landscape = list.items.firstOrNull()?.landscape == true, open = open, refreshing = list.loading && !list.loadingMore, onRefresh = { list.refresh() }, footer = { ListStatus(list.loadingMore, list.items.isEmpty() && !list.loading, list.error, "这里还没有内容", { if (list.items.isEmpty()) list.load(true) else list.load() }, onImportLocal = onImportLocal) })
 }
 
 @Composable
@@ -338,21 +350,20 @@ private fun FolderList(pane: SitePane, open: (VodItem) -> Unit, onImportLocal: (
 }
 
 @Composable
-private fun SearchResults(search: SearchPane, site: TVBoxSiteRef, open: (VodItem) -> Unit) {
+private fun SearchResults(search: SearchPane, site: TVBoxSiteRef, open: (VodItem) -> Unit, onRefresh: () -> Unit) {
     val groups = remember(search.sites.toMap()) { listOf("" to ("全部" to search.items.size)) + search.sites.entries.map { it.key to it.value } }
     if (search.all) {
         Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
             if (groups.size > 1) ChipRow(groups, groups.firstOrNull { it.first == search.only } ?: groups.first(), { "${it.second.first} ${if (it.first.isEmpty()) search.items.size else it.second.second}" }, { search.only = it.first }, small = true)
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("已返回 ${search.done} / ${search.total} 个站点" + if (search.failed > 0) " · ${search.failed} 个失败" else "", color = IdjThemeColors.secondary, fontSize = 12.sp)
-                if (search.loading) TvSpinner(12)
             }
         }
     }
     val shown = if (search.only.isEmpty()) search.items else search.items.filter { it.uid == search.only }
     if (!search.all) LoadMore(search.grid, !search.loading && search.error == null) { search.more(site.uid) }
-    PosterGrid(search.grid, shown, landscape = false, open = open, label = if (search.all) { item -> search.sites[item.uid]?.first.orEmpty() } else null,
-        footer = { ListStatus(search.loading && !search.all || search.loading && search.items.isEmpty(), shown.isEmpty(), search.error, "没有找到「${search.submitted}」", null) })
+    PosterGrid(search.grid, shown, landscape = false, open = open, refreshing = search.loading && !search.loadingMore, onRefresh = onRefresh, label = if (search.all) { item -> search.sites[item.uid]?.first.orEmpty() } else null,
+        footer = { ListStatus(search.loadingMore, shown.isEmpty() && !search.loading, search.error, "没有找到「${search.submitted}」", null) })
 }
 
 /** The next page when the end comes near. [idle]: also when that happened while something was still loading. */
@@ -364,17 +375,44 @@ private fun LoadMore(grid: LazyGridState, idle: Boolean, load: () -> Unit) {
     LaunchedEffect(near, total, idle) { if (idle && near && total > 3) latest() }
 }
 
-/** Poster wall; landscape sites get 16:9 cards. Keys are stable, covers load at cell size. */
+/**
+ * Poster wall; landscape sites get 16:9 cards. Keys are stable, covers load at cell size.
+ * Pulling down at the very top refreshes the current site/category/search; once scrolled, a
+ * back-to-top disc floats at the bottom end, clear of the dock.
+ */
 @Composable
-private fun PosterGrid(state: LazyGridState, items: List<VodItem>, landscape: Boolean, open: (VodItem) -> Unit, label: ((VodItem) -> String)? = null, header: LazyGridScope.() -> Unit = {}, footer: @Composable () -> Unit) {
+private fun PosterGrid(state: LazyGridState, items: List<VodItem>, landscape: Boolean, open: (VodItem) -> Unit, refreshing: Boolean, onRefresh: () -> Unit, label: ((VodItem) -> String)? = null, header: LazyGridScope.() -> Unit = {}, footer: @Composable () -> Unit) {
     val m = LocalLayoutMetrics.current
-    LazyVerticalGrid(
-        GridCells.Fixed(if (landscape) m.wideCardCols else m.posterCols), Modifier.fillMaxSize(), state, PaddingValues(start = m.pagePadding, end = m.pagePadding, top = 6.dp, bottom = DockSpace),
-        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        header()
-        itemsIndexed(items, key = { i, it -> "${it.uid}|${it.id}|$i" }, contentType = { _, _ -> "poster" }) { _, item -> PosterCell(item, landscape, label?.invoke(item), open) }
-        item(key = "footer", span = { GridItemSpan(maxLineSpan) }) { footer() }
+    val cols = if (landscape) m.wideCardCols else m.posterCols
+    val scope = rememberCoroutineScope()
+    Box(Modifier.fillMaxSize()) {
+        GlassPullToRefresh(isRefreshing = refreshing, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
+            LazyVerticalGrid(
+                GridCells.Fixed(cols), Modifier.fillMaxSize(), state, PaddingValues(start = m.pagePadding, end = m.pagePadding, top = 6.dp, bottom = DockSpace),
+                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                header()
+                itemsIndexed(items, key = { i, it -> "${it.uid}|${it.id}|$i" }, contentType = { _, _ -> "poster" }) { _, item ->
+                    PosterCell(item, landscape, label?.invoke(item)) { tapped ->
+                        // Detail 同分类推荐: the list this title was opened from.
+                        Catalog.rememberSameCategory(tapped.sid, items.filter { !it.folder && it.action.isEmpty() }.map { it.series() })
+                        open(tapped)
+                    }
+                }
+                item(key = "footer", span = { GridItemSpan(maxLineSpan) }) { footer() }
+            }
+        }
+        val showBackToTop by remember(state, cols) {
+            derivedStateOf { state.firstVisibleItemIndex >= cols * 2 || (state.firstVisibleItemIndex > 0 && state.firstVisibleItemScrollOffset > 280) }
+        }
+        AnimatedVisibility(
+            visible = showBackToTop,
+            enter = fadeIn() + scaleIn(initialScale = 0.85f),
+            exit = fadeOut() + scaleOut(targetScale = 0.85f),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = rootBottomInset() + 12.dp),
+        ) {
+            BackToTopDisc { scope.launch { state.animateScrollToItem(0) } }
+        }
     }
 }
 
@@ -611,7 +649,7 @@ private fun ChannelRow(row: LiveRow, now: String, favorite: Boolean, logoTemplat
     val ch = row.channel
     val logo = ch.logo.ifEmpty { if (logoTemplate.contains("{name}")) logoTemplate.replace("{name}", ch.guideName) else "" }
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.size(56.dp, 40.dp).clip(RoundedCornerShape(10.dp)).background(c.glass).border(1.dp, c.hairline, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(56.dp, 40.dp).clip(RoundedCornerShape(10.dp)).background(c.glass).border(1.dp, gradientBorderBrush(c.hairline), RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
             if (logo.isEmpty()) Text(ch.name.take(4), color = c.secondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             else AsyncImage(ImageRequest.Builder(LocalContext.current).data(logo).crossfade(false).build(), null, Modifier.fillMaxSize().padding(5.dp), contentScale = ContentScale.Fit)
         }

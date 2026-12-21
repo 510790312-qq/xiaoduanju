@@ -1,5 +1,7 @@
 package app.iduanju.ui.tv.components
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -50,7 +52,7 @@ fun TvButton(
 ) {
     val focus = tvFocus(key = key, onClick = onClick, shape = PillShape, zone = zone, nav = nav, enabled = enabled, retainFocusWhenDisabled = retainFocusWhenDisabled)
     val colors = buttonColors(tone, focus.focused, IdjThemeColors)
-    val stroke = if (tone == TvButtonTone.Glass && !focus.focused) Modifier.border(1.dp, IdjThemeColors.glassBorder, PillShape) else Modifier
+    val stroke = if (tone == TvButtonTone.Glass && !focus.focused) Modifier.border(1.dp, gradientBorderBrush(IdjThemeColors.glassBorder), PillShape) else Modifier
     Row(
         modifier.then(focus.modifier).height(TvDimens.controlHeight)
             .background(colors.background, PillShape).then(stroke)

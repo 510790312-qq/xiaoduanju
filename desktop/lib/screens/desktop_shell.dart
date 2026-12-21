@@ -20,6 +20,8 @@ import 'home_screen.dart';
 import 'music_now_playing_overlay.dart';
 import 'music_screen.dart';
 import 'novel_screen.dart';
+import 'rss_screen.dart';
+import 'tools_screen.dart';
 import 'onboarding_overlay.dart';
 import 'player_screen.dart';
 import 'plugins_screen.dart';
@@ -258,6 +260,8 @@ class _DesktopShellState extends State<DesktopShell> {
                   ctrl.closeOverlays();
                 } else if (ctrl.windowFullScreen) {
                   ctrl.togglePlayerFullScreen(false);
+                } else if (ctrl.desktopFullScreen) {
+                  ctrl.toggleDesktopFullScreen(false);
                 } else if (ctrl.activeTab == NavTab.comic && ctrl.comicImmersive) {
                   ctrl.setComicImmersive(false);
                 } else if (ctrl.activeTab == NavTab.tvbox && ctrl.tvImmersive) {
@@ -620,6 +624,8 @@ class _DesktopShellState extends State<DesktopShell> {
     NavTab.novel,
     NavTab.music,
     NavTab.telegram,
+    NavTab.rss,
+    NavTab.tools,
     NavTab.plugins,
   ];
 
@@ -631,6 +637,8 @@ class _DesktopShellState extends State<DesktopShell> {
     NavTab.novel => NovelScreen(ctrl: ctrl),
     NavTab.music => MusicScreen(ctrl: ctrl),
     NavTab.telegram => TelegramScreen(ctrl: ctrl),
+    NavTab.rss => RssScreen(ctrl: ctrl),
+    NavTab.tools => ToolsScreen(ctrl: ctrl),
     NavTab.plugins => PluginsScreen(ctrl: ctrl),
     NavTab.player => const SizedBox.shrink(),
   };

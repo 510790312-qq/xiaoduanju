@@ -1,5 +1,7 @@
 package app.iduanju.music
 
+import app.iduanju.ui.components.gradientBorderBrush
+
 import android.app.Activity
 import android.os.Build
 import androidx.activity.compose.PredictiveBackHandler
@@ -213,7 +215,7 @@ private fun PhoneFloatingCapsuleMiniBar(
                     .shadow(4.dp, CircleShape)
                     .border(
                         width = 0.6.dp,
-                        color = Color.White.copy(alpha = if (CodaTheme.dark) 0.22f else 0.48f),
+                        brush = gradientBorderBrush(Color.White.copy(alpha = if (CodaTheme.dark) 0.22f else 0.48f)),
                         shape = CircleShape,
                     ),
             )
@@ -428,7 +430,7 @@ fun ReaderMusicMiniBar(modifier: Modifier = Modifier) {
             .height(44.dp)
             .clip(CircleShape)
             .background(Color(0xE0101016))
-            .border(0.75.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+            .border(0.75.dp, gradientBorderBrush(Color.White.copy(alpha = 0.16f)), CircleShape)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
