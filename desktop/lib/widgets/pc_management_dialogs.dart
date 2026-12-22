@@ -385,9 +385,12 @@ class _PluginConfigDialogState extends State<PluginConfigDialog> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // Account quick section if allowsLogin
-                        if (pl.allowsLogin) ...[
-                          Text('账号与登录态', style: TextStyle(color: c.text, fontSize: 13.5, fontWeight: FontWeight.w700)),
+                        // Account or Cloudflare/site Cookie quick section
+                        if (pl.supportsCookieImport) ...[
+                          Text(
+                            pl.allowsLogin ? '账号与登录态' : '站点会话 / Cookie 导入',
+                            style: TextStyle(color: c.text, fontSize: 13.5, fontWeight: FontWeight.w700),
+                          ),
                           const SizedBox(height: 8),
                           Container(
                             padding: const EdgeInsets.all(12),
@@ -400,18 +403,23 @@ class _PluginConfigDialogState extends State<PluginConfigDialog> {
                               children: [
                                 Expanded(
                                   child: Text(
-                                    prof != null
-                                        ? '已登录：${prof.nickname}${prof.cookieCount > 0 ? "（会话 ${prof.cookieCount} 项）" : ""}'
-                                        : '尚未登录该插件账号',
+                                    pl.allowsLogin
+                                        ? (prof != null
+                                              ? '已登录：${prof.nickname}${prof.cookieCount > 0 ? "（会话 ${prof.cookieCount} 项）" : ""}'
+                                              : '尚未登录该插件账号')
+                                        : '用于同步 Cloudflare 人机验证或网页会话 Cookie（无需账号登录）',
                                     style: TextStyle(
-                                      color: prof != null ? c.accent : c.secondary,
+                                      color: (pl.allowsLogin && prof != null) ? c.accent : c.secondary,
                                       fontSize: 13,
                                       fontWeight: FontWeight.w600,
                                     ),
                                   ),
                                 ),
+                                const SizedBox(width: 8),
                                 YMAsyncButton(
-                                  label: prof != null ? '重新登录 / Cookie' : '账号登录',
+                                  label: pl.allowsLogin
+                                      ? (prof != null ? '重新登录 / Cookie' : '账号登录')
+                                      : '导入 Cookie',
                                   focused: true,
                                   height: 30,
                                   onPressed: () async {
@@ -421,6 +429,7 @@ class _PluginConfigDialogState extends State<PluginConfigDialog> {
                                         ctrl: ctrl,
                                         pluginId: pl.id,
                                         pluginName: pl.name,
+                                        allowsLogin: pl.allowsLogin,
                                         supportsQr: pl.supportsQrLogin,
                                         loginUrl: pl.resolvedLoginUrl,
                                       ),

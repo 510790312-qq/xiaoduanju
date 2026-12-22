@@ -307,6 +307,7 @@ class QrLoginDialog extends StatefulWidget {
   final AppController ctrl;
   final String pluginId;
   final String pluginName;
+  final bool? allowsLogin;
   final bool? supportsQr;
   final String? loginUrl;
 
@@ -315,6 +316,7 @@ class QrLoginDialog extends StatefulWidget {
     required this.ctrl,
     required this.pluginId,
     required this.pluginName,
+    this.allowsLogin,
     this.supportsQr,
     this.loginUrl,
   });
@@ -324,6 +326,7 @@ class QrLoginDialog extends StatefulWidget {
 }
 
 class _QrLoginDialogState extends State<QrLoginDialog> {
+  late bool _allowsLogin;
   late bool _supportsQr;
   String? _loginUrl;
   int _mode = 0; // 0: 扫码登录, 1: 浏览器 + Cookie 登录
@@ -342,7 +345,8 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
   void initState() {
     super.initState();
     final pl = widget.ctrl.plugins.where((p) => p.id == widget.pluginId).firstOrNull;
-    _supportsQr = widget.supportsQr ?? (pl?.supportsQrLogin ?? false);
+    _allowsLogin = widget.allowsLogin ?? (pl?.allowsLogin ?? false);
+    _supportsQr = _allowsLogin && (widget.supportsQr ?? (pl?.supportsQrLogin ?? false));
     _loginUrl = widget.loginUrl ?? pl?.resolvedLoginUrl;
     _mode = _supportsQr ? 0 : 1;
     if (_supportsQr) {
@@ -422,6 +426,10 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
           nick.isNotEmpty ? '${widget.pluginName} 登录成功：$nick' : '${widget.pluginName} Cookie 已导入并登录',
         );
         Navigator.of(context).pop(true);
+      } else if (res['cfSynced'] == true) {
+        final msg = (res['message'] ?? '').toString().trim();
+        widget.ctrl.showToast(msg.isNotEmpty ? msg : '${widget.pluginName} Cookie 已导入，可返回重试请求');
+        Navigator.of(context).pop(true);
       } else {
         setState(() {
           _cookieError = true;
@@ -464,7 +472,7 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      '${widget.pluginName} 账号登录',
+                      _allowsLogin ? '${widget.pluginName} 账号登录' : '${widget.pluginName} · 导入 Cookie',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(color: c.text, fontSize: 17, fontWeight: FontWeight.w800),
@@ -536,7 +544,9 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
                 Text(
                   _supportsQr
                       ? '如果扫码受限或更习惯网页登录，可直接在系统浏览器登录后复制 Cookie 粘贴到下方：'
-                      : '该插件使用网页会话鉴权（如 QQ / 酷狗 / 网页账号）：先在系统浏览器完成登录，再复制 Cookie 粘贴到下方即可同步账号与云歌单。',
+                      : _allowsLogin
+                      ? '该插件使用网页会话鉴权（如 QQ / 酷狗 / 网页账号）：先在系统浏览器完成登录，再复制 Cookie 粘贴到下方即可同步账号与云歌单。'
+                      : '如该站点触发 Cloudflare 人机验证或需要网页会话：先在系统浏览器打开对应站点完成验证，再复制 Cookie（含 cf_clearance 等）粘贴到下方即可同步会话重试。',
                   style: TextStyle(color: c.secondary, fontSize: 12.5, height: 1.55),
                 ),
                 if (_loginUrl != null && _loginUrl!.isNotEmpty) ...[
@@ -544,7 +554,7 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
                   Row(
                     children: [
                       YMAsyncButton(
-                        label: '在浏览器打开登录页',
+                        label: _allowsLogin ? '在浏览器打开登录页' : '在浏览器打开站点',
                         loadingLabel: '正在打开…',
                         icon: Icons.open_in_new_rounded,
                         focused: true,
@@ -610,8 +620,8 @@ class _QrLoginDialogState extends State<QrLoginDialog> {
                     ),
                     const SizedBox(width: 12),
                     YMAsyncButton(
-                      label: '验证并登录',
-                      loadingLabel: '正在校验…',
+                      label: _allowsLogin ? '验证并登录' : '导入 Cookie',
+                      loadingLabel: _allowsLogin ? '正在校验…' : '正在导入…',
                       icon: Icons.verified_user_outlined,
                       filled: true,
                       height: 36,

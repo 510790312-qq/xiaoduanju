@@ -506,13 +506,44 @@ extension AppControllerComicMusicExt on AppController {
         'quality': settings.musicPreferredQuality,
       }) as Map<String, dynamic>;
       if (gen != _musicPlayGen) return; // a newer tap superseded this one
-      final url = (res['proxiedUrl'] ?? res['url'] ?? '').toString();
+      var url = (res['proxiedUrl'] ?? res['url'] ?? '').toString();
       if (url.isEmpty) throw const RpcException('E_PLAY', '未能解析歌曲直链');
       currentAudioQuality = (res['quality'] ?? '').toString();
       currentAudioEntitlement = (res['entitlement'] ?? '').toString();
       currentAudioSource = (res['actualSource'] ?? track.platform).toString();
-      if ((res['entitlement'] ?? '').toString() == 'preview') {
-        showToast('当前音源仅返回 30 秒试听片段，正在尝试自动换源完整版…');
+      if (currentAudioEntitlement == 'preview') {
+        // Recommendation tracks often resolve to a marked 30s trial.
+        // Find a complete line BEFORE opening the player instead of
+        // playing the trial and waiting for the duration event (which
+        // never fired when the track metadata lacked a duration).
+        showToast('当前音源仅返回试听片段，正在自动切换完整版…');
+        try {
+          final result = await fetchMusicAlternatives(track)
+              .timeout(const Duration(seconds: 15));
+          if (gen != _musicPlayGen) return;
+          for (final alt in result.alts) {
+            final altUrl = (alt['proxiedUrl'] ?? alt['url'] ?? '').toString();
+            if (altUrl.isNotEmpty &&
+                altUrl != url &&
+                (alt['entitlement'] ?? '').toString() != 'preview') {
+              url = altUrl;
+              currentAudioQuality = (alt['quality'] ?? '').toString();
+              currentAudioEntitlement =
+                  (alt['entitlement'] ?? '').toString();
+              currentAudioSource =
+                  (alt['sourceLabel'] ?? currentAudioSource).toString();
+              showToast('已自动切换完整版（$currentAudioSource）');
+              break;
+            }
+          }
+          if (currentAudioEntitlement == 'preview') {
+            showToast('全部音源暂时只有试听片段，可点「换源」或登录账号听完整版');
+          }
+        } catch (_) {
+          if (gen != _musicPlayGen) return;
+          // Alternatives timed out: play the trial now; the duration
+          // watcher below still upgrades it in the background.
+        }
       }
 
       // Backfill missing cover / album from resolve payload or cached hub playlists
@@ -650,8 +681,21 @@ extension AppControllerComicMusicExt on AppController {
     if (track == null || core == null || _previewUpgrading) return;
     final expectedSec = track.durationMs / 1000.0;
     final actualSec = actual.inMilliseconds / 1000.0;
-    if (expectedSec <= 75 || actualSec < 10 || actualSec > 65) return;
-    if (actualSec >= expectedSec * 0.55) return;
+    if (actualSec < 10 || actualSec > 65) return;
+    // Recommendation metadata often carries no duration (or the trial
+    // length itself), which used to disable this upgrade entirely.
+    // A ~30s stream is a trial unless the track is genuinely short:
+    // known-short tracks (<=75s metadata matching the stream) skip,
+    // unknown-duration tracks only trigger in the classic trial band.
+    if (expectedSec > 75) {
+      if (actualSec >= expectedSec * 0.55) return;
+    } else if (expectedSec > 0) {
+      // Metadata holding the trial length itself (~30s) is suspect too;
+      // other genuinely short tracks keep playing untouched.
+      if (expectedSec < 20 || expectedSec > 40) return;
+    } else if (actualSec < 15 || actualSec > 45) {
+      return;
+    }
     final key = '${track.uid}|$currentMusicStreamUrl';
     if (_previewUpgradeTriedKey == key) return;
     _previewUpgradeTriedKey = key;

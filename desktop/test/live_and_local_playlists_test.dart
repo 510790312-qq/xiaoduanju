@@ -202,5 +202,35 @@ void main() {
       expect(portableShape.cover, 'https://img.example.com/m.jpg');
       expect(portableShape.trackCount, 1);
     });
+
+    test('cloudflare-only plugin supportsCookieImport without allowsLogin', () {
+      final cfOnly = InstalledPlugin.fromJson({
+        'id': 'com.idj.bundled.hanime1',
+        'enabled': true,
+        'manifest': {
+          'id': 'com.idj.bundled.hanime1',
+          'name': 'Hanime1',
+          'version': '1.0.0',
+          'type': 'video',
+          'adult': true,
+          'author': {'name': 'i短剧'},
+          'capabilities': ['home', 'detail', 'play'],
+          'permissions': {
+            'http': ['hanime1.me', '*.hanime1.me'],
+            'cloudflare': true,
+            'login': false,
+          },
+        },
+      });
+      expect(cfOnly.allowsLogin, isFalse);
+      expect(cfOnly.allowsCloudflare, isTrue);
+      expect(cfOnly.supportsQrLogin, isFalse);
+      expect(cfOnly.supportsCookieImport, isTrue);
+      expect(cfOnly.resolvedLoginUrl, 'https://hanime1.me/');
+
+      final offline = _makePlugin(id: 'com.idj.offline', name: '离线工具', type: 'tool');
+      expect(offline.allowsCloudflare, isFalse);
+      expect(offline.supportsCookieImport, isFalse);
+    });
   });
 }

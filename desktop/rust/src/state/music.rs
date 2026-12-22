@@ -228,6 +228,58 @@ fn entitlement_rank(ent: &str) -> u8 {
     }
 }
 
+/// Track duration from plugin payloads. Recommendation/daily payloads use
+/// varying keys (`durationMs`, `dt`, "03:33" strings); reading only a
+/// numeric `duration` dropped the length, which disabled the Dart-side
+/// trial-stream upgrade that compares stream vs track duration.
+fn parse_track_duration_ms(o: &Value) -> i64 {
+    for key in ["durationMs", "duration_ms", "duration", "dt", "length", "time"] {
+        match o.get(key) {
+            Some(Value::Number(n)) => {
+                if let Some(d) = n.as_f64() {
+                    if d > 0.0 {
+                        return if d > 10_000.0 { d as i64 } else { (d * 1000.0) as i64 };
+                    }
+                }
+            }
+            Some(Value::String(t)) => {
+                let parts: Vec<&str> = t.trim().split(':').collect();
+                if parts.len() == 2 || parts.len() == 3 {
+                    let mut sec = 0i64;
+                    let mut ok = true;
+                    for part in &parts {
+                        match part.trim().parse::<i64>() {
+                            Ok(v) => sec = sec * 60 + v,
+                            Err(_) => { ok = false; break; }
+                        }
+                    }
+                    if ok && sec > 0 {
+                        return sec * 1000;
+                    }
+                } else if let Ok(d) = t.trim().parse::<f64>() {
+                    if d > 0.0 {
+                        return if d > 10_000.0 { d as i64 } else { (d * 1000.0) as i64 };
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    0
+}
+
+/// Stream duration declared by a resolve payload, in seconds (0 = absent).
+fn stream_duration_sec(o: &Value) -> f64 {
+    for key in ["trialDuration", "previewDuration", "streamDuration", "durationSec", "duration"] {
+        if let Some(d) = o.get(key).and_then(|v| v.as_f64()) {
+            if d > 0.0 {
+                return if d > 10_000.0 { d / 1000.0 } else { d };
+            }
+        }
+    }
+    0.0
+}
+
 /// MusicFree quality keys are low/standard/high/super; map the canonical
 /// quality ids (and per-source picks) onto them.
 fn musicfree_quality(quality: &str) -> &'static str {
@@ -359,12 +411,7 @@ impl CoreEngine {
             let album = str_field(o.get("album").or_else(|| o.get("albumName")));
             let raw_cover = track_cover_field(o);
             let cover = self.proxy_image_if_needed(&plugin, &raw_cover, None, None);
-            let dur_raw = o.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let duration_ms = if dur_raw > 10_000.0 {
-                dur_raw as i64
-            } else {
-                (dur_raw * 1000.0) as i64
-            };
+            let duration_ms = parse_track_duration_ms(o);
             let quality_label = opt_str_field(o.get("quality")).unwrap_or_else(|| "标准".to_string());
             let ent = str_field(o.get("entitlement")).to_ascii_lowercase();
             let entitlement =
@@ -1192,13 +1239,7 @@ impl CoreEngine {
                                 if id.is_empty() || title.is_empty() {
                                     continue;
                                 }
-                                let dur_raw =
-                                    t.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                                let duration_ms = if dur_raw > 10_000.0 {
-                                    dur_raw as i64
-                                } else {
-                                    (dur_raw * 1000.0) as i64
-                                };
+                                let duration_ms = parse_track_duration_ms(t);
                                 tracks.push(MusicTrack {
                                     id,
                                     plugin_id: src.id.clone(),
@@ -1481,7 +1522,12 @@ impl CoreEngine {
         let lx_platform = str_field(track.get("lxPlatform")).to_ascii_lowercase();
         let track_dur_ms = track.get("durationMs").and_then(|v| v.as_i64()).unwrap_or(0);
 
-        // Fast-path: track already includes a direct streamUrl
+        let mut best_preview: Option<MusicResolveResult> = None;
+
+        // Fast-path: track already includes a direct streamUrl. A marked
+        // trial stream must NOT short-circuit here (recommendation tracks
+        // often carry one): keep it as the preview fallback and let the
+        // own-source resolve + cross-source race find a complete line.
         let direct_url = str_field(track.get("streamUrl"));
         if direct_url.starts_with("http://") || direct_url.starts_with("https://") {
             let hdrs = extract_headers_map(track.get("streamHeaders"));
@@ -1495,11 +1541,11 @@ impl CoreEngine {
                     ..Default::default()
                 }))
             };
-            return Ok(json!(MusicResolveResult {
+            let direct_res = MusicResolveResult {
                 url: direct_url.clone(),
                 proxied_url: proxied,
                 headers: hdrs,
-                quality: opt_str_field(track.get("qualityLabel")).unwrap_or(quality),
+                quality: opt_str_field(track.get("qualityLabel")).unwrap_or_else(|| quality.clone()),
                 entitlement: classify_stream_entitlement(
                     &str_field(track.get("entitlement")),
                     &str_field(track.get("qualityLabel")),
@@ -1513,153 +1559,167 @@ impl CoreEngine {
                 cover: opt_str_field(track.get("cover"))
                     .map(|c| self.proxy_plain_external_image_if_needed(&c)),
                 album: opt_str_field(track.get("album")),
-            }));
-        }
-
-        let mut best_preview: Option<MusicResolveResult> = None;
-
-        // 1) Try native idj1 `type: "music"` plugin first
-        let idj_pl = self
-            .store
-            .read()
-            .state
-            .plugins
-            .iter()
-            .find(|p| p.id == plugin_id && p.manifest.kind == PluginType::Music)
-            .cloned();
-        if let Some(pl) = idj_pl {
-            // The track's own source gets a short deadline: a slow plugin
-            // must not hold first sound hostage while fallbacks sit idle.
-            let primary = tokio::time::timeout(
-                Duration::from_secs(8),
-                self.resolve_idj1_music_once(
-                    &pl,
-                    &song_id,
-                    &title,
-                    &artist,
-                    &quality,
-                    &extra_hash,
-                    track_dur_ms,
-                ),
-            )
-            .await
-            .ok()
-            .flatten();
-            if let Some(res) = primary {
-                if res.entitlement != "preview" {
-                    return Ok(json!(res));
-                }
-                best_preview = Some(res);
+            };
+            if direct_res.entitlement != "preview" {
+                return Ok(json!(direct_res));
             }
+            best_preview = Some(direct_res);
         }
 
-        // 2) Try legacy `music_plugins` (NAS / MusicFree) if matched by plugin_id
-        let legacy_pl = self
-            .store
-            .read()
-            .state
-            .music_plugins
-            .iter()
-            .find(|m| m.id == plugin_id)
-            .cloned();
-        if let Some(src) = legacy_pl {
-            if src.protocol == "nas" {
-                let ncfg = src
-                    .nas_config
-                    .as_ref()
-                    .ok_or(("E_CONFIG".into(), "缺少 NAS 配置".into()))?;
-                let mut res = nas_resolve_stream(ncfg, &song_id)
+        // ALL imported/enabled sources resolve CONCURRENTLY: the track's
+        // own plugin, legacy MusicFree/青听/NAS, LX scripts, cross-source
+        // idj1 plugins and cross MusicFree sources race together and the
+        // first complete (non-preview) line wins. The old chain resolved
+        // the own source first (up to 8s) and only then started fallbacks,
+        // so a preview-only recommendation track wasted that whole window
+        // before any complete line was even probed. Slow sources hit their
+        // own deadline and are skipped; when a preview line is already in
+        // hand the whole race is capped at 7s and the Dart side upgrades
+        // in the background.
+        {
+            type ResolveFut<'a> =
+                Pin<Box<dyn Future<Output = Option<MusicResolveResult>> + Send + 'a>>;
+            let mut futs: FuturesUnordered<ResolveFut<'_>> = FuturesUnordered::new();
+            let engine = self;
+
+            // Own native idj1 `type: "music"` plugin.
+            let idj_pl = self
+                .store
+                .read()
+                .state
+                .plugins
+                .iter()
+                .find(|p| p.id == plugin_id && p.manifest.kind == PluginType::Music)
+                .cloned();
+            if let Some(pl) = idj_pl {
+                let (sid, t, a, q, eh) = (
+                    song_id.clone(),
+                    title.clone(),
+                    artist.clone(),
+                    quality.clone(),
+                    extra_hash.clone(),
+                );
+                futs.push(Box::pin(async move {
+                    tokio::time::timeout(
+                        Duration::from_secs(10),
+                        engine.resolve_idj1_music_once(&pl, &sid, &t, &a, &q, &eh, track_dur_ms),
+                    )
                     .await
-                    .map_err(|e| ("E_INTERNAL".into(), e))?;
-                if !res.headers.is_empty() {
-                    res.proxied_url = Some(self.proxy.register_stream(ProxyTicket {
-                        url: res.url.clone(),
-                        headers: res.headers.clone(),
-                        format: "audio".into(),
-                        ..Default::default()
-                    }));
-                }
-                return Ok(json!(res));
-            } else if src.protocol == "musicfree" {
-                let raw_track = track.get("raw").cloned().unwrap_or(track.clone());
-                if let Ok(Ok(res)) = tokio::time::timeout(
-                    Duration::from_secs(8),
-                    invoke_musicfree(
-                        src.clone(),
-                        "mediaSource".into(),
-                        json!({ "track": raw_track, "quality": musicfree_quality(&quality) }),
-                    ),
-                )
-                .await
-                {
-                    let url = str_field(res.get("url"));
-                    if !url.is_empty() {
+                    .ok()
+                    .flatten()
+                }));
+            }
+
+            // Own legacy source (NAS / MusicFree / 青听 delegation).
+            let legacy_pl = self
+                .store
+                .read()
+                .state
+                .music_plugins
+                .iter()
+                .find(|m| m.id == plugin_id)
+                .cloned();
+            if let Some(src) = legacy_pl {
+                if src.protocol == "nas" {
+                    if let Some(ncfg) = src.nas_config.clone() {
+                        let sid = song_id.clone();
+                        futs.push(Box::pin(async move {
+                            let mut res = tokio::time::timeout(
+                                Duration::from_secs(10),
+                                nas_resolve_stream(&ncfg, &sid),
+                            )
+                            .await
+                            .ok()?
+                            .ok()?;
+                            if !res.headers.is_empty() {
+                                res.proxied_url = Some(engine.proxy.register_stream(ProxyTicket {
+                                    url: res.url.clone(),
+                                    headers: res.headers.clone(),
+                                    format: "audio".into(),
+                                    ..Default::default()
+                                }));
+                            }
+                            Some(res)
+                        }));
+                    }
+                } else if src.protocol == "musicfree" {
+                    let raw_track = track.get("raw").cloned().unwrap_or(track.clone());
+                    let q = quality.clone();
+                    futs.push(Box::pin(async move {
+                        let res = tokio::time::timeout(
+                            Duration::from_secs(10),
+                            invoke_musicfree(
+                                src.clone(),
+                                "mediaSource".into(),
+                                json!({ "track": raw_track, "quality": musicfree_quality(&q) }),
+                            ),
+                        )
+                        .await
+                        .ok()?
+                        .ok()?;
+                        let url = str_field(res.get("url"));
+                        if url.is_empty() {
+                            return None;
+                        }
                         let headers = extract_headers_map(res.get("headers"));
                         let proxied_url =
                             if headers.is_empty() && !crate::net_proxy::should_proxy_external_streams() {
                                 Some(url.clone())
                             } else {
-                                Some(self.proxy.register_stream(ProxyTicket {
+                                Some(engine.proxy.register_stream(ProxyTicket {
                                     url: url.clone(),
                                     headers: headers.clone(),
                                     format: "audio".into(),
                                     ..Default::default()
                                 }))
                             };
-                        return Ok(json!(MusicResolveResult {
+                        Some(MusicResolveResult {
                             url: url.clone(),
                             proxied_url,
                             headers,
-                            quality: format!("{} · {}", musicfree_quality(&quality), src.name),
-                            entitlement: classify_stream_entitlement("", "", &url, false, 0.0, track_dur_ms).to_string(),
-                            actual_source: src.name,
+                            quality: format!("{} · {}", musicfree_quality(&q), src.name),
+                            entitlement: classify_stream_entitlement(
+                                &str_field(res.get("entitlement")),
+                                "",
+                                &url,
+                                res.get("trial").and_then(|v| v.as_bool()).unwrap_or(false),
+                                stream_duration_sec(&res),
+                                track_dur_ms,
+                            )
+                            .to_string(),
+                            actual_source: src.name.clone(),
                             cover: { let c = track_cover_field(&res); if c.is_empty() { None } else { Some(c) } }
-                                .map(|c| self.proxy_plain_external_image_if_needed(&c)),
+                                .map(|c| engine.proxy_plain_external_image_if_needed(&c)),
                             album: opt_str_field(res.get("album")),
+                        })
+                    }));
+                } else if src.protocol == "qingtin" {
+                    let code = qingtin_line_code(&src);
+                    if let Some(pl) = self.qingtin_delegate_plugin(&code, "play") {
+                        let (sid, t, a, q, eh) = (
+                            song_id.clone(),
+                            title.clone(),
+                            artist.clone(),
+                            quality.clone(),
+                            extra_hash.clone(),
+                        );
+                        let src_name = src.name.clone();
+                        futs.push(Box::pin(async move {
+                            let mut res = tokio::time::timeout(
+                                Duration::from_secs(10),
+                                engine.resolve_idj1_music_once(&pl, &sid, &t, &a, &q, &eh, track_dur_ms),
+                            )
+                            .await
+                            .ok()
+                            .flatten()?;
+                            if res.entitlement != "preview" {
+                                res.actual_source = format!("青听 · {}", src_name);
+                            }
+                            Some(res)
                         }));
                     }
                 }
-            } else if src.protocol == "qingtin" {
-                let code = qingtin_line_code(&src);
-                if let Some(pl) = self.qingtin_delegate_plugin(&code, "play") {
-                    let delegated = tokio::time::timeout(
-                        Duration::from_secs(8),
-                        self.resolve_idj1_music_once(
-                            &pl,
-                            &song_id,
-                            &title,
-                            &artist,
-                            &quality,
-                            &extra_hash,
-                            track_dur_ms,
-                        ),
-                    )
-                    .await
-                    .ok()
-                    .flatten();
-                    if let Some(mut res) = delegated {
-                        if res.entitlement != "preview" {
-                            res.actual_source = format!("青听 · {}", src.name);
-                            return Ok(json!(res));
-                        }
-                        best_preview = Some(res);
-                    }
-                }
             }
-        }
-
-        // 3) Fallback race: LX scripts, cross-source idj1 plugins and
-        // MusicFree sources all probe CONCURRENTLY and the first complete
-        // line wins. The old code walked every source serially (each with
-        // a 15-28s internal cap), so a preview-only own source meant
-        // waiting through the whole list before any sound. When we already
-        // hold a preview line the race is capped at 7s — the preview then
-        // starts playing and the Dart side upgrades it in the background.
-        {
-            type ResolveFut<'a> =
-                Pin<Box<dyn Future<Output = Option<MusicResolveResult>> + Send + 'a>>;
-            let mut futs: FuturesUnordered<ResolveFut<'_>> = FuturesUnordered::new();
-            let engine = self;
 
             // 3a) Installed enabled LX custom JS scripts.
             let lx_scripts: Vec<MusicPluginConfig> = self
@@ -2887,5 +2947,16 @@ mod qingtin_tests {
         let o = json!({ "album": { "cover": "", "blurPicUrl": "https://x/e.jpg" } });
         assert_eq!(track_cover_field(&o), "https://x/e.jpg");
         assert_eq!(track_cover_field(&json!({ "title": "x" })), "");
+    }
+    #[test]
+    fn track_duration_variants_and_trial_classify() {
+        assert_eq!(parse_track_duration_ms(&json!({"duration": 213})), 213_000);
+        assert_eq!(parse_track_duration_ms(&json!({"durationMs": 213_000})), 213_000);
+        assert_eq!(parse_track_duration_ms(&json!({"dt": 213_000})), 213_000);
+        assert_eq!(parse_track_duration_ms(&json!({"duration": "03:33"})), 213_000);
+        assert_eq!(parse_track_duration_ms(&json!({})), 0);
+        // 30s stream against a 213s track is a trial even unmarked.
+        assert_eq!(classify_stream_entitlement("", "", "https://x/a.mp3", false, 30.0, 213_000), "preview");
+        assert_eq!(stream_duration_sec(&json!({"duration": 30})), 30.0);
     }
 }

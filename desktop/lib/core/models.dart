@@ -80,6 +80,7 @@ class InstalledPlugin {
   final bool adult;
   final bool enabled;
   final bool allowsLogin;
+  final bool allowsCloudflare;
   final String? loginUrl;
   final List<String> capabilities;
   final List<String> httpDomains;
@@ -101,6 +102,7 @@ class InstalledPlugin {
     required this.adult,
     required this.enabled,
     this.allowsLogin = false,
+    this.allowsCloudflare = false,
     this.loginUrl,
     required this.capabilities,
     required this.httpDomains,
@@ -115,6 +117,7 @@ class InstalledPlugin {
 
   bool hasCap(String cap) => capabilities.contains(cap);
   bool get supportsQrLogin => allowsLogin && hasCap('authQrStart') && hasCap('authQrPoll');
+  bool get supportsCookieImport => allowsLogin || allowsCloudflare || httpDomains.isNotEmpty;
   String? get resolvedLoginUrl {
     final direct = loginUrl?.trim();
     if (direct != null && direct.isNotEmpty) return direct;
@@ -139,6 +142,7 @@ class InstalledPlugin {
       adult: m['adult'] == true,
       enabled: j['enabled'] != false,
       allowsLogin: perms['login'] == true,
+      allowsCloudflare: perms['cloudflare'] == true,
       loginUrl: m['loginUrl']?.toString(),
       capabilities: ((m['capabilities'] as List?) ?? const []).map((e) => e.toString()).toList(),
       httpDomains: ((perms['http'] as List?) ?? const []).map((e) => e.toString()).toList(),

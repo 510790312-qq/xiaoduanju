@@ -349,26 +349,61 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: YMControlSurface(
                     radius: 16,
                     padding: const EdgeInsets.all(20),
-                    child: Row(
-                      children: [
-                        Icon(Icons.error_outline, color: c.danger, size: 20),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(ctrl.homeError!, style: TextStyle(color: c.text, fontSize: 13.5)),
-                        ),
-                        YMAsyncButton(
-                          label: '重试',
-                          loadingLabel: '加载中…',
-                          focused: true,
-                          height: 34,
-                          loading: ctrl.loadingHome,
-                          onPressed: () async {
-                            if (ctrl.activeSourceId != null) {
-                              await ctrl.selectHomeSource(ctrl.activeSourceId!);
-                            }
-                          },
-                        ),
-                      ],
+                    child: Builder(
+                      builder: (context) {
+                        final err = ctrl.homeError!;
+                        final activePl = ctrl.plugins.where((p) => p.id == ctrl.activeSourceId).firstOrNull;
+                        final showCookieBtn = activePl != null &&
+                            activePl.supportsCookieImport &&
+                            (err.contains('E_CF_REQUIRED') || err.contains('Cloudflare'));
+                        return Row(
+                          children: [
+                            Icon(Icons.error_outline, color: c.danger, size: 20),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(err, style: TextStyle(color: c.text, fontSize: 13.5)),
+                            ),
+                            if (showCookieBtn) ...[
+                              const SizedBox(width: 10),
+                              YMAsyncButton(
+                                label: '导入 Cookie',
+                                icon: Icons.cookie_outlined,
+                                focused: true,
+                                height: 34,
+                                onPressed: () async {
+                                  final ok = await showDialog<bool>(
+                                    context: context,
+                                    builder: (_) => QrLoginDialog(
+                                      ctrl: ctrl,
+                                      pluginId: activePl.id,
+                                      pluginName: activePl.name,
+                                      allowsLogin: activePl.allowsLogin,
+                                      supportsQr: activePl.supportsQrLogin,
+                                      loginUrl: activePl.resolvedLoginUrl,
+                                    ),
+                                  );
+                                  if (ok == true && ctrl.activeSourceId != null) {
+                                    await ctrl.selectHomeSource(ctrl.activeSourceId!);
+                                  }
+                                },
+                              ),
+                            ],
+                            const SizedBox(width: 10),
+                            YMAsyncButton(
+                              label: '重试',
+                              loadingLabel: '加载中…',
+                              focused: !showCookieBtn,
+                              height: 34,
+                              loading: ctrl.loadingHome,
+                              onPressed: () async {
+                                if (ctrl.activeSourceId != null) {
+                                  await ctrl.selectHomeSource(ctrl.activeSourceId!);
+                                }
+                              },
+                            ),
+                          ],
+                        );
+                      },
                     ),
                   ),
                 ),

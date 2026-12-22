@@ -1101,7 +1101,8 @@ impl HostBridgeState {
             .cookie_share
             .clone()
             .unwrap_or_default();
-        let persist_session = self.plugin.manifest.permissions.login.unwrap_or(false);
+        let persist_session = self.plugin.manifest.permissions.login.unwrap_or(false)
+            || self.plugin.manifest.permissions.cloudflare.unwrap_or(false);
         let plugin_id = self.plugin.id.clone();
         let sink = self.log_sink.clone();
         let client = if direct {
@@ -1293,7 +1294,7 @@ impl HostBridgeState {
                         Err((
                             "E_CF_REQUIRED".to_string(),
                             format!(
-                                "站点触发 Cloudflare 人机验证（{}），请在浏览器完成验证后通过插件「Cookie 导入」同步会话重试",
+                                "站点触发 Cloudflare 人机验证（{}），请在浏览器完成验证后，前往「插件管理」点击对应插件的「导入 Cookie」同步会话后重试",
                                 final_url
                             ),
                         )),

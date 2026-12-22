@@ -1848,4 +1848,64 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(tmp);
     }
+
+    #[test]
+    fn cloudflare_plugin_import_cookies_persists_without_creating_account_profile() {
+        let tmp = std::env::temp_dir().join(format!("idj_cf_cookie_{}", uuid::Uuid::new_v4()));
+        let eng = state::CoreEngine::init(tmp.clone()).unwrap();
+
+        let cf_plugin = json!({
+            "manifest": {
+                "schema": 1,
+                "id": "com.test.cfonly",
+                "name": "CF测试源",
+                "version": "1.0.0",
+                "author": { "name": "test" },
+                "type": "video",
+                "adult": false,
+                "minAppVersion": "1.0.0",
+                "entry": "main.js",
+                "permissions": {
+                    "http": ["cf.example.com", "*.cf.example.com"],
+                    "cloudflare": true,
+                    "login": false
+                },
+                "capabilities": ["home", "detail", "play"]
+            },
+            "files": {
+                "main.js": "export default { async home() { return { items: [] }; }, async detail() { return {}; }, async play() { return {}; } };"
+            }
+        });
+        let inst = eng.invoke("plugin.install_text", json!({ "text": cf_plugin.to_string() }));
+        assert!(inst.ok, "plugin.install_text failed: {:?}", inst.error);
+
+        let imp = eng.invoke(
+            "plugin.import_cookies",
+            json!({
+                "pluginId": "com.test.cfonly",
+                "url": "",
+                "cookies": "cf_clearance=tok_abc_123; path=/; domain=.cf.example.com"
+            }),
+        );
+        assert!(imp.ok, "plugin.import_cookies failed: {:?}", imp.error);
+        let data = imp.data.unwrap();
+        assert_eq!(data["ok"], json!(true));
+        assert_eq!(data["imported"], json!(1));
+        assert_eq!(data["loggedIn"], json!(false));
+        assert_eq!(data["cfSynced"], json!(true));
+
+        let snap = eng.invoke("library.snapshot", json!({})).data.unwrap();
+        assert!(
+            snap["accountProfiles"].get("com.test.cfonly").is_none(),
+            "cloudflare-only plugin must not create a fake account profile"
+        );
+
+        let jar_dir = tmp.join("plugins").join("com.test.cfonly");
+        let jar = plugin_runtime::load_plugin_cookies(&jar_dir);
+        assert_eq!(jar.len(), 1);
+        assert_eq!(jar[0].name, "cf_clearance");
+        assert_eq!(jar[0].value, "tok_abc_123");
+
+        let _ = std::fs::remove_dir_all(tmp);
+    }
 }

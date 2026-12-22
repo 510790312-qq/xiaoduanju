@@ -189,6 +189,17 @@ impl CoreEngine {
             }));
         }
 
+        // Cloudflare / non-login plugins import cookies into the sandbox jar without creating a fake account profile.
+        if plugin.manifest.permissions.login != Some(true) {
+            return Ok(json!({
+                "ok": true,
+                "imported": imported,
+                "loggedIn": false,
+                "cfSynced": true,
+                "message": format!("已导入 {} 条站点 Cookie，可返回重试请求", imported)
+            }));
+        }
+
         // Plugin declares permissions.login without accountProfile: create cookie-session profile
         let prof = PluginAccountProfile {
             id: String::new(),
