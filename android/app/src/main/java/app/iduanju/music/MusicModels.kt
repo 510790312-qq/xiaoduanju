@@ -620,10 +620,12 @@ class MusicStore(private val ctx: Context) {
     }
 
     val enabledOnlineSources: List<MusicSourceKind>
-        get() = if (app.iduanju.IdjApp.instance.plugins.musicPlugins().isEmpty() && app.iduanju.IdjApp.instance.musicFreeStore.enabledPlugins().isEmpty()) {
-            emptyList()
-        } else {
+        // 青听线路/洛雪导入源也算在线音源（公开榜单/搜索兜底 + 解析委托），
+        // 只导入它们时不能判定为无音源。
+        get() = if (MusicProviderHub.hasAnyImportedSource(includeNas = false)) {
             listOf(MusicSourceKind.PLUGIN)
+        } else {
+            emptyList()
         }
 
     fun cookieMap(): Map<MusicSourceKind, String> = buildMap {

@@ -83,6 +83,8 @@ import app.iduanju.ui.components.gradientBorderBrush
 import app.iduanju.ui.components.gradientFieldBorder
 import app.iduanju.ui.components.gradientTextFieldColors
 import app.iduanju.ui.home.rootBottomInset
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /**
@@ -235,13 +237,34 @@ private fun QingHomeTab(
     var resultPlaylists by remember { mutableStateOf<List<MusicPlaylist>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var searched by remember { mutableStateOf(false) }
+    var retryTick by remember { mutableIntStateOf(0) }
+    // 音源构成签名：导入青听/洛雪/MusicFree/插件或启停后变化，首页立即刷新，
+    // 不再只在首次进入加载一次（导入后回首页曾仍是空壳提示）。
+    val lxStore = IdjApp.instance.lxMusicStore
+    val mfStore = IdjApp.instance.musicFreeStore
+    val qingStore = QingSourceStore.get(androidx.compose.ui.platform.LocalContext.current)
+    val sourceSig = remember(
+        qingStore.cardEnabled, qingStore.lines, lxStore.sources, mfStore.plugins, store.nasConfigs,
+    ) { MusicProviderHub.sourceSignature() }
+    val hasSource = remember(sourceSig) { MusicProviderHub.hasAnyImportedSource() }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(sourceSig, retryTick) {
         loading = true
-        val src = listOf(MusicSourceKind.PLUGIN)
-        daily = runCatching { MusicProviderHub.fetchDailyRecommendations(src, emptyMap()).tracks }.getOrDefault(emptyList())
-        recPlaylists = runCatching { MusicProviderHub.fetchRecommendedPlaylists(src, emptyMap()).playlists }.getOrDefault(emptyList())
-        charts = runCatching { MusicProviderHub.fetchCharts(src, emptyMap()) }.getOrDefault(emptyList())
+        val src = store.enabledOnlineSources
+        val cookies = store.cookieMap()
+        // 三路并行聚合全部已启用音源（插件/MusicFree/青听线路/洛雪公开榜单兜底），不等齐串行。
+        coroutineScope {
+            val d = async {
+                runCatching { MusicProviderHub.fetchDailyRecommendations(src, cookies).tracks }.getOrDefault(emptyList())
+            }
+            val p = async {
+                runCatching { MusicProviderHub.fetchRecommendedPlaylists(src, cookies).playlists }.getOrDefault(emptyList())
+            }
+            val c = async {
+                runCatching { MusicProviderHub.fetchCharts(src, cookies) }.getOrDefault(emptyList())
+            }
+            daily = d.await(); recPlaylists = p.await(); charts = c.await()
+        }
         loading = false
     }
     fun search() {
@@ -294,11 +317,21 @@ private fun QingHomeTab(
             if (!loading && daily.isEmpty() && recPlaylists.isEmpty() && charts.isEmpty()) {
                 item("empty") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 20.dp)) {
-                        Text("还没有音源", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = CodaTheme.fg)
-                        Text("青听式空壳播放器：导入洛雪/青听音源配置或音乐插件后，这里显示每日推荐、歌单与排行榜；本地歌曲在「本地」页。",
-                            fontSize = 13.sp, color = CodaTheme.secondary)
-                        Text("去导入音源配置 ›", fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                            color = CodaTheme.accent, modifier = Modifier.clickable(onClick = onGoMine).padding(vertical = 6.dp))
+                        if (!hasSource) {
+                            Text("还没有音源", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = CodaTheme.fg)
+                            Text("青听式空壳播放器：导入洛雪/青听音源配置或音乐插件后，这里显示每日推荐、歌单与排行榜；本地歌曲在「本地」页。",
+                                fontSize = 13.sp, color = CodaTheme.secondary)
+                            Text("去导入音源配置 ›", fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                                color = CodaTheme.accent, modifier = Modifier.clickable(onClick = onGoMine).padding(vertical = 6.dp))
+                        } else {
+                            // 已导入音源但内容没拉到：明示失败可重试，不再误报「还没有音源」。
+                            Text("内容加载失败", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = CodaTheme.fg)
+                            Text("音源已导入，榜单/歌单暂时没拉到，请检查网络后重试；搜索仍可聚合全部音源。",
+                                fontSize = 13.sp, color = CodaTheme.secondary)
+                            Text("重新加载 ›", fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                                color = CodaTheme.accent,
+                                modifier = Modifier.clickable { retryTick++ }.padding(vertical = 6.dp))
+                        }
                     }
                 }
             }

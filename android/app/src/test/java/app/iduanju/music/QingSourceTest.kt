@@ -28,6 +28,18 @@ class QingSourceTest {
         assertEquals("qing", QingSourceStore.detectImportKind(raw))
     }
 
+    @Test fun publicChartPlatformsFromImported() {
+        // 只导入青听全线路：按可直连平台出公开榜单，不整页空。
+        assertEquals(listOf("wy", "tx", "kg"),
+            MusicProviderHub.publicChartPlatforms(setOf("kw", "kg", "wy", "tx", "qs", "bili", "mg")))
+        assertEquals(listOf("wy"), MusicProviderHub.publicChartPlatforms(setOf("wy")))
+        // 导入平台都不可直连时退回全平台公开榜单。
+        assertEquals(listOf("wy", "tx", "kg"),
+            MusicProviderHub.publicChartPlatforms(setOf("kw", "qs", "bili")))
+        assertEquals(listOf("wy", "tx", "kg"),
+            MusicProviderHub.publicChartPlatforms(emptySet()))
+    }
+
     @Test fun detectKinds() {
         assertEquals("lx", QingSourceStore.detectImportKind("lx.on(EVENT_NAMES.request, () => {})"))
         assertEquals("musicfree", QingSourceStore.detectImportKind("""{"plugins":[]}"""))

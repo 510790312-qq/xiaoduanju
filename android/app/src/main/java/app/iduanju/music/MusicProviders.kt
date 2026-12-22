@@ -92,6 +92,93 @@ object MusicProviderHub {
 
     fun findCachedChart(id: String): MusicChart? = synchronized(chartsById) { chartsById[id] }
 
+    /** 已导入音源声明的平台（青听启用线路 + 启用洛雪源），首页内容聚合与空壳判定都算它们，
+     *  不能只看 idj1 音乐插件——只导入青听/洛雪时首页曾整页空。 */
+    fun importedPlatforms(): Set<String> {
+        val ia = app.iduanju.IdjApp.instance
+        val out = LinkedHashSet<String>()
+        runCatching { QingSourceStore.get(ia).activeLines() }.getOrDefault(emptyList())
+            .forEach { out += it.platform }
+        runCatching { ia.lxMusicStore.sources }.getOrDefault(emptyList())
+            .filter { it.enabled }.forEach { out += it.sources.keys }
+        return out
+    }
+
+    /** 是否有任何可用音源（插件/MusicFree/青听线路/洛雪，可选含 NAS）。 */
+    fun hasAnyImportedSource(includeNas: Boolean = true): Boolean {
+        val ia = app.iduanju.IdjApp.instance
+        return runCatching { ia.plugins.musicPlugins().isNotEmpty() }.getOrDefault(false) ||
+            runCatching { ia.musicFreeStore.enabledPlugins().isNotEmpty() }.getOrDefault(false) ||
+            importedPlatforms().isNotEmpty() ||
+            (includeNas && runCatching { ia.musicStore.nasConfigs.isNotEmpty() }.getOrDefault(false))
+    }
+
+    /** 音源构成签名：导入/启停后变化，首页据此立即刷新、缓存据此失效。 */
+    fun sourceSignature(): String {
+        val ia = app.iduanju.IdjApp.instance
+        val qing = runCatching {
+            val s = QingSourceStore.get(ia)
+            (if (s.cardEnabled) "on" else "off") + s.lines.joinToString(",") { "${it.id}:${it.platform}:${it.enabled}" }
+        }.getOrDefault("")
+        val lx = runCatching { ia.lxMusicStore.sources.joinToString(",") { "${it.id}:${it.enabled}" } }.getOrDefault("")
+        val mf = runCatching { ia.musicFreeStore.enabledPlugins().joinToString(",") { it.id } }.getOrDefault("")
+        val plg = runCatching { ia.plugins.musicPlugins().joinToString(",") { it.id } }.getOrDefault("")
+        return "q[$qing]lx[$lx]mf[$mf]plg[$plg]"
+    }
+
+    /** 公开榜单可直连的平台子集；导入平台都不支持时退回全平台公开榜单出内容。 */
+    internal fun publicChartPlatforms(imported: Set<String>): List<String> {
+        val supported = listOf("wy", "tx", "kg").filter { it in imported }
+        return supported.ifEmpty { listOf("wy", "tx", "kg") }
+    }
+
+    /** 无插件榜单时的公开榜单兜底（按导入平台选源，来源已标在榜单名/更新标签）。 */
+    internal suspend fun fetchPublicCharts(
+        cookies: Map<MusicSourceKind, String> = emptyMap(),
+        force: Boolean = false,
+    ): List<MusicChart> = withContext(Dispatchers.IO) {
+        val platforms = publicChartPlatforms(importedPlatforms())
+        val key = "public|" + platforms.joinToString(",")
+        val now = System.currentTimeMillis()
+        if (!force) synchronized(pluginChartCache) {
+            pluginChartCache[key]?.takeIf { now - it.fetchedAtMs < 15 * 60_000L }?.let { return@withContext it.charts }
+        }
+        var charts = coroutineScope {
+            platforms.map { p ->
+                async {
+                    runCatching {
+                        when (p) {
+                            "wy" -> fetchNetEaseCharts(cookies[MusicSourceKind.NETEASE])
+                            "tx" -> fetchQQCharts()
+                            else -> fetchKugouCharts()
+                        }
+                    }.getOrDefault(emptyList())
+                }
+            }.awaitAll().flatten()
+        }
+        if (charts.isEmpty() && platforms.size < 3) {
+            // 选定平台全挂时再试其余公开榜单，避免整页空。
+            charts = coroutineScope {
+                listOf("wy", "tx", "kg").filter { it !in platforms }.map { p ->
+                    async {
+                        runCatching {
+                            when (p) {
+                                "wy" -> fetchNetEaseCharts(cookies[MusicSourceKind.NETEASE])
+                                "tx" -> fetchQQCharts()
+                                else -> fetchKugouCharts()
+                            }
+                        }.getOrDefault(emptyList())
+                    }
+                }.awaitAll().flatten()
+            }
+        }
+        if (charts.isNotEmpty()) {
+            synchronized(pluginChartCache) { pluginChartCache[key] = ChartCacheEntry(now, charts) }
+            synchronized(chartsById) { charts.forEach { chartsById[it.id] = it } }
+        }
+        charts
+    }
+
     fun cachedDailyTracks(limit: Int = 30): List<MusicTrack> {
         dailyRecCache?.result?.tracks?.takeIf { it.isNotEmpty() }?.let { return it.take(limit) }
         return synchronized(chartsById) {
@@ -123,11 +210,12 @@ object MusicProviderHub {
     ): DailyRecResult = withContext(Dispatchers.IO) {
         val plugins = app.iduanju.IdjApp.instance.plugins.musicPlugins()
         val mfPlugins = app.iduanju.IdjApp.instance.musicFreeStore.enabledPlugins()
-        if (plugins.isEmpty() && mfPlugins.isEmpty()) return@withContext DailyRecResult(emptyList(), false, "暂未安装音乐插件")
+        // 无 idj1/MusicFree 插件时不直接空：青听/洛雪导入源走公开榜单混排（见 fetchCharts 兜底）。
         val cal = java.util.Calendar.getInstance()
         val dayKey = "${cal.get(java.util.Calendar.YEAR)}-${cal.get(java.util.Calendar.MONTH) + 1}-${cal.get(java.util.Calendar.DAY_OF_MONTH)}"
         val cacheKey = "plg|$dayKey|" + plugins.joinToString(",") { "${it.id}:${it.version}" } +
-            "|mf:" + mfPlugins.joinToString(",") { "${it.id}:${it.version}" }
+            "|mf:" + mfPlugins.joinToString(",") { "${it.id}:${it.version}" } +
+            "|" + sourceSignature()
         val now = System.currentTimeMillis()
         if (!force) {
             dailyRecCache?.takeIf { it.key == cacheKey && now - it.fetchedAtMs < 30 * 60_000L }?.let {
@@ -180,8 +268,11 @@ object MusicProviderHub {
                 }
             }
         }
-        val out = DailyRecResult(picked, false, "今日混排精选 · 共 ${picked.size} 首")
-        dailyRecCache = DailyRecCacheEntry(cacheKey, now, out)
+        val out = DailyRecResult(picked, false,
+            if (plugins.isEmpty() && mfPlugins.isEmpty()) "公开榜单混排 · 共 ${picked.size} 首"
+            else "今日混排精选 · 共 ${picked.size} 首")
+        // 空结果不缓存：导入音源/网络恢复后下次进入立即重试，不被空缓存挡 30 分钟。
+        if (picked.isNotEmpty()) dailyRecCache = DailyRecCacheEntry(cacheKey, now, out)
         out
     }
 
@@ -312,9 +403,9 @@ object MusicProviderHub {
     ): RecommendPlaylistsResult = withContext(Dispatchers.IO) {
         val plugins = app.iduanju.IdjApp.instance.plugins.musicPlugins("playlists")
         val mfPlugins = app.iduanju.IdjApp.instance.musicFreeStore.enabledPlugins("recommendSheets")
-        if (plugins.isEmpty() && mfPlugins.isEmpty()) return@withContext RecommendPlaylistsResult(emptyList(), false)
         val key = "plg|" + plugins.joinToString(",") { "${it.id}:${it.version}" } +
-            "|mf:" + mfPlugins.joinToString(",") { "${it.id}:${it.version}" }
+            "|mf:" + mfPlugins.joinToString(",") { "${it.id}:${it.version}" } +
+            "|" + sourceSignature()
         val now = System.currentTimeMillis()
         if (!force) {
             recPlaylistsCache?.takeIf { it.key == key && now - it.fetchedAtMs < 20 * 60_000L }?.let {
@@ -335,7 +426,16 @@ object MusicProviderHub {
                 if (i < b.size && seen.add(b[i].id)) merged += b[i]
             }
         }
-        val capped = merged.take(20)
+        var capped = merged.take(20)
+        if (capped.isEmpty()) {
+            // 无插件歌单（只导入青听/洛雪）或插件全空：公开推荐歌单兜底，副标题已标来源平台。
+            capped = coroutineScope {
+                listOf(
+                    async { runCatching { fetchNetEasePublicRecommendPlaylists() }.getOrDefault(emptyList()) },
+                    async { runCatching { fetchQQRecommendPlaylists() }.getOrDefault(emptyList()) },
+                ).awaitAll().flatten().distinctBy { it.id }.take(20)
+            }
+        }
         synchronized(remotePlaylistsById) {
             capped.forEach { remotePlaylistsById[it.id] = it }
         }
@@ -348,10 +448,14 @@ object MusicProviderHub {
         val q = query.trim()
         if (q.isEmpty()) return@withContext emptyList()
         val plugins = app.iduanju.IdjApp.instance.plugins.musicPlugins("searchPlaylists")
-        if (plugins.isEmpty()) return@withContext emptyList()
-        val buckets = coroutineScope {
+        var buckets = coroutineScope {
             plugins.map { rec -> async { PluginMusic(rec.id).searchPlaylists(q, 1, limit) } }.awaitAll()
         }.filter { it.isNotEmpty() }
+        if (buckets.isEmpty()) {
+            // 无歌单搜索插件：网易云公开歌单搜索兜底（来源标在副标题）。
+            val pub = runCatching { searchNetEasePlaylists(q, limit) }.getOrDefault(emptyList())
+            if (pub.isNotEmpty()) buckets = listOf(pub)
+        }
         val merged = ArrayList<MusicPlaylist>()
         val seen = HashSet<String>()
         val maxLen = buckets.maxOfOrNull { it.size } ?: 0
@@ -365,6 +469,27 @@ object MusicProviderHub {
             capped.forEach { remotePlaylistsById[it.id] = it }
         }
         capped
+    }
+
+    internal fun searchNetEasePlaylists(query: String, limit: Int = 24): List<MusicPlaylist> {
+        val json = getJson(
+            "https://music.163.com/api/cloudsearch/pc?s=${enc(query)}&type=1000&limit=$limit&offset=0",
+            mapOf("Referer" to "https://music.163.com/", "User-Agent" to UA),
+        ) ?: return emptyList()
+        val arr = json.optJSONObject("result")?.optJSONArray("playlists") ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val it = arr.optJSONObject(i) ?: continue
+                val rid = it.optLong("id", 0L).takeIf { v -> v > 0L }?.toString() ?: continue
+                val name = it.optString("name").trim().takeIf { s -> s.isNotEmpty() } ?: continue
+                val cnt = it.optInt("trackCount", 0)
+                add(MusicPlaylist("rec:netease:$rid", name,
+                    "网易云歌单" + if (cnt > 0) " · $cnt 首" else "",
+                    secureHttps(it.optString("coverImgUrl")), emptyList(),
+                    sourceId = MusicSourceKind.NETEASE.id, remoteId = rid, trackCountHint = cnt,
+                    playCountText = formatPlayCount(it.optDouble("playCount", 0.0)).takeIf { s -> s.isNotBlank() }))
+            }
+        }
     }
 
     internal fun fetchNetEasePersonalizedPlaylists(cookie: String): List<MusicPlaylist> {
@@ -562,7 +687,12 @@ object MusicProviderHub {
             val tracks = PluginMusic(rec.id).playlistDetail(rid)
             if (tracks.isNotEmpty()) return@withContext tracks
         }
-        emptyList()
+        // 公开推荐/搜索歌单（无插件时）详情直连，避免点开是空的。
+        when (source) {
+            MusicSourceKind.NETEASE -> runCatching { fetchNetEasePlaylistTracks(rid, cookie) }.getOrDefault(emptyList())
+            MusicSourceKind.QQ -> runCatching { fetchQQPlaylistTracks(rid, cookie) }.getOrDefault(emptyList())
+            else -> emptyList()
+        }
     }
 
 
@@ -676,7 +806,10 @@ object MusicProviderHub {
         val allMF = app.iduanju.IdjApp.instance.musicFreeStore.enabledPlugins("topLists")
         val targets = if (!pluginId.isNullOrBlank()) allPlugins.filter { it.id == pluginId } else allPlugins
         val mfTargets = if (!pluginId.isNullOrBlank()) allMF.filter { it.pluginID == pluginId } else allMF
-        if (targets.isEmpty() && mfTargets.isEmpty()) return@withContext emptyList()
+        // 只导入青听/洛雪（无榜单插件）时走公开榜单，按导入平台选源。
+        if (targets.isEmpty() && mfTargets.isEmpty()) {
+            return@withContext if (pluginId.isNullOrBlank()) fetchPublicCharts(cookies, force) else emptyList()
+        }
         val now = System.currentTimeMillis()
         val buckets = coroutineScope {
             val idjTasks = targets.map { rec ->
@@ -718,7 +851,7 @@ object MusicProviderHub {
         for (i in 0 until maxDepth) {
             for (b in buckets) if (i < b.size) merged += b[i]
         }
-        merged
+        if (merged.isEmpty() && pluginId.isNullOrBlank()) fetchPublicCharts(cookies, force) else merged
     }
 
     internal suspend fun fetchNetEaseCharts(cookie: String?): List<MusicChart> = coroutineScope {
@@ -950,7 +1083,27 @@ object MusicProviderHub {
             (idjTasks + mfTasks).awaitAll()
         }
         val anyHasMore = results.any { it.second }
-        val buckets = results.map { it.first }.filter { it.isNotEmpty() }
+        var buckets = results.map { it.first }.filter { it.isNotEmpty() }
+        var publicQueried = 0
+        if (buckets.isEmpty() && safePage == 1) {
+            // 无搜索插件（只导入青听/洛雪，洛雪只解析不搜索）或插件全空：
+            // 公开搜索聚合兜底秒出，播放仍走全部音源解析完整版。
+            val platforms = publicChartPlatforms(importedPlatforms())
+            val tasks = ArrayList<kotlinx.coroutines.Deferred<List<MusicTrack>>>()
+            coroutineScope {
+                if ("wy" in platforms) tasks += async {
+                    runCatching { searchNetEase(clean, cookies[MusicSourceKind.NETEASE]) }.getOrDefault(emptyList())
+                }
+                if ("kg" in platforms) tasks += async {
+                    runCatching { searchKugou(clean) }.getOrDefault(emptyList())
+                }
+                if (tasks.isEmpty()) tasks += async {
+                    runCatching { searchNetEase(clean, cookies[MusicSourceKind.NETEASE]) }.getOrDefault(emptyList())
+                }
+                publicQueried = tasks.size
+                buckets = tasks.awaitAll().filter { it.isNotEmpty() }
+            }
+        }
         val online = ArrayList<MusicTrack>()
         val maxLen = buckets.maxOfOrNull { it.size } ?: 0
         for (i in 0 until maxLen) {
@@ -960,7 +1113,7 @@ object MusicProviderHub {
         MusicSearchPageResult(
             tracks = merged,
             hasMore = anyHasMore && merged.isNotEmpty(),
-            queriedSources = queriedSources,
+            queriedSources = queriedSources + publicQueried,
         )
     }
 
@@ -979,7 +1132,8 @@ object MusicProviderHub {
     ).tracks
 
     internal fun searchNetEase(query: String, cookie: String?): List<MusicTrack> {
-        val url = "https://music.163.com/api/search/get/web?s=${enc(query)}&type=1&limit=15&offset=0"
+        // 旧 /api/search/get/web 已返回加密串解析为空；cloudsearch/pc 为当前可用公开搜索。
+        val url = "https://music.163.com/api/cloudsearch/pc?s=${enc(query)}&type=1&limit=30&offset=0"
         val hdrs = buildMap {
             put("Referer", "https://music.163.com/")
             put("User-Agent", UA)
@@ -992,13 +1146,13 @@ object MusicProviderHub {
                 val s = songs.optJSONObject(i) ?: continue
                 val id = s.optLong("id", 0L).takeIf { it > 0 }?.toString() ?: continue
                 val name = s.optString("name").takeIf { it.isNotBlank() } ?: continue
-                val arArr = s.optJSONArray("artists")
+                val arArr = s.optJSONArray("ar") ?: s.optJSONArray("artists")
                 val artist = parseJoinedNames(arArr, "name").ifEmpty { "未知艺人" }
                 val arId = arArr?.optJSONObject(0)?.optLong("id", 0L)?.takeIf { it > 0 }?.toString()
-                val alb = s.optJSONObject("album")
+                val alb = s.optJSONObject("al") ?: s.optJSONObject("album")
                 val alId = alb?.optLong("id", 0L)?.takeIf { it > 0 }?.toString()
                 val cover = secureHttps(alb?.optString("picUrl").orEmpty())
-                val dur = s.optDouble("duration", 0.0) / 1000.0
+                val dur = (s.optDouble("dt", 0.0).takeIf { it > 0 } ?: s.optDouble("duration", 0.0)) / 1000.0
                 val fee = s.optInt("fee", 0)
                 val ent = if (fee == 0 || fee == 8) MusicEntitlement.FULL else MusicEntitlement.PREVIEW
                 add(
