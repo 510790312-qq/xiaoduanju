@@ -494,13 +494,15 @@ fun MusicNowPlayingOverlay(
     var portraitPanel by remember { mutableStateOf(NowPlayingPortraitPanel.LYRICS) }
     var rightPanel by remember { mutableStateOf(NowPlayingRightPanel.LYRICS) }
     var showLandscapeControls by remember { mutableStateOf(false) }
-    var showTrans by remember { mutableStateOf(true) }
-    var showRoma by remember { mutableStateOf(false) }
+    var showTrans by remember { mutableStateOf(MusicPlayerPrefs.showTrans(IdjApp.instance)) }
+    var showRoma by remember { mutableStateOf(MusicPlayerPrefs.showRoma(IdjApp.instance)) }
     var showSignal by remember { mutableStateOf(false) }
     var showEffects by remember { mutableStateOf(false) }
     var showAlts by remember { mutableStateOf(false) }
     var showQueueDialog by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
+    var playerMenuAction by remember { mutableStateOf<String?>(null) }
+    var prefsTick by remember { mutableIntStateOf(0) }
     var alts by remember { mutableStateOf<List<MusicAlternative>>(emptyList()) }
     var loadingAlts by remember { mutableStateOf(false) }
 
@@ -538,6 +540,21 @@ fun MusicNowPlayingOverlay(
         }
     }
 
+    DisposableEffect(visible, prefsTick) {
+        val window = (ctx as? Activity)?.window
+        if (visible && MusicPlayerPrefs.keepScreenOn(ctx)) {
+            window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+    LaunchedEffect(visible, player.activeLyricIndex, track?.id) {
+        if (MusicPlayerPrefs.desktopLyrics(ctx)) {
+            if (DesktopLyricsOverlay.show(ctx)) {
+                val line = player.lyrics.getOrNull(player.activeLyricIndex)?.text
+                DesktopLyricsOverlay.update(line ?: track?.let { "${it.title} · ${it.artist}" } ?: "桌面歌词")
+            }
+        }
+    }
     val currentCombinedProgress by remember {
         derivedStateOf {
             maxOf((dragOffsetY.value / dismissThresholdPx).coerceIn(0f, 1f), predictiveBackProgress.value)
@@ -597,6 +614,10 @@ fun MusicNowPlayingOverlay(
         val isPhoneLandscape = !isSplitPad && metrics.widthDp >= 540 && metrics.widthDp > metrics.heightDp
         val allowSwipeDismiss = !isSplitPad && !isPhoneLandscape && portraitPanel == NowPlayingPortraitPanel.ARTWORK
         val fav = store.isFavorite(track)
+        val effectiveCover = remember(track.id, prefsTick) {
+            MusicPlayerPrefs.customCover(ctx, track.id) ?: track.coverURL
+        }
+        val playerTheme = remember(prefsTick) { MusicPlayerPrefs.theme(ctx) }
         val dragProgress = currentCombinedProgress
         val cornerDp = if (reduceMotion || dragProgress <= 0.001f) 0.dp else (18.dp + 22.dp * dragProgress)
 
@@ -615,7 +636,7 @@ fun MusicNowPlayingOverlay(
                         }
                     }
                     .continuitySharedBounds("music-container-${track.id}")
-                    .background(Color(0xFF0A0A0E))
+                    .background(when (playerTheme) { "black" -> Color.Black; "accent" -> CodaTheme.accent.copy(alpha = 0.85f); else -> Color(0xFF0A0A0E) })
                     .pointerInput(track.id, reduceMotion, allowSwipeDismiss) {
                         if (!allowSwipeDismiss) return@pointerInput
                         val velocityTracker = VelocityTracker()
@@ -651,7 +672,7 @@ fun MusicNowPlayingOverlay(
                     },
             ) {
                 CodaFluidNowPlayingBackdrop(
-                    coverURL = track.coverURL,
+                    coverURL = effectiveCover,
                     seed = track.codaSeed,
                     dimForLyrics = (!isSplitPad && portraitPanel != NowPlayingPortraitPanel.ARTWORK) || isPhoneLandscape,
                 )
@@ -683,7 +704,7 @@ fun MusicNowPlayingOverlay(
                                     Column(Modifier.width(coverSide), horizontalAlignment = Alignment.CenterHorizontally) {
                                         val artRadius = (coverSide * 18f / 340f).coerceIn(12.dp, 20.dp)
                                         YMCoverImage(
-                                            url = track.coverURL,
+                                            url = effectiveCover,
                                             corner = artRadius,
                                             modifier = Modifier
                                                 .size(coverSide)
@@ -707,7 +728,7 @@ fun MusicNowPlayingOverlay(
                                             onOpenSignal = { showSignal = true },
                                             onOpenAlts = { showAlts = true; loadAlternatives(track) },
                                             onOpenEffects = { showEffects = true },
-                                            onOpenSleep = { showSleep = true },
+                                            onOpenSleep = { showSleep = true }, onMenuAction = { playerMenuAction = it },
                                             sleepRemainingSec = player.sleepRemainingSec,
                                         )
                                         Spacer(Modifier.height(14.dp))
@@ -770,7 +791,7 @@ fun MusicNowPlayingOverlay(
                                             onToggleTrans = { showTrans = !showTrans },
                                             onToggleRoma = { showRoma = !showRoma },
                                             onCloseToCover = null,
-                                            onSeek = { player.seekTo(it) },
+                                            onSeek = { player.seekTo(it) }, lyricMode = remember(prefsTick) { MusicPlayerPrefs.lyricMode(ctx) }, fontScale = remember(prefsTick) { MusicPlayerPrefs.lyricFontScale(ctx) }, positionSec = player.currentTime,
                                         )
                                         NowPlayingRightPanel.QUEUE -> CodaInlineQueuePanel(player = player)
                                         NowPlayingRightPanel.TOOLS -> CodaInlineToolsPanel(
@@ -804,7 +825,7 @@ fun MusicNowPlayingOverlay(
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     YMCoverImage(
-                                        url = track.coverURL,
+                                        url = effectiveCover,
                                         corner = 16.dp,
                                         modifier = Modifier
                                             .size(coverSide)
@@ -823,7 +844,7 @@ fun MusicNowPlayingOverlay(
                                         onOpenSignal = { showSignal = true },
                                         onOpenAlts = { showAlts = true; loadAlternatives(track) },
                                         onOpenEffects = { showEffects = true },
-                                        onOpenSleep = { showSleep = true },
+                                        onOpenSleep = { showSleep = true }, onMenuAction = { playerMenuAction = it },
                                         sleepRemainingSec = player.sleepRemainingSec,
                                     )
                                     if (showLandscapeControls) {
@@ -844,7 +865,7 @@ fun MusicNowPlayingOverlay(
                                         onToggleTrans = { showTrans = !showTrans },
                                         onToggleRoma = { showRoma = !showRoma },
                                         onCloseToCover = null,
-                                        onSeek = { player.seekTo(it) },
+                                        onSeek = { player.seekTo(it) }, lyricMode = remember(prefsTick) { MusicPlayerPrefs.lyricMode(ctx) }, fontScale = remember(prefsTick) { MusicPlayerPrefs.lyricFontScale(ctx) }, positionSec = player.currentTime,
                                     )
                                 }
                             }
@@ -878,7 +899,7 @@ fun MusicNowPlayingOverlay(
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     YMCoverImage(
-                                        url = track.coverURL,
+                                        url = effectiveCover,
                                         corner = 10.dp,
                                         modifier = Modifier
                                             .size(58.dp)
@@ -908,7 +929,7 @@ fun MusicNowPlayingOverlay(
                                         onOpenSignal = { showSignal = true },
                                         onOpenAlts = { showAlts = true; loadAlternatives(track) },
                                         onOpenEffects = { showEffects = true },
-                                        onOpenSleep = { showSleep = true },
+                                        onOpenSleep = { showSleep = true }, onMenuAction = { playerMenuAction = it },
                                         onOpenArtist = { openArtist(track) },
                                         onOpenAlbum = { openAlbum(track) },
                                     )
@@ -933,7 +954,7 @@ fun MusicNowPlayingOverlay(
                                                 .clickable { portraitPanel = NowPlayingPortraitPanel.LYRICS },
                                         ) {
                                             YMDoodleCoverHalo(
-                                                coverURL = track.coverURL,
+                                                coverURL = effectiveCover,
                                                 isPlaying = player.isPlaying,
                                                 size = (coverSide - 30.dp).coerceAtLeast(140.dp),
                                                 coverModifier = Modifier.continuitySharedElement("music-cover-${track.id}"),
@@ -954,7 +975,7 @@ fun MusicNowPlayingOverlay(
                                             onToggleTrans = { showTrans = !showTrans },
                                             onToggleRoma = { showRoma = !showRoma },
                                             onCloseToCover = { portraitPanel = NowPlayingPortraitPanel.ARTWORK },
-                                            onSeek = { player.seekTo(it) },
+                                            onSeek = { player.seekTo(it) }, lyricMode = remember(prefsTick) { MusicPlayerPrefs.lyricMode(ctx) }, fontScale = remember(prefsTick) { MusicPlayerPrefs.lyricFontScale(ctx) }, positionSec = player.currentTime,
                                         )
                                     }
                                     NowPlayingPortraitPanel.QUEUE -> {
@@ -984,7 +1005,7 @@ fun MusicNowPlayingOverlay(
                                             onOpenSignal = { showSignal = true },
                                             onOpenAlts = { showAlts = true; loadAlternatives(track) },
                                             onOpenEffects = { showEffects = true },
-                                            onOpenSleep = { showSleep = true },
+                                            onOpenSleep = { showSleep = true }, onMenuAction = { playerMenuAction = it },
                                             sleepRemainingSec = player.sleepRemainingSec,
                                         )
                                         player.statusMessage?.let { msg ->
@@ -1363,6 +1384,16 @@ fun MusicNowPlayingOverlay(
                 confirmButton = { TextButton(onClick = { showSleep = false }) { Text("关闭", color = YMColors.Lime) } },
             )
         }
+        MusicPlayerMenuDialogs(
+            action = playerMenuAction, track = track, player = player, store = store,
+            onDismiss = { playerMenuAction = null },
+            onPrefsChanged = {
+                prefsTick++
+                showTrans = MusicPlayerPrefs.showTrans(ctx)
+                showRoma = MusicPlayerPrefs.showRoma(ctx)
+            },
+            onOpenSleep = { showSleep = true },
+        )
     }
 }
 
@@ -1400,6 +1431,7 @@ private fun CodaTrackInfoRow(
     onOpenEffects: () -> Unit,
     onOpenSleep: () -> Unit,
     sleepRemainingSec: Int?,
+    onMenuAction: (String) -> Unit = {},
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1467,6 +1499,7 @@ private fun CodaTrackInfoRow(
             onOpenSleep = onOpenSleep,
             onOpenArtist = onOpenArtist,
             onOpenAlbum = onOpenAlbum,
+            onMenuAction = onMenuAction,
         )
     }
 }
@@ -1481,6 +1514,7 @@ private fun CodaMoreMenuButton(
     onOpenSleep: () -> Unit,
     onOpenArtist: () -> Unit,
     onOpenAlbum: () -> Unit,
+    onMenuAction: (String) -> Unit = {},
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
@@ -1495,6 +1529,16 @@ private fun CodaMoreMenuButton(
             Icon(Icons.Rounded.MoreHoriz, "更多", tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(19.dp))
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            listOf(
+                "download" to "下载", "desktop" to "桌面歌词", "timer" to "定时",
+                "comments" to "评论", "addPlaylist" to "加入歌单", "settings" to "播放器设置",
+            ).forEach { (act, label) ->
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    onClick = { expanded = false; onMenuAction(act) },
+                )
+            }
+            HorizontalDivider()
             DropdownMenuItem(
                 text = { Text("音质与信号链路") },
                 leadingIcon = { Icon(Icons.Rounded.GraphicEq, null, Modifier.size(18.dp)) },
@@ -1974,6 +2018,9 @@ private fun CodaLyricsStage(
     onToggleRoma: () -> Unit,
     onCloseToCover: (() -> Unit)?,
     onSeek: (Double) -> Unit,
+    lyricMode: String = "word",
+    fontScale: Float = 1f,
+    positionSec: Double = 0.0,
 ) {
     val listState = rememberLazyListState()
     var viewportHeightPx by remember { mutableIntStateOf(0) }
@@ -2001,8 +2048,8 @@ private fun CodaLyricsStage(
         }
     }
 
-    val primarySp = if (isLargeSplit) 27 else 22
-    val inactiveSp = if (isLargeSplit) 23 else 19
+    val primarySp = ((if (isLargeSplit) 27 else 22) * fontScale).toInt()
+    val inactiveSp = ((if (isLargeSplit) 23 else 19) * fontScale).toInt()
     val hPad = if (isLargeSplit) 16.dp else 24.dp
 
     Column(Modifier.fillMaxSize()) {
@@ -2065,13 +2112,39 @@ private fun CodaLyricsStage(
                                 color = Color.White.copy(alpha = if (isCurrent) 0.74f else alpha * 0.72f),
                             )
                         }
-                        Text(
-                            text = line.text,
-                            fontSize = if (isCurrent) primarySp.sp else inactiveSp.sp,
-                            fontWeight = FontWeight.Bold,
-                            lineHeight = if (isCurrent) (primarySp + 9).sp else (inactiveSp + 8).sp,
-                            color = Color.White.copy(alpha = alpha),
-                        )
+                        if (isCurrent && lyricMode == "word" && line.text.isNotEmpty()) {
+                            val nextTime = lyrics.getOrNull(idx + 1)?.time ?: (line.time + 4.0)
+                            val frac = ((positionSec - line.time) / (nextTime - line.time).coerceAtLeast(0.5))
+                                .coerceIn(0.0, 1.0)
+                            val lit = (line.text.length * frac).toInt().coerceIn(0, line.text.length)
+                            Text(
+                                text = androidx.compose.ui.text.buildAnnotatedString {
+                                    append(androidx.compose.ui.text.AnnotatedString(
+                                        line.text.substring(0, lit),
+                                        androidx.compose.ui.text.SpanStyle(color = YMColors.Lime)))
+                                    append(androidx.compose.ui.text.AnnotatedString(
+                                        line.text.substring(lit),
+                                        androidx.compose.ui.text.SpanStyle(color = Color.White.copy(alpha = 0.45f))))
+                                },
+                                fontSize = primarySp.sp, fontWeight = FontWeight.Bold,
+                                lineHeight = (primarySp + 9).sp,
+                            )
+                        } else {
+                            Text(
+                                text = line.text,
+                                fontSize = if (isCurrent) primarySp.sp else inactiveSp.sp,
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = if (isCurrent) (primarySp + 9).sp else (inactiveSp + 8).sp,
+                                color = Color.White.copy(alpha = alpha),
+                            )
+                            if (lyricMode == "dual" && isCurrent) {
+                                lyrics.getOrNull(idx + 1)?.let { nxt ->
+                                    Text(nxt.text, fontSize = inactiveSp.sp, fontWeight = FontWeight.SemiBold,
+                                        color = Color.White.copy(alpha = 0.62f), maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
                         if (showTrans && !line.translation.isNullOrBlank()) {
                             Text(
                                 text = line.translation,

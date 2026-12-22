@@ -121,7 +121,7 @@ private suspend fun scanLocalSongs(ctx: Context): List<MusicTrack> = withContext
     out
 }
 
-private fun scanDownloads(ctx: Context): List<MusicTrack> =
+internal fun scanDownloads(ctx: Context): List<MusicTrack> =
     musicDownloadDir(ctx).listFiles()
         ?.filter { it.isFile && it.extension.lowercase() in AUDIO_EXTS && it.length() > 16_000 }
         ?.sortedByDescending { it.lastModified() }
