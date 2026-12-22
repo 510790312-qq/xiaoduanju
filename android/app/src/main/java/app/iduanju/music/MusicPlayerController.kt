@@ -403,8 +403,16 @@ class MusicPlayerController(
     }
 
     fun togglePlayPause() {
+        val track = currentTrack ?: return
+        // Resolve failed earlier (no stream loaded): tapping play must
+        // retry resolution, not fake-play an empty player.
+        if (currentStreamUrl.isBlank() || exo == null ||
+            exo?.playbackState == Player.STATE_IDLE
+        ) {
+            startTrack(track)
+            return
+        }
         val p = exo ?: return
-        if (currentTrack == null) return
         if (p.isPlaying) {
             pauseImmediate()
             AppAudioArbiter.clearPendingResume()
@@ -414,7 +422,7 @@ class MusicPlayerController(
             p.volume = 1f
             p.playbackParameters = PlaybackParameters(playbackRate)
             p.play()
-            isPlaying = true
+            // isPlaying follows onIsPlayingChanged; never fake it here.
         }
     }
 
@@ -678,7 +686,7 @@ class MusicPlayerController(
             } else {
                 isLoading = false
                 isPlaying = false
-                statusMessage = "全部音源暂无可播完整版，请打开完整歌曲目录查看"
+                statusMessage = "全部音源暂无可播线路（完整版与试听均无），点播放可重试"
             }
         }
     }
@@ -731,8 +739,10 @@ class MusicPlayerController(
             p.seekTo((seekSec * 1000.0).toLong())
         }
         if (autoPlay) p.play() else p.pause()
-        isLoading = false
-        isPlaying = autoPlay
+        // Until STATE_READY/isPlaying callbacks fire this is loading,
+        // not playing -- the mini bar must not pretend otherwise.
+        isLoading = autoPlay
+        isPlaying = false
 
         audioRoute.refresh()
         val route = audioRoute.info

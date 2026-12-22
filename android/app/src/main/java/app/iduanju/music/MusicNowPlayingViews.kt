@@ -230,7 +230,13 @@ private fun PhoneFloatingCapsuleMiniBar(
                     modifier = Modifier.continuitySharedElement("music-title-${track.id}"),
                 )
                 Text(
-                    text = track.artist,
+                    // Failure/preview status must be visible here, not
+                    // only inside the full player (build 157 silent fail).
+                    text = if (!player.isPlaying && !player.isLoading) {
+                        player.statusMessage ?: track.artist
+                    } else {
+                        track.artist
+                    },
                     fontSize = 11.5.sp,
                     color = CodaTheme.secondary,
                     maxLines = 1,

@@ -1403,7 +1403,7 @@ object MusicProviderHub {
                 // Dead direct line: fall through to the race, excluding it.
                 return@withContext raceResolveCandidates(
                     track, nasTracks, preferredQuality,
-                    excludingUrls = setOf(direct.url), initialPreview = null,
+                    excludingUrls = setOf(direct.url), initialPreview = null, cookies = cookies,
                 )?.also { storeResolved(track, preferredQuality, it) }
             }
             bestPreview = direct
@@ -1416,7 +1416,7 @@ object MusicProviderHub {
         // first and walked fallbacks serially (and returned a preview
         // untouched when auto-fallback was off), so recommendation tracks
         // played 30s trials.
-        raceResolveCandidates(track, nasTracks, preferredQuality, excludingUrls = emptySet(), bestPreview)
+        raceResolveCandidates(track, nasTracks, preferredQuality, excludingUrls = emptySet(), bestPreview, cookies)
             ?.also { storeResolved(track, preferredQuality, it) }
     }
 
@@ -1426,6 +1426,7 @@ object MusicProviderHub {
         preferredQuality: MusicAudioQuality,
         excludingUrls: Set<String>,
         initialPreview: ResolvedAudio?,
+        cookies: Map<MusicSourceKind, String> = emptyMap(),
     ): ResolvedAudio? = coroutineScope {
         val ia = app.iduanju.IdjApp.instance
         val (lxSources, _) = runCatching { ia.lxMusicStore.snapshotForResolver() }
@@ -1496,6 +1497,13 @@ object MusicProviderHub {
                 )
             }
         }
+        // Public direct resolve (own platform + Kuwo/NetEase/Kugou cross
+        // search): public chart/playlist tracks have no pluginId and no
+        // streamURL, so without these jobs a QingMusic-only import had
+        // NO resolver at all and taps silently failed (build 157).
+        for ((delayMs, job) in publicResolveJobs(track, cookies, preferredQuality)) {
+            jobs += delayMs to { job() }
+        }
         // Cross idj1 music plugins (search + play each).
         for (rec in ia.plugins.musicPluginsAll("search").filter { it.id != track.pluginId }) {
             jobs += 1_200L to {
@@ -1564,7 +1572,15 @@ object MusicProviderHub {
                     }
                 }
                 MusicEntitlement.PREVIEW -> {
-                    if (previews.none { it.url == res.url }) previews += res
+                    if (previews.none { it.url == res.url }) {
+                        if (previews.isEmpty() && unknowns.isEmpty()) {
+                            // Preview in hand: give full lines a short
+                            // window, then play the preview labelled
+                            // instead of waiting out the 9s cap in silence.
+                            deadline = minOf(deadline, System.currentTimeMillis() + 3_000L)
+                        }
+                        previews += res
+                    }
                 }
             }
         }
@@ -1605,6 +1621,7 @@ object MusicProviderHub {
             preferredQuality = prefQ,
             excludingUrls = excludingUrls,
             initialPreview = null,
+            cookies = cookies,
         )
         if (requireFull && res?.entitlement != MusicEntitlement.FULL) null else res
     }

@@ -37,4 +37,21 @@ class MusicStreamProbeTest {
         MusicProviderHub.storeResolved(track, MusicAudioQuality.HIRES, res)
         assertNull(MusicProviderHub.cachedResolved(track, MusicAudioQuality.HIRES))
     }
+
+    @Test fun kuwoClipIsPreviewFullIsFull() {
+        // Measured 2026-12-22: VIP clip is 181521 bytes for a 231s song;
+        // a free full track is 3345531 bytes for 209s (~128k).
+        assertEquals(MusicEntitlement.PREVIEW, kuwoEntitlement(181_521L, 231.0))
+        assertEquals(MusicEntitlement.FULL, kuwoEntitlement(3_345_531L, 209.0))
+        assertEquals(MusicEntitlement.FULL, kuwoEntitlement(-1L, 231.0))
+        assertEquals(MusicEntitlement.FULL, kuwoEntitlement(181_521L, 30.0))
+    }
+
+    @Test fun bestMatchRejectsDifferentLengthVersion() {
+        val target = MusicTrack(id = "netease:1", title = "无地自容", artist = "黑豹乐队", duration = 335.0)
+        val dj = MusicTrack(id = "kuwo:2", title = "无地自容 (DJ版)", artist = "黑豹乐队", duration = 296.0)
+        val exact = MusicTrack(id = "kuwo:3", title = "无地自容", artist = "黑豹乐队", duration = 336.0)
+        assertEquals(exact, MusicProviderHub.bestMatch(target, listOf(dj, exact)))
+        assertNull(MusicProviderHub.bestMatch(target, listOf(dj)))
+    }
 }

@@ -311,8 +311,14 @@ internal fun CodaTrackRow(
                 }
             }
 
-            if (isCurrent) {
-                CodaPlayingEqualizer(active = player.isPlaying, color = CodaTheme.accent, height = 13.dp)
+            if (isCurrent && player.isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    color = CodaTheme.accent,
+                    strokeWidth = 2.dp,
+                )
+            } else if (isCurrent && player.isPlaying) {
+                CodaPlayingEqualizer(active = true, color = CodaTheme.accent, height = 13.dp)
             } else {
                 Text(
                     text = track.formattedDuration,

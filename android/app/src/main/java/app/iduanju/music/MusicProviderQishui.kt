@@ -755,6 +755,24 @@ suspend fun MusicProviderHub.findAlternatives(
             }
         }
 
+        // 5. Public direct lines (own platform + Kuwo/NetEase/Kugou cross
+        // search) so the catalog is not empty for public chart tracks.
+        for ((_, job) in publicResolveJobs(track, cookies, prefQ)) {
+            jobs += async {
+                val res = runCatching { job() }.getOrNull() ?: return@async null
+                MusicAlternative(
+                    id = "alt-public-${res.actualSource.id}-${res.url.hashCode()}",
+                    source = res.actualSource,
+                    track = track,
+                    qualityLabel = res.qualityLabel,
+                    entitlement = res.entitlement,
+                    streamURL = res.url,
+                    headers = res.headers,
+                    sourceLabel = res.qualityLabel.substringBefore(" ·"),
+                )
+            }
+        }
+
         jobs.mapNotNull { runCatching { withTimeoutOrNull(8_000L) { it.await() } }.getOrNull() }
     }
 

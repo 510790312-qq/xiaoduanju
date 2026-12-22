@@ -267,6 +267,25 @@ private fun QingHomeTab(
         }
         loading = false
     }
+    var playingPlaylistId by remember { mutableStateOf<String?>(null) }
+    // 卡片点击进歌单；右上播放钮直接播放该歌单（拉曲目后播首曲，
+    // 拉不到才退回进歌单页，不假装播放）。
+    fun playPlaylist(pl: MusicPlaylist) {
+        if (playingPlaylistId != null) return
+        scope.launch {
+            playingPlaylistId = pl.id
+            val tracks = pl.tracks.ifEmpty {
+                val src = pl.source ?: MusicSourceKind.NETEASE
+                runCatching {
+                    MusicProviderHub.fetchRemotePlaylistTracks(
+                        src, pl.remoteId.orEmpty(), store.cookieMap()[src], pl.pluginId,
+                    )
+                }.getOrDefault(emptyList())
+            }
+            playingPlaylistId = null
+            if (tracks.isNotEmpty()) onPlay(tracks.first(), tracks) else onOpenPlaylist(pl)
+        }
+    }
     fun search() {
         val q = query.trim(); if (q.isEmpty()) return
         scope.launch {
@@ -335,25 +354,86 @@ private fun QingHomeTab(
                     }
                 }
             }
-            // 横幅
-            item("banner") {
-                val bannerCover = recPlaylists.firstOrNull()?.displayCoverURL
-                    ?: daily.firstOrNull()?.coverURL.orEmpty()
-                Box(
-                    Modifier.fillMaxWidth().height(132.dp).clip(RoundedCornerShape(16.dp))
-                        .background(Brush.horizontalGradient(listOf(Color(0xFF2B3A55), Color(0xFF10141F)))),
-                ) {
-                    if (bannerCover.isNotBlank()) {
-                        Box(Modifier.align(Alignment.CenterEnd).width(180.dp).height(132.dp)) {
-                            YMCoverImage(bannerCover, Modifier.fillMaxSize(), corner = 0.dp)
-                        }
-                        Box(Modifier.fillMaxSize().background(
-                            Brush.horizontalGradient(listOf(Color(0xFF10141F), Color.Transparent))))
+            // 热门歌单上移到海报（横幅）位置：专属精选推荐大卡横滑，
+            // 左上标签、右上圆形播放钮、底部说明+标题+首曲（样式图）。
+            if (recPlaylists.isNotEmpty()) {
+                item("rec_hdr") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        QingSection("热门歌单", null)
+                        Spacer(Modifier.weight(1f))
+                        Text("歌单广场 ›", fontSize = 12.5.sp, color = CodaTheme.secondary,
+                            modifier = Modifier.clickable(onClick = onGoPlaylists))
                     }
-                    Column(Modifier.align(Alignment.CenterStart).padding(start = 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("X短剧音乐", fontSize = 24.sp, fontWeight = FontWeight.Black, color = Color.White)
-                        Text("用心倾听 · 点开完整版", fontSize = 14.sp, color = Color.White.copy(alpha = 0.75f))
+                }
+                item("rec_row") {
+                    val grads = listOf(
+                        listOf(Color(0xFF29B6F6), Color(0xFF1565C0)),
+                        listOf(Color(0xFFFF7BAC), Color(0xFFEC407A)),
+                        listOf(Color(0xFF7B5CFF), Color(0xFF4527A0)),
+                        listOf(Color(0xFF26A69A), Color(0xFF00695C)),
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        itemsIndexed(recPlaylists, key = { _, pl -> pl.id }) { i, pl ->
+                            Box(
+                                Modifier.width(300.dp).height(360.dp)
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(Brush.linearGradient(grads[i % grads.size]))
+                                    .clickable { onOpenPlaylist(pl) },
+                            ) {
+                                if (pl.displayCoverURL.isNotBlank()) {
+                                    YMCoverImage(pl.displayCoverURL, Modifier.fillMaxSize(), corner = 24.dp)
+                                    Box(Modifier.fillMaxSize().background(
+                                        Brush.verticalGradient(
+                                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
+                                            startY = 140f,
+                                        )))
+                                }
+                                Row(
+                                    Modifier.align(Alignment.TopStart).padding(18.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Icons.Rounded.QueueMusic, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                    Text("热门歌单", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                }
+                                Box(
+                                    Modifier.align(Alignment.TopEnd).padding(16.dp).size(46.dp)
+                                        .clip(CircleShape).background(Color.White)
+                                        .clickable { playPlaylist(pl) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (playingPlaylistId == pl.id) {
+                                        CircularProgressIndicator(
+                                            Modifier.size(20.dp),
+                                            color = Color(0xFF1B7A2E), strokeWidth = 2.dp,
+                                        )
+                                    } else {
+                                        Icon(Icons.Rounded.PlayArrow, "直接播放歌单",
+                                            tint = Color(0xFF1B7A2E), modifier = Modifier.size(26.dp))
+                                    }
+                                }
+                                Column(
+                                    Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(20.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        pl.subtitle.ifBlank { "多源精选混排" },
+                                        fontSize = 15.sp, color = Color.White.copy(alpha = 0.88f),
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        pl.name, fontSize = 24.sp, fontWeight = FontWeight.Black,
+                                        color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        pl.tracks.firstOrNull()?.let { "${it.title} · ${it.artist}" }
+                                            ?: if (pl.displayTrackCount > 0) "共 ${pl.displayTrackCount} 首 · 点开完整版" else "点开完整版",
+                                        fontSize = 15.sp, color = Color.White.copy(alpha = 0.88f),
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -447,24 +527,6 @@ private fun QingHomeTab(
                                     fontSize = 11.5.sp, color = CodaTheme.secondary, maxLines = 2,
                                     overflow = TextOverflow.Ellipsis)
                             }
-                        }
-                    }
-                }
-            }
-            // 热门歌单
-            if (recPlaylists.isNotEmpty()) {
-                item("rec_hdr") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        QingSection("热门歌单", null)
-                        Spacer(Modifier.weight(1f))
-                        Text("歌单广场 ›", fontSize = 12.5.sp, color = CodaTheme.secondary,
-                            modifier = Modifier.clickable(onClick = onGoPlaylists))
-                    }
-                }
-                item("rec_row") {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(recPlaylists, key = { it.id }) { pl ->
-                            CodaPlaylistCoverCard(pl, 132.dp, onClick = { onOpenPlaylist(pl) })
                         }
                     }
                 }

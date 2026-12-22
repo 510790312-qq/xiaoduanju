@@ -414,6 +414,12 @@ fun MusicProviderHub.bestMatch(target: MusicTrack, candidates: List<MusicTrack>)
         if (ct == tNorm) score += 60 else if (ct.contains(tNorm) || tNorm.contains(ct)) score += 30
         if (ca == aNorm) score += 40 else if (ca.contains(aNorm) || aNorm.contains(ca)) score += 20
         if (ct.contains("live") && !tNorm.contains("live")) score -= 12
+        if (c.title.lowercase(Locale.ROOT).contains("dj") && !target.title.lowercase(Locale.ROOT).contains("dj")) score -= 25
+        // Same title/artist but a very different length is another
+        // version (DJ/remix/clip upload), not the song tapped.
+        if (target.duration > 30.0 && c.duration > 30.0 &&
+            kotlin.math.abs(c.duration - target.duration) > 25.0
+        ) score -= 55
         if (ct.contains("翻唱") && !tNorm.contains("翻唱")) score -= 25
         if (score > bestScore) {
             bestScore = score
