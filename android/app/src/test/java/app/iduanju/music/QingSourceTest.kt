@@ -40,6 +40,21 @@ class QingSourceTest {
             MusicProviderHub.publicChartPlatforms(emptySet()))
     }
 
+    @Test fun searchChipsQingFirstThenAllSources() {
+        val chips = buildQingSearchChips(
+            qingLines = QingSourceStore.builtinLines(),
+            statuses = emptyMap(),
+            plugins = listOf("p1" to "插件甲"),
+            musicFree = listOf("m1" to "MF甲"),
+            lx = listOf("l1" to "洛雪甲"),
+        )
+        assertEquals(
+            listOf("小窝源", "小狗源", "小云源", "小Q源", "汽水源", "哔哩哔哩", "小粉源",
+                "插件甲", "MF甲", "洛雪甲"),
+            chips.map { it.name })
+        assertTrue(chips.take(7).all { it.id.startsWith("qing:") })
+    }
+
     @Test fun detectKinds() {
         assertEquals("lx", QingSourceStore.detectImportKind("lx.on(EVENT_NAMES.request, () => {})"))
         assertEquals("musicfree", QingSourceStore.detectImportKind("""{"plugins":[]}"""))

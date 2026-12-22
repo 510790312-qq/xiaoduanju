@@ -119,10 +119,13 @@ fun MusicHomePage(isRootTab: Boolean = true, onBack: () -> Unit = {}) {
         (if (player.hasActiveSession) 66.dp else 0.dp) else 16.dp
     val bottomPad = chromeInset + 16.dp
     var tab by remember { mutableStateOf(QingTab.HOME) }
+    // 搜索页只剩青听式搜索顶栏以下：隐藏外层标题/设置/四页入口。
+    var homeSearching by remember { mutableStateOf(false) }
+    val hideChrome = tab == QingTab.HOME && homeSearching
     var playlistSegment by remember { mutableIntStateOf(0) }
 
     Column(Modifier.fillMaxSize().background(CodaTheme.canvas).statusBarsPadding()) {
-        Row(
+        if (!hideChrome) Row(
             Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -142,7 +145,7 @@ fun MusicHomePage(isRootTab: Boolean = true, onBack: () -> Unit = {}) {
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Rounded.Settings, "我的", tint = CodaTheme.accent, modifier = Modifier.size(18.dp)) }
         }
-        Row(
+        if (!hideChrome) Row(
             Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -171,7 +174,8 @@ fun MusicHomePage(isRootTab: Boolean = true, onBack: () -> Unit = {}) {
                     onPlay = { t, l -> player.play(t, l, openFull = false) },
                     onOpenPlaylist = { go(MusicRoutes.playlist(it.id)) },
                     onOpenChart = { go(MusicRoutes.chart(it.id)) },
-                    onGoMine = { tab = QingTab.MINE }, onGoLocal = { tab = QingTab.LOCAL }, onGoPlaylists = { tab = QingTab.PLAYLISTS })
+                    onGoMine = { tab = QingTab.MINE }, onGoLocal = { tab = QingTab.LOCAL }, onGoPlaylists = { tab = QingTab.PLAYLISTS },
+                    onSearchingChange = { homeSearching = it })
                 QingTab.PLAYLISTS -> QingPlaylistsTab(pad, bottomPad, playlistSegment,
                     onSegment = { playlistSegment = it },
                     onPlay = { t, l -> player.play(t, l, openFull = false) },
@@ -223,7 +227,25 @@ private fun QingSearchField(value: String, onChange: (String) -> Unit, onSubmit:
 }
 
 /** 搜索线路 chip：青听线路 + 已安装音乐插件 + MusicFree + 洛雪，全部可切换搜索。 */
-private data class QingSearchChip(val id: String, val name: String, val subLabel: String, val bad: Boolean = false)
+internal data class QingSearchChip(val id: String, val name: String, val subLabel: String, val bad: Boolean = false)
+
+/** 组装搜索线路 chips：青听线路永远排前，其后插件/MusicFree/洛雪；
+ *  自动切线路只改选中项，不重组/移除青听 chips。 */
+internal fun buildQingSearchChips(
+    qingLines: List<QingLine>,
+    statuses: Map<String, Pair<QingLineStatus, String>>,
+    plugins: List<Pair<String, String>>,
+    musicFree: List<Pair<String, String>>,
+    lx: List<Pair<String, String>>,
+): List<QingSearchChip> = buildList {
+    qingLines.forEach { l ->
+        add(QingSearchChip("qing:${l.id}", l.name, l.platformLabel,
+            statuses[l.id]?.first == QingLineStatus.BAD))
+    }
+    plugins.forEach { add(QingSearchChip("plugin:${it.first}", it.second, "插件")) }
+    musicFree.forEach { add(QingSearchChip("mf:${it.first}", it.second, "MusicFree")) }
+    lx.forEach { add(QingSearchChip("lx:${it.first}", it.second, "洛雪")) }
+}
 
 @Composable
 private fun QingHomeTab(
@@ -234,6 +256,7 @@ private fun QingHomeTab(
     onGoMine: () -> Unit,
     onGoLocal: () -> Unit = {},
     onGoPlaylists: () -> Unit = {},
+    onSearchingChange: (Boolean) -> Unit = {},
 ) {
     val store = IdjApp.instance.musicStore
     val scope = rememberCoroutineScope()
@@ -246,6 +269,7 @@ private fun QingHomeTab(
     var resultPlaylists by remember { mutableStateOf<List<MusicPlaylist>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var searched by remember { mutableStateOf(false) }
+    LaunchedEffect(searched) { onSearchingChange(searched) }
     var retryTick by remember { mutableIntStateOf(0) }
     // 音源构成签名：导入青听/洛雪/MusicFree/插件或启停后变化，首页立即刷新，
     // 不再只在首次进入加载一次（导入后回首页曾仍是空壳提示）。
@@ -302,27 +326,30 @@ private fun QingHomeTab(
     var searchLyrics by remember { mutableStateOf<List<Pair<MusicTrack, String>>>(emptyList()) }
     var searchMvs by remember { mutableStateOf<List<QingSearchItem>>(emptyList()) }
     var searchNotice by remember { mutableStateOf<String?>(null) }
-    val searchChips = remember(sourceSig) {
+    // chips 随青听线路/状态与各音源构成实时重组：青听线路常显排前，
+    // 不再只依赖 sourceSig 缓存（曾只剩插件、青听源不见）。
+    val searchChips = remember(
+        sourceSig, qingStore.lines, qingStore.cardEnabled, qingStore.statuses,
+        lxStore.sources, mfStore.plugins,
+    ) {
         val ia = IdjApp.instance
-        buildList {
-            qingStore.activeLines().forEach { l ->
-                add(QingSearchChip("qing:${l.id}", l.name, l.platformLabel,
-                    qingStore.statuses[l.id]?.first == QingLineStatus.BAD))
-            }
-            runCatching { ia.plugins.musicPluginsAll("search") }.getOrDefault(emptyList())
-                .forEach { add(QingSearchChip("plugin:${it.id}", it.name, "插件")) }
-            runCatching { ia.musicFreeStore.allPlugins("search") }.getOrDefault(emptyList())
-                .forEach { add(QingSearchChip("mf:${it.id}", it.name, "MusicFree")) }
-            runCatching { ia.lxMusicStore.sources }.getOrDefault(emptyList())
-                .forEach { add(QingSearchChip("lx:${it.id}", it.name, "洛雪")) }
-        }
+        buildQingSearchChips(
+            qingLines = qingStore.searchLines(),
+            statuses = qingStore.statuses,
+            plugins = runCatching { ia.plugins.musicPluginsAll("search") }
+                .getOrDefault(emptyList()).map { it.id to it.name },
+            musicFree = runCatching { ia.musicFreeStore.allPlugins("search") }
+                .getOrDefault(emptyList()).map { it.id to it.name },
+            lx = runCatching { ia.lxMusicStore.sources }
+                .getOrDefault(emptyList()).map { it.id to it.name },
+        )
     }
     suspend fun searchChip(chip: QingSearchChip, q: String, cookies: Map<MusicSourceKind, String>): List<MusicTrack> {
         val ia = IdjApp.instance
         return runCatching {
             when {
                 chip.id.startsWith("qing:") -> {
-                    val line = qingStore.activeLines().firstOrNull { "qing:${it.id}" == chip.id }
+                    val line = qingStore.searchLines().firstOrNull { "qing:${it.id}" == chip.id }
                     if (line == null) emptyList() else MusicProviderHub.searchByPlatform(line.platform, q, cookies)
                 }
                 chip.id.startsWith("plugin:") -> PluginMusic(chip.id.removePrefix("plugin:")).search(q, 30)

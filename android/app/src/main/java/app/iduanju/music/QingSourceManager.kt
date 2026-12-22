@@ -110,6 +110,14 @@ class QingSourceStore private constructor(ctx: Context) {
         return enabled.sortedBy { if (routing[it.platform] == it.id) 0 else 1 }
     }
 
+    /** 搜索线路行展示的青听线路：青听排前常显，不因卡片开关/启停状态异常而消失；
+     *  有启用线路时只显启用，无启用/无保存时回退全部/内置 7 条。 */
+    fun searchLines(): List<QingLine> {
+        val all = lines.ifEmpty { builtinLines() }
+        val enabled = all.filter { it.enabled }
+        return enabled.ifEmpty { all }
+    }
+
     /** 线路委托可用性：同平台插件或声明该平台的洛雪脚本存在才可解析。 */
     fun delegateReason(line: QingLine): String? {
         val ia = IdjApp.instance
