@@ -1110,6 +1110,12 @@ object MusicProviderHub {
             val n = f.inputStream().use { it.read(head) }
             return if (n > 0 && looksLikeAudio(head, n)) null else "缓存文件损坏"
         }
+        if (res.url.startsWith("content://")) {
+            val head = ByteArray(16)
+            val n = app.iduanju.IdjApp.instance.contentResolver
+                .openInputStream(android.net.Uri.parse(res.url))?.use { it.read(head) } ?: -1
+            return if (n > 0 && looksLikeAudio(head, n)) null else "本地文件无法读取"
+        }
         if (!res.url.startsWith("http://") && !res.url.startsWith("https://")) return "地址无效"
         val b = Request.Builder().url(res.url).header("Range", "bytes=0-65535")
         res.headers.forEach { (k, v) ->

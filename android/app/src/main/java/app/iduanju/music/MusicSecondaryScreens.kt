@@ -145,7 +145,7 @@ fun MusicSettingsScreen(onBack: () -> Unit) {
 
     Box(Modifier.fillMaxSize().background(YMColors.base)) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            MusicSecondaryTopBar(title = "音乐与音源设置", onBack = onBack)
+            MusicSecondaryTopBar(title = "导入音源配置", onBack = onBack)
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = metrics.pagePadding, end = metrics.pagePadding, top = 8.dp, bottom = bottomPad),
