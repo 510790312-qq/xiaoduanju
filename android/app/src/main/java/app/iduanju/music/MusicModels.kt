@@ -686,6 +686,13 @@ class MusicStore(private val ctx: Context) {
         save(SYNC_META_KEY, syncMeta)
     }
 
+    fun clearRecents() {
+        recents = emptyList()
+        syncMeta = syncMeta.copy(recentsPlayedAt = emptyMap())
+        save(RECENTS_KEY, recents)
+        save(SYNC_META_KEY, syncMeta)
+    }
+
     fun createPlaylist(name: String, tracks: List<MusicTrack> = emptyList()): MusicPlaylist {
         val clean = name.trim().ifEmpty { "新建歌单" }
         val pl = MusicPlaylist(

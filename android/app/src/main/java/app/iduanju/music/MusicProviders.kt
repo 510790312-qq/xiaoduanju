@@ -536,6 +536,48 @@ object MusicProviderHub {
         }
     }
 
+    /** 歌单广场分类真数据：推荐=个性推荐，其余按分类热门。 */
+    internal fun fetchPlazaPlaylists(cat: String): List<MusicPlaylist> {
+        if (cat == "推荐") {
+            val json = getJson(
+                "https://music.163.com/api/personalized/playlist?limit=30",
+                mapOf("Referer" to "https://music.163.com/", "User-Agent" to UA),
+            ) ?: return emptyList()
+            val arr = json.optJSONArray("result") ?: return emptyList()
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    val it = arr.optJSONObject(i) ?: continue
+                    val rid = it.optLong("id", 0L).takeIf { v -> v > 0L }?.toString() ?: continue
+                    val name = it.optString("name").trim().takeIf { v -> v.isNotEmpty() } ?: continue
+                    add(MusicPlaylist("plaza:netease:$rid", name, "网易云推荐",
+                        secureHttps(it.optString("picUrl")), emptyList(),
+                        sourceId = MusicSourceKind.NETEASE.id, remoteId = rid,
+                        trackCountHint = it.optInt("trackCount", 0),
+                        playCountText = formatPlayCount(it.optDouble("playCount", 0.0)).takeIf { v -> v.isNotBlank() }))
+                }
+            }
+        }
+        val enc = java.net.URLEncoder.encode(cat, "UTF-8")
+        val json = getJson(
+            "https://music.163.com/api/playlist/list?cat=$enc&order=hot&limit=30",
+            mapOf("Referer" to "https://music.163.com/", "User-Agent" to UA),
+        ) ?: return emptyList()
+        val arr = json.optJSONArray("playlists") ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val it = arr.optJSONObject(i) ?: continue
+                val rid = it.optLong("id", 0L).takeIf { v -> v > 0L }?.toString() ?: continue
+                val name = it.optString("name").trim().takeIf { v -> v.isNotEmpty() } ?: continue
+                val creator = it.optJSONObject("creator")?.optString("nickname").orEmpty()
+                add(MusicPlaylist("plaza:netease:$rid", name,
+                    creator.ifBlank { cat }, secureHttps(it.optString("coverImgUrl")),
+                    emptyList(), sourceId = MusicSourceKind.NETEASE.id, remoteId = rid,
+                    trackCountHint = it.optInt("trackCount", 0),
+                    playCountText = formatPlayCount(it.optDouble("playCount", 0.0)).takeIf { v -> v.isNotBlank() }))
+            }
+        }
+    }
+
     internal fun fetchQQRecommendPlaylists(): List<MusicPlaylist> {
         val url = "https://c.y.qq.com/splcloud/fcgi-bin/fcg_get_diss_by_tag.fcg?picmid=1&rnd=0.5&g_tk=5381&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0&categoryId=10000000&sortId=5&sin=0&ein=5"
         val json = getJson(url, mapOf("Referer" to "https://y.qq.com/", "User-Agent" to UA)) ?: return emptyList()

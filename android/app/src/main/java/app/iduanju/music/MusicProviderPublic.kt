@@ -598,3 +598,29 @@ internal fun MusicProviderHub.searchMvs(query: String): List<QingSearchItem> {
         }
     }
 }
+
+/** 网易云 MV 直链解析：返回 清晰度->mp4 直链（高到低），失败抛带阶段异常。 */
+internal fun MusicProviderHub.resolveMvUrls(mvId: String): List<Pair<String, String>> {
+    val id = mvId.removePrefix("mv:").trim()
+    if (id.isEmpty() || !id.all { it.isDigit() }) error("MV 编号异常，无法解析")
+    val req = Request.Builder()
+        .url("https://music.163.com/api/mv/detail?id=$id&type=mp4")
+        .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36")
+        .header("Referer", "https://music.163.com/")
+        .build()
+    val text = runCatching {
+        directClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("MV 解析 HTTP ${resp.code}")
+            resp.body?.string().orEmpty()
+        }
+    }.getOrElse { e -> error("MV 解析失败：${e.message ?: e.javaClass.simpleName}") }
+    val brs = runCatching {
+        org.json.JSONObject(text).optJSONObject("data")?.optJSONObject("brs")
+    }.getOrNull() ?: error("MV 解析无直链（可能已下架）")
+    val urls = brs.keys().asSequence()
+        .mapNotNull { k -> brs.optString(k).takeIf { it.startsWith("http") }?.let { k to it } }
+        .sortedByDescending { it.first.toIntOrNull() ?: 0 }
+        .toList()
+    if (urls.isEmpty()) error("MV 解析无直链（可能已下架）")
+    return urls
+}

@@ -193,32 +193,7 @@ fun MusicPlayerMenuDialogs(
             notice = when {
                 url.isBlank() || !url.startsWith("http") -> "当前线路不可下载"
                 player.activeEntitlement == MusicEntitlement.PREVIEW -> "当前是试听，不下载试听版"
-                else -> {
-                    busy = true
-                    val r = withContext(Dispatchers.IO) {
-                        runCatching {
-                            val ext = url.substringBefore('?').substringAfterLast('.', "mp3").lowercase()
-                                .takeIf { it in setOf("mp3", "flac", "m4a", "aac", "ogg", "opus", "wav") } ?: "mp3"
-                            val safe = "${track.artist} - ${track.title}"
-                                .replace(Regex("[\\\\/:*?\"<>|]"), "_")
-                            var dest = File(musicDownloadDir(ctx), "$safe.$ext")
-                            var n = 1
-                            while (dest.exists()) dest = File(musicDownloadDir(ctx), "$safe (${n++}).$ext")
-                            val client = OkHttpClient.Builder().readTimeout(60, TimeUnit.SECONDS).build()
-                            client.newCall(Request.Builder().url(url)
-                                .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36")
-                                .build()).execute().use { resp ->
-                                if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                                val body = resp.body ?: error("空响应")
-                                dest.outputStream().use { out -> body.byteStream().copyTo(out) }
-                            }
-                            if (dest.length() <= 16_000) { dest.delete(); error("文件异常") }
-                            dest.name
-                        }
-                    }
-                    busy = false
-                    r.fold({ "已下载 $it（我的下载）" }, { "下载失败：${it.message}" })
-                }
+                else -> MusicDownloadManager.enqueue(ctx, track, url) + "，在下载管理看进度"
             }
         }
         else -> Unit

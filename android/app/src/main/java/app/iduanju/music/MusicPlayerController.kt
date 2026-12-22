@@ -571,6 +571,13 @@ class MusicPlayerController(
         if (idx >= 0) removeFromQueue(idx)
     }
 
+    /** 清空队列但保留当前播放（不清当前曲、不停播）。 */
+    fun clearQueueKeepCurrent() {
+        val cur = currentTrack
+        queue = if (cur != null) listOf(cur) else emptyList()
+        currentIndex = 0
+    }
+
     fun dismissMiniBar() {
         pauseImmediate()
         miniBarDismissed = true

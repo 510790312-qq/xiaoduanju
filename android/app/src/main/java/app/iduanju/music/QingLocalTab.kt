@@ -89,36 +89,56 @@ private fun localTrack(id: String, title: String, artist: String, album: String,
         extraMeta = mapOf("sourceName" to label),
     )
 
-private suspend fun scanLocalSongs(ctx: Context): List<MusicTrack> = withContext(Dispatchers.IO) {
+internal data class LocalScanResult(val tracks: List<MusicTrack>, val diag: String)
+
+private suspend fun scanLocalSongs(ctx: Context): LocalScanResult = withContext(Dispatchers.IO) {
     val out = mutableListOf<MusicTrack>()
+    var diag = ""
     val collection = if (Build.VERSION.SDK_INT >= 29) {
         MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
     } else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
     val proj = arrayOf(
         MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
-        MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.ALBUM_ID,
+        MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.SIZE,
+        MediaStore.Audio.Media.MIME_TYPE,
     )
+    // 不再用 IS_MUSIC 过滤：HyperOS 上很多下载/导入音频 IS_MUSIC=0 会被漏掉。
     runCatching {
         ctx.contentResolver.query(
-            collection, proj, "${MediaStore.Audio.Media.IS_MUSIC} != 0",
-            null, "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC",
+            collection, proj, null, null,
+            "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC",
         )?.use { c ->
             val iId = c.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
             val iT = c.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
             val iA = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
             val iAl = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
             val iD = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+            val iS = c.getColumnIndex(MediaStore.Audio.Media.SIZE)
+            val iM = c.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
+            var total = 0
             while (c.moveToNext() && out.size < 3000) {
+                total++
+                val durMs = c.getLong(iD)
+                val size = if (iS >= 0) c.getLong(iS) else 0L
+                val mime = if (iM >= 0) c.getString(iM).orEmpty() else ""
+                // 只排除明显非歌曲：极短铃声/提示音（<10 秒且小文件）
+                if (durMs in 1..9_999 && size in 1..200_000) continue
+                if (mime.isNotEmpty() && !mime.startsWith("audio")) continue
                 val id = c.getLong(iId)
                 val uri = ContentUris.withAppendedId(collection, id).toString()
                 out += localTrack(
                     "local:$id", c.getString(iT).orEmpty(), c.getString(iA).orEmpty(),
-                    c.getString(iAl).orEmpty(), c.getLong(iD) / 1000.0, uri, "本地歌曲",
+                    c.getString(iAl).orEmpty(), durMs / 1000.0, uri, "本地歌曲",
                 )
             }
-        }
-    }
-    out
+            diag = "媒体库共 $total 条音频"
+        } ?: run { diag = "媒体库查询返回空（系统未索引或无权限）" }
+    }.onFailure { diag = "媒体库查询失败：${it.javaClass.simpleName} ${it.message.orEmpty()}" }
+    // 下载目录文件一并计入（未被系统索引时也能扫到）
+    val known = out.map { it.title + "|" + it.artist }.toSet()
+    val dl = scanDownloads(ctx).filter { (it.title + "|" + it.artist) !in known }
+    if (dl.isNotEmpty()) diag += "，下载目录 ${dl.size} 首"
+    LocalScanResult(out + dl, diag)
 }
 
 internal fun scanDownloads(ctx: Context): List<MusicTrack> =
@@ -218,21 +238,31 @@ internal fun QingLocalTab(
     var hasPerm by remember {
         mutableStateOf(ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED)
     }
+    var pendingRescan by remember { mutableStateOf(false) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasPerm = granted
-        if (!granted) message = "未授权读取本地音乐，可在系统设置中允许后重新扫描"
+        if (granted) pendingRescan = true
+        else message = "未授权「音乐和音频」权限：请在系统设置→应用→X短剧→权限里允许后重新扫描"
     }
 
     fun refreshLocal() {
+        // 每次现查权限（用户可能刚在系统设置里改过），授权后自动续扫
+        hasPerm = ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
         if (!hasPerm) { permLauncher.launch(perm); return }
         scope.launch {
             loading = true
-            localSongs = scanLocalSongs(ctx)
+            val r = scanLocalSongs(ctx)
+            localSongs = r.tracks
             loading = false
-            message = if (localSongs.isEmpty()) "未扫描到本地歌曲" else "已扫描 ${localSongs.size} 首本地歌曲"
+            message = if (localSongs.isEmpty())
+                "未扫描到本地歌曲（${r.diag}）。若文件在手机里，可能是系统媒体库未索引，等一会儿或重启后再扫"
+            else "已扫描 ${localSongs.size} 首本地歌曲（${r.diag}）"
         }
     }
     fun refreshDownloads() { downloads = scanDownloads(ctx) }
+    LaunchedEffect(pendingRescan) {
+        if (pendingRescan) { pendingRescan = false; refreshLocal() }
+    }
     fun refreshDav() {
         val cfg = davCfg ?: run { showDavDialog = true; return }
         scope.launch {
@@ -258,30 +288,7 @@ internal fun QingLocalTab(
         val url = player.currentStreamUrl
         if (url.isBlank() || !(url.startsWith("http"))) { message = "当前线路不可下载"; return }
         if (player.activeEntitlement == MusicEntitlement.PREVIEW) { message = "当前是试听，不下载试听版"; return }
-        scope.launch {
-            downloading = true
-            val ok = withContext(Dispatchers.IO) {
-                runCatching {
-                    val ext = url.substringBefore('?').substringAfterLast('.', "mp3").lowercase()
-                        .takeIf { it in AUDIO_EXTS } ?: "mp3"
-                    val safe = "${t.artist} - ${t.title}".replace(Regex("[\\\\/:*?\"<>|]"), "_")
-                    var dest = File(musicDownloadDir(ctx), "$safe.$ext")
-                    var n = 1
-                    while (dest.exists()) dest = File(musicDownloadDir(ctx), "$safe (${n++}).$ext")
-                    val client = OkHttpClient.Builder().readTimeout(60, TimeUnit.SECONDS).build()
-                    client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
-                        if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                        val body = resp.body ?: error("空响应")
-                        dest.outputStream().use { out -> body.byteStream().copyTo(out) }
-                    }
-                    if (dest.length() <= 16_000) { dest.delete(); error("文件异常") }
-                    dest.name
-                }
-            }
-            downloading = false
-            message = ok.fold({ "已下载 $it" }, { "下载失败：${it.message}" })
-            refreshDownloads()
-        }
+        message = MusicDownloadManager.enqueue(ctx, t, url) + "，在首页「下载」看进度"
     }
 
     LazyColumn(

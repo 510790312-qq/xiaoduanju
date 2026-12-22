@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -1808,14 +1809,36 @@ private fun CodaInlineQueuePanel(
     player: MusicPlayerController,
     modifier: Modifier = Modifier,
 ) {
+    var confirmClear by remember { mutableStateOf(false) }
     Column(modifier = modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.Bottom,
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text("顺序播放", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
             Text("${player.queue.size} 首 · ${player.playMode.label}", fontSize = 13.sp, color = Color.White.copy(alpha = 0.56f))
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = { confirmClear = true }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.Delete, "清空最近播放", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(22.dp))
+            }
+        }
+        if (confirmClear) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { confirmClear = false },
+                title = { Text("清空最近播放") },
+                text = { Text("删除全部最近播放记录，队列只保留当前播放的歌曲？") },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(onClick = {
+                        confirmClear = false
+                        IdjApp.instance.musicStore.clearRecents()
+                        player.clearQueueKeepCurrent()
+                    }) { Text("清空") }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = { confirmClear = false }) { Text("取消") }
+                },
+            )
         }
 
         if (player.queue.isEmpty()) {
