@@ -485,7 +485,7 @@ fun MusicNowPlayingOverlay(
     val go = LocalNavigate.current
     val scope = rememberCoroutineScope()
 
-    var portraitPanel by remember { mutableStateOf(NowPlayingPortraitPanel.ARTWORK) }
+    var portraitPanel by remember { mutableStateOf(NowPlayingPortraitPanel.LYRICS) }
     var rightPanel by remember { mutableStateOf(NowPlayingRightPanel.LYRICS) }
     var showLandscapeControls by remember { mutableStateOf(false) }
     var showTrans by remember { mutableStateOf(true) }
@@ -882,7 +882,11 @@ fun MusicNowPlayingOverlay(
                                     )
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(track.title, fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(track.artist, fontSize = 13.5.sp, color = Color.White.copy(alpha = 0.65f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(track.artist, fontSize = 13.5.sp, color = Color.White.copy(alpha = 0.65f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                            Text(track.sourceDisplayLabel.ifBlank { track.source.label }, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = Color.White.copy(alpha = 0.85f), maxLines = 1,
+                                                modifier = Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.16f)).padding(horizontal = 7.dp, vertical = 2.dp))
+                                        }
                                     }
                                     IconButton(onClick = { store.toggleFavorite(track) }, modifier = Modifier.size(36.dp)) {
                                         Icon(
@@ -1418,6 +1422,13 @@ private fun CodaTrackInfoRow(
                         .weight(1f, fill = false)
                         .clickable(onClick = onOpenArtist),
                 )
+                Text(
+                    text = track.sourceDisplayLabel.ifBlank { track.source.label },
+                    fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+                    color = Color.White.copy(alpha = 0.85f), maxLines = 1,
+                    modifier = Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.16f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                )
                 if (track.album.isNotBlank()) {
                     Text("·", color = Color.White.copy(alpha = 0.36f), fontSize = artistSp.sp)
                     Text(
@@ -1753,7 +1764,7 @@ private fun CodaInlineQueuePanel(
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("待播清单", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            Text("顺序播放", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
             Text("${player.queue.size} 首 · ${player.playMode.label}", fontSize = 13.sp, color = Color.White.copy(alpha = 0.56f))
         }
 
@@ -1797,7 +1808,11 @@ private fun CodaInlineQueuePanel(
                         YMCoverImage(t.coverURL, Modifier.size(44.dp), corner = 7.dp)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(t.title, fontSize = 14.5.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, color = if (on) Color.White else Color.White.copy(alpha = 0.88f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(t.artist, fontSize = 12.sp, color = Color.White.copy(alpha = 0.55f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(t.artist, fontSize = 12.sp, color = Color.White.copy(alpha = 0.55f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                Text(t.sourceDisplayLabel.ifBlank { t.source.label }, fontSize = 9.5.sp, color = Color.White.copy(alpha = 0.75f), maxLines = 1,
+                                    modifier = Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.14f)).padding(horizontal = 6.dp, vertical = 1.dp))
+                            }
                         }
                         if (on) {
                             CodaPlayingEqualizer(active = player.isPlaying, color = Color.White, height = 13.dp)

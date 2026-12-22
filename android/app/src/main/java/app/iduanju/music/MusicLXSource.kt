@@ -12,7 +12,12 @@ import com.whl.quickjs.wrapper.JSCallFunction
 import com.whl.quickjs.wrapper.JSObject
 import com.whl.quickjs.wrapper.QuickJSContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -377,19 +382,40 @@ object LXMusicRuntime {
         val tiers = qualityCandidates(preferredQuality, declaredQ)
         if (tiers.isEmpty()) return@withContext null
         val meta = LXScriptHeaderMeta(cfg.name, cfg.description, cfg.version, cfg.author, cfg.homepage)
-        val batch = org.json.JSONArray()
-        for (q in tiers) {
-            batch.put(JSONObject().put("quality", q).put("payload", JSONObject(buildPayload(lxKey, "musicUrl", track, q))))
-        }
-        val res = runCatching { runJS(cfg.script, meta, "globalThis.__lxDispatchFirst($batch)", timeoutSec = 22) }.getOrNull()
-        if (res is JSONObject) {
-            val q = res.optString("quality")
-            val rawResult = res.opt("result")
-            if (q.isNotBlank() && rawResult != null) {
-                parseMusicUrlResult(rawResult, track, q, cfg.name)?.let { return@withContext it }
+        // Quality tiers staggered in parallel (600ms apart, best first).
+        // The JS host HTTP call is synchronous, so the old in-JS serial
+        // tier walk could burn a full HTTP timeout per tier (hires ->
+        // flac -> 320k -> 128k) before any URL came back.
+        coroutineScope {
+            val results = Channel<MusicProviderHub.ResolvedAudio?>(Channel.UNLIMITED)
+            val jobs = tiers.mapIndexed { idx, q ->
+                launch {
+                    if (idx > 0) delay(idx * 600L)
+                    val batch = org.json.JSONArray()
+                        .put(JSONObject().put("quality", q).put("payload", JSONObject(buildPayload(lxKey, "musicUrl", track, q))))
+                    val res = runCatching {
+                        runJS(cfg.script, meta, "globalThis.__lxDispatchFirst($batch)", timeoutSec = 8)
+                    }.getOrNull()
+                    val parsed = (res as? JSONObject)?.let { obj ->
+                        val rq = obj.optString("quality")
+                        val rawResult = obj.opt("result")
+                        if (rq.isNotBlank() && rawResult != null) {
+                            parseMusicUrlResult(rawResult, track, rq, cfg.name)
+                        } else null
+                    }
+                    results.trySend(parsed)
+                }
             }
+            var remaining = jobs.size
+            var winner: MusicProviderHub.ResolvedAudio? = null
+            while (remaining > 0) {
+                val r = withTimeoutOrNull(9_000L) { results.receive() } ?: break
+                remaining--
+                if (r != null) { winner = r; break }
+            }
+            jobs.forEach { it.cancel() }
+            winner
         }
-        null
     }
 
     suspend fun resolveAudio(
@@ -731,7 +757,7 @@ object LXMusicRuntime {
                 method: String(init.method || 'GET').toUpperCase(),
                 headers: init.headers || {},
                 body: init.body !== undefined ? init.body : null,
-                timeout: 15000,
+                timeout: 8000,
               });
               if (resp && resp.error) return Promise.reject(new Error(resp.error));
               const raw = resp ? (resp.body || '') : '';
@@ -1000,7 +1026,7 @@ object LXMusicRuntime {
         }
         builder.method(method, reqBody)
 
-        val timeoutMs = a.optLong("timeout", 15000L).coerceIn(3000L, 20000L)
+        val timeoutMs = a.optLong("timeout", 8000L).coerceIn(3000L, 10000L)
         val client = if (timeoutMs == 15000L) httpClient else httpClient.newBuilder()
             .connectTimeout(timeoutMs.coerceAtMost(10000L), TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)

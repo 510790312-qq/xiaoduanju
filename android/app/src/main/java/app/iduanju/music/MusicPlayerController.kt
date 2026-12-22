@@ -209,6 +209,13 @@ class MusicPlayerController(
             .setExtensionRendererMode(androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
 
         val p = ExoPlayer.Builder(appCtx, renderersFactory)
+            .setLoadControl(
+                androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                    // Default bufferForPlayback is 2500ms of audio before
+                    // first sound; 500ms is plenty for music streams.
+                    .setBufferDurationsMs(15_000, 50_000, 500, 1_000)
+                    .build(),
+            )
             .setAudioAttributes(attrs, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -280,7 +287,10 @@ class MusicPlayerController(
 
             override fun onPlayerError(error: PlaybackException) {
                 val track = currentTrack ?: return
-                if (currentStreamUrl.isNotBlank()) failedStreamUrls += currentStreamUrl
+                if (currentStreamUrl.isNotBlank()) {
+                    failedStreamUrls += currentStreamUrl
+                    MusicProviderHub.invalidateResolved(currentStreamUrl)
+                }
                 // A dead cached file must not be reused on the next play.
                 if (currentStreamUrl.startsWith("file://")) store.removeCachedFile(track)
                 val stage = MusicProviderHub.lastProbeStage ?: error.errorCodeName
@@ -644,7 +654,11 @@ class MusicPlayerController(
             }
 
             // 后台汇全部音源完整目录，放不了自动切目录下一条。
+            // Delayed: catalog re-resolves every source and must not
+            // compete with the first seconds of playback bandwidth.
             launch {
+                delay(4_000L)
+                if (currentTrack?.id != track.id) return@launch
                 val catalog = runCatching {
                     MusicProviderHub.findAlternatives(track, nas, cookies)
                 }.getOrDefault(emptyList())
@@ -654,6 +668,12 @@ class MusicPlayerController(
                 loadResolved(resolved, track)
                 if (!resolved.isCached && !resolved.url.startsWith("file://") && resolved.entitlement == MusicEntitlement.FULL) {
                     backgroundCacheIfEligible(resolved.url, resolved.headers, track)
+                }
+                // Pre-resolve the next queue track early so skipping /
+                // auto-advance starts instantly (resolved-line cache).
+                launch {
+                    delay(3_000L)
+                    if (currentTrack?.id == track.id) maybePreResolveNext(currentTime, force = true)
                 }
             } else {
                 isLoading = false
@@ -759,9 +779,10 @@ class MusicPlayerController(
         )
     }
 
-    private fun maybePreResolveNext(sec: Double) {
+    private fun maybePreResolveNext(sec: Double, force: Boolean = false) {
         val rem = duration - sec
-        if (!isPlaying || rem <= 1.0 || rem > 20.0 || queue.size <= 1 || playMode == MusicPlayMode.LOOP_ONE) return
+        if (queue.size <= 1 || playMode == MusicPlayMode.LOOP_ONE) return
+        if (!force && (!isPlaying || rem <= 1.0 || rem > 45.0)) return
         val nextTrack = queue[(currentIndex + 1) % queue.size]
         if (preResolvedNext?.first == nextTrack.id || preResolvingId == nextTrack.id) return
         preResolvingId = nextTrack.id
@@ -838,6 +859,9 @@ class MusicPlayerController(
 
     private fun backgroundCacheIfEligible(url: String, headers: Map<String, String>, track: MusicTrack) {
         scope.launch(Dispatchers.IO) {
+            // Whole-file download must not steal first-play bandwidth.
+            delay(15_000L)
+            if (currentTrack?.id != track.id || !isPlaying) return@launch
             runCatching {
                 val b = Request.Builder().url(url)
                 headers.forEach { (k, v) -> b.header(k, v) }

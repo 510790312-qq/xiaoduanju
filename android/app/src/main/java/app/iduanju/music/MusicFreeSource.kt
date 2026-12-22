@@ -12,7 +12,12 @@ import com.whl.quickjs.wrapper.JSCallFunction
 import com.whl.quickjs.wrapper.JSObject
 import com.whl.quickjs.wrapper.QuickJSContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -503,10 +508,30 @@ object MusicFreeRuntime {
     ): MusicProviderHub.ResolvedAudio? = withContext(Dispatchers.IO) {
         if (!cfg.supports("mediaSource")) return@withContext null
         val itemObj = rawMusicItemObject(track, cfg)
-        val tiers = JSONArray(qualityCandidates(preferredQuality))
-        val raw = runCatching {
-            runJS(cfg.script, "globalThis.__mfMediaSource($itemObj, $tiers)", timeoutSec = 18)
-        }.getOrNull() as? JSONObject ?: return@withContext null
+        // Quality tiers staggered in parallel (600ms apart, best first);
+        // in-JS serial tier walk burned a full HTTP timeout per tier.
+        val raw = coroutineScope {
+            val results = Channel<JSONObject?>(Channel.UNLIMITED)
+            val jobs = qualityCandidates(preferredQuality).mapIndexed { idx, q ->
+                launch {
+                    if (idx > 0) delay(idx * 600L)
+                    val tiers = JSONArray(listOf(q))
+                    val r = runCatching {
+                        runJS(cfg.script, "globalThis.__mfMediaSource($itemObj, $tiers)", timeoutSec = 8)
+                    }.getOrNull() as? JSONObject
+                    results.trySend(r?.takeIf { it.optString("url").startsWith("http") })
+                }
+            }
+            var remaining = jobs.size
+            var winner: JSONObject? = null
+            while (remaining > 0) {
+                val r = withTimeoutOrNull(9_000L) { results.receive() } ?: break
+                remaining--
+                if (r != null) { winner = r; break }
+            }
+            jobs.forEach { it.cancel() }
+            winner
+        } ?: return@withContext null
         val urlStr = raw.optString("url").trim()
         if (!urlStr.startsWith("http://") && !urlStr.startsWith("https://")) return@withContext null
         val host = runCatching { URI(urlStr).host }.getOrNull().orEmpty()
@@ -725,7 +750,7 @@ object MusicFreeRuntime {
         }
         builder.method(method, reqBody)
 
-        val timeoutMs = a.optLong("timeout", 12000L).coerceIn(3000L, 20000L)
+        val timeoutMs = a.optLong("timeout", 8000L).coerceIn(3000L, 10000L)
         val client = if (timeoutMs == 15000L) httpClient else httpClient.newBuilder()
             .connectTimeout(timeoutMs.coerceAtMost(10000L), TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)

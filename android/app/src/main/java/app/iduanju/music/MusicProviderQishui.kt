@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -754,7 +755,7 @@ suspend fun MusicProviderHub.findAlternatives(
             }
         }
 
-        jobs.mapNotNull { runCatching { it.await() }.getOrNull() }
+        jobs.mapNotNull { runCatching { withTimeoutOrNull(8_000L) { it.await() } }.getOrNull() }
     }
 
     val seen = HashSet<String>()

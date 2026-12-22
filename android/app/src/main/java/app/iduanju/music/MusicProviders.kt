@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -1095,14 +1096,14 @@ object MusicProviderHub {
      * to win, so a dead FLAC line from an aggregate source stopped playback
      * at 0:00 and manual source switching hit the same unverified lines.
      */
-    suspend fun probeResolved(res: ResolvedAudio): String? = withContext(Dispatchers.IO) {
-        val stage = runCatching { probeResolvedBlocking(res) }
+    suspend fun probeResolved(res: ResolvedAudio, timeoutMs: Long = 2_500L): String? = withContext(Dispatchers.IO) {
+        val stage = runCatching { probeResolvedBlocking(res, timeoutMs) }
             .getOrElse { e -> "连接失败（${e.javaClass.simpleName}）" }
         if (stage != null) lastProbeStage = stage
         stage
     }
 
-    private fun probeResolvedBlocking(res: ResolvedAudio): String? {
+    private fun probeResolvedBlocking(res: ResolvedAudio, timeoutMs: Long = 2_500L): String? {
         if (res.url.startsWith("file://")) {
             val f = java.io.File(res.url.removePrefix("file://"))
             if (!f.isFile || f.length() <= 16_000L) return "缓存文件损坏"
@@ -1117,14 +1118,14 @@ object MusicProviderHub {
             return if (n > 0 && looksLikeAudio(head, n)) null else "本地文件无法读取"
         }
         if (!res.url.startsWith("http://") && !res.url.startsWith("https://")) return "地址无效"
-        val b = Request.Builder().url(res.url).header("Range", "bytes=0-65535")
+        val b = Request.Builder().url(res.url).header("Range", "bytes=0-4095")
         res.headers.forEach { (k, v) ->
             if (!k.equals("Range", true) && !k.equals("Host", true)) b.header(k, v)
         }
         val client = directClient.newBuilder()
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(7, TimeUnit.SECONDS)
-            .callTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(minOf(timeoutMs, 2_000L), TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .callTimeout(timeoutMs + 500L, TimeUnit.MILLISECONDS)
             .build()
         client.newCall(b.build()).execute().use { resp ->
             if (!resp.isSuccessful) return "HTTP ${resp.code}"
@@ -1132,9 +1133,9 @@ object MusicProviderHub {
             if (ct.contains("text/html") || ct.contains("application/json")) return "返回网页而非音频"
             val body = resp.body ?: return "空响应"
             val src = body.source()
-            src.request(8192)
+            src.request(1024)
             val buf = src.buffer
-            val n = minOf(buf.size, 8192L).toInt()
+            val n = minOf(buf.size, 1024L).toInt()
             if (n <= 0) return "空响应"
             val head = buf.clone().readByteArray(n.toLong())
             if (head[0] == '<'.code.toByte() || head[0] == '{'.code.toByte()) return "返回网页而非音频"
@@ -1158,6 +1159,27 @@ object MusicProviderHub {
         return false
     }
 
+    // Resolved-line cache: replaying the same track starts instantly
+    // instead of re-racing every source (QingMusic-style fast path).
+    private val resolvedCache = java.util.concurrent.ConcurrentHashMap<String, Pair<ResolvedAudio, Long>>()
+    private fun resolvedCacheKey(track: MusicTrack, q: MusicAudioQuality) = "${track.id}|${q.id}"
+    internal fun cachedResolved(track: MusicTrack, q: MusicAudioQuality): ResolvedAudio? {
+        val hit = resolvedCache[resolvedCacheKey(track, q)] ?: return null
+        if (System.currentTimeMillis() - hit.second > 10 * 60_000L) {
+            resolvedCache.remove(resolvedCacheKey(track, q)); return null
+        }
+        return hit.first
+    }
+    internal fun storeResolved(track: MusicTrack, q: MusicAudioQuality, res: ResolvedAudio) {
+        if (res.entitlement == MusicEntitlement.FULL && !res.isCached) {
+            if (resolvedCache.size > 128) resolvedCache.clear()
+            resolvedCache[resolvedCacheKey(track, q)] = res to System.currentTimeMillis()
+        }
+    }
+    fun invalidateResolved(url: String) {
+        resolvedCache.entries.removeIf { it.value.first.url == url }
+    }
+
     suspend fun resolveStream(
         track: MusicTrack,
         cachedFilePath: String?,
@@ -1167,6 +1189,7 @@ object MusicProviderHub {
         autoFallback: Boolean,
         preferredQuality: MusicAudioQuality = MusicAudioQuality.HIRES,
     ): ResolvedAudio? = withContext(Dispatchers.IO) {
+        cachedResolved(track, preferredQuality)?.let { return@withContext it }
         if (!cachedFilePath.isNullOrBlank()) {
             val cachedFile = java.io.File(cachedFilePath)
             val ext = cachedFile.extension.lowercase(Locale.ROOT)
@@ -1222,12 +1245,12 @@ object MusicProviderHub {
                 isCached = false,
             )
             if (direct.entitlement != MusicEntitlement.PREVIEW) {
-                if (probeResolved(direct) == null) return@withContext direct
+                if (probeResolved(direct) == null) { storeResolved(track, preferredQuality, direct); return@withContext direct }
                 // Dead direct line: fall through to the race, excluding it.
                 return@withContext raceResolveCandidates(
                     track, nasTracks, preferredQuality,
                     excludingUrls = setOf(direct.url), initialPreview = null,
-                )
+                )?.also { storeResolved(track, preferredQuality, it) }
             }
             bestPreview = direct
         }
@@ -1240,6 +1263,7 @@ object MusicProviderHub {
         // untouched when auto-fallback was off), so recommendation tracks
         // played 30s trials.
         raceResolveCandidates(track, nasTracks, preferredQuality, excludingUrls = emptySet(), bestPreview)
+            ?.also { storeResolved(track, preferredQuality, it) }
     }
 
     private suspend fun raceResolveCandidates(
@@ -1252,11 +1276,17 @@ object MusicProviderHub {
         val ia = app.iduanju.IdjApp.instance
         val (lxSources, _) = runCatching { ia.lxMusicStore.snapshotForResolver() }
             .getOrDefault(emptyList<LXMusicSourceConfig>() to false)
-        val jobs = mutableListOf<suspend () -> ResolvedAudio?>()
+        // QingMusic-style fast lane: priority lines (own plugin, NAS,
+        // imported LX in user order) resolve immediately and the first
+        // playable FULL line starts at once. Cross-source search+play
+        // plugins are hedged fallback, started only if no priority line
+        // has won within 1.2s, so they never compete for CPU/bandwidth
+        // with the line that is about to play.
+        val jobs = mutableListOf<Pair<Long, suspend () -> ResolvedAudio?>>()
 
         // Own plugin (idj1 or MusicFree).
         track.pluginId?.let { pid ->
-            jobs += {
+            jobs += 0L to {
                 if (pid.startsWith("mf:")) {
                     ia.musicFreeStore.plugin(pid)?.let { mf ->
                         runCatching { MusicFreeRuntime.resolveAudio(mf, track, preferredQuality) }.getOrNull()
@@ -1267,11 +1297,11 @@ object MusicProviderHub {
             }
         }
         // Every enabled LX custom source, individually.
-        for (cfg in lxSources) {
-            jobs += { LXMusicRuntime.resolveFromSource(cfg, track, preferredQuality, requireEnabled = false) }
+        for ((idx, cfg) in lxSources.withIndex()) {
+            jobs += (idx * 150L) to { LXMusicRuntime.resolveFromSource(cfg, track, preferredQuality, requireEnabled = false) }
         }
         // Personal NAS match (always full).
-        jobs += {
+        jobs += 0L to {
             bestMatch(track, nasTracks)?.takeIf { !it.streamURL.isNullOrBlank() }?.let { match ->
                 ResolvedAudio(
                     url = match.streamURL!!,
@@ -1285,7 +1315,7 @@ object MusicProviderHub {
         }
         // Cross idj1 music plugins (search + play each).
         for (rec in ia.plugins.musicPluginsAll("search").filter { it.id != track.pluginId }) {
-            jobs += {
+            jobs += 1_200L to {
                 val prov = PluginMusic(rec.id)
                 val hits = runCatching { prov.search("${track.title} ${track.primaryArtistName}", 6) }
                     .getOrDefault(emptyList())
@@ -1295,7 +1325,7 @@ object MusicProviderHub {
         }
         // Cross MusicFree plugins.
         for (mf in ia.musicFreeStore.allPlugins("search").filter { it.pluginID != track.pluginId }) {
-            jobs += {
+            jobs += 1_200L to {
                 val hits = runCatching { MusicFreeRuntime.search(mf, "${track.title} ${track.primaryArtistName}", 1, 6) }
                     .getOrDefault(emptyList())
                 val match = bestMatch(track, hits)
@@ -1304,10 +1334,21 @@ object MusicProviderHub {
         }
 
         val results = Channel<ResolvedAudio?>(Channel.UNLIMITED)
-        val launched = jobs.map { job ->
+        // Probe INSIDE each job, in parallel with the other sources still
+        // resolving. The old loop probed serially on the receive path
+        // (up to 8s per dead/slow line) while playable lines queued
+        // behind it -- the main reason a tap took so long to make sound.
+        val launched = jobs.map { (startDelayMs, job) ->
             launch {
-                val res = withTimeoutOrNull(12_000L) { runCatching { job() }.getOrNull() }
-                results.trySend(res)
+                if (startDelayMs > 0) delay(startDelayMs)
+                val res = withTimeoutOrNull(7_000L) { runCatching { job() }.getOrNull() }
+                val checked = when {
+                    res == null || res.url.isBlank() || res.url in excludingUrls -> null
+                    res.entitlement == MusicEntitlement.PREVIEW -> res
+                    probeResolved(res) == null -> res
+                    else -> null // dead line: race keeps going
+                }
+                results.trySend(checked)
             }
         }
         val previews = mutableListOf<ResolvedAudio>()
@@ -1315,29 +1356,26 @@ object MusicProviderHub {
         val unknowns = mutableListOf<ResolvedAudio>()
         var remaining = launched.size
         val startedAt = System.currentTimeMillis()
-        // Overall cap: 8s when a preview is already in hand, else 14s.
-        // Once an unmarked (UNKNOWN) line arrives, give explicit FULL
-        // lines a short grace window to overtake it, then play it.
-        var deadline = startedAt + if (previews.isNotEmpty()) 8_000L else 14_000L
+        // Fast path: first playable FULL line starts immediately; do not
+        // wait for slow sources or the catalog. Caps only bound the
+        // no-full-line case: 4.5s with a preview in hand, else 9s.
+        var deadline = startedAt + if (previews.isNotEmpty()) 4_500L else 9_000L
         while (remaining > 0) {
             val waitMs = deadline - System.currentTimeMillis()
             if (waitMs <= 0) break
             val res = withTimeoutOrNull(waitMs) { results.receive() } ?: break
             remaining--
-            if (res == null || res.url.isBlank() || res.url in excludingUrls) continue
+            if (res == null) continue
             when (res.entitlement) {
                 MusicEntitlement.FULL, MusicEntitlement.CACHED -> {
-                    // First FULL wins only if the stream itself plays;
-                    // a dead line keeps the race going for the next source.
-                    if (probeResolved(res) == null) {
-                        launched.forEach { it.cancel() }
-                        return@coroutineScope res
-                    }
+                    launched.forEach { it.cancel() }
+                    return@coroutineScope res
                 }
                 MusicEntitlement.UNKNOWN -> {
                     if (unknowns.none { it.url == res.url }) {
                         if (unknowns.isEmpty()) {
-                            deadline = minOf(deadline, System.currentTimeMillis() + 2_500L)
+                            // Short grace for an explicit FULL to overtake.
+                            deadline = minOf(deadline, System.currentTimeMillis() + 700L)
                         }
                         unknowns += res
                     }
@@ -1348,9 +1386,24 @@ object MusicProviderHub {
             }
         }
         launched.forEach { it.cancel() }
-        // Probe fallbacks in arrival order; skip dead lines one by one.
-        for (cand in unknowns + previews) {
-            if (probeResolved(cand) == null) return@coroutineScope cand
+        // Unknowns were already probe-verified in-job; previews probe in
+        // parallel, first playable wins.
+        unknowns.firstOrNull()?.let { return@coroutineScope it }
+        if (previews.isNotEmpty()) {
+            val probeResults = Channel<ResolvedAudio?>(Channel.UNLIMITED)
+            val probeJobs = previews.map { cand ->
+                launch { probeResults.trySend(if (probeResolved(cand) == null) cand else null) }
+            }
+            var left = probeJobs.size
+            while (left > 0) {
+                val cand = withTimeoutOrNull(3_000L) { probeResults.receive() } ?: break
+                left--
+                if (cand != null) {
+                    probeJobs.forEach { it.cancel() }
+                    return@coroutineScope cand
+                }
+            }
+            probeJobs.forEach { it.cancel() }
         }
         null
     }
