@@ -977,7 +977,7 @@ fun CodaFluidNowPlayingBackdrop(
         label = "fluidLyricsDim",
     )
 
-    Box(modifier.fillMaxSize().background(Color(0xFF0E0E13))) {
+    Box(modifier.fillMaxSize().background(CodaTheme.rgb(pick.second))) {
         if (coverURL.isNotBlank()) {
             CodaBlurredCover(
                 url = coverURL,
@@ -986,7 +986,10 @@ fun CodaFluidNowPlayingBackdrop(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val s = 1.15f + 0.08f * phase
+                        // Scale must cover the rotation on tall screens
+                        // (cos8 + aspect*sin8 ~= 1.31); 1.15 left black
+                        // triangles at the corners.
+                        val s = 1.48f + 0.08f * phase
                         scaleX = s
                         scaleY = s
                         rotationZ = -8f + 16f * phase

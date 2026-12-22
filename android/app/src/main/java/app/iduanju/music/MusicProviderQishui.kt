@@ -758,8 +758,21 @@ suspend fun MusicProviderHub.findAlternatives(
     }
 
     val seen = HashSet<String>()
-    found
-        .filter { it.streamURL.isNotBlank() && seen.add(it.streamURL) }
+    val deduped = found.filter { it.streamURL.isNotBlank() && seen.add(it.streamURL) }
+    // Only list lines whose stream actually plays (range probe with the
+    // line's own headers); dead lines made manual switching fail too.
+    val playable = coroutineScope {
+        deduped.map { alt ->
+            async {
+                val probe = MusicProviderHub.ResolvedAudio(
+                    url = alt.streamURL, headers = alt.headers, actualSource = alt.source,
+                    qualityLabel = alt.qualityLabel, entitlement = alt.entitlement, isCached = false,
+                )
+                if (MusicProviderHub.probeResolved(probe) == null) alt else null
+            }
+        }.mapNotNull { runCatching { it.await() }.getOrNull() }
+    }
+    playable
         .sortedWith(
             compareBy<MusicAlternative>(
                 { if (it.entitlement == MusicEntitlement.FULL) 0 else 1 },

@@ -1082,6 +1082,76 @@ object MusicProviderHub {
 
     // ── Stream Resolution & Auto-Fallback ───────────────────────────────────────────────────────────
 
+
+    /** Last stream-probe failure stage (for user-facing diagnostics). */
+    @Volatile var lastProbeStage: String? = null
+        private set
+
+    /**
+     * Verify a resolved stream is actually playable before it wins the race:
+     * range-GET the first bytes with the exact headers the player will use.
+     * Returns null when playable, otherwise a short failure stage
+     * (e.g. "HTTP 403", "返回网页而非音频"). Resolution success alone used
+     * to win, so a dead FLAC line from an aggregate source stopped playback
+     * at 0:00 and manual source switching hit the same unverified lines.
+     */
+    suspend fun probeResolved(res: ResolvedAudio): String? = withContext(Dispatchers.IO) {
+        val stage = runCatching { probeResolvedBlocking(res) }
+            .getOrElse { e -> "连接失败（${e.javaClass.simpleName}）" }
+        if (stage != null) lastProbeStage = stage
+        stage
+    }
+
+    private fun probeResolvedBlocking(res: ResolvedAudio): String? {
+        if (res.url.startsWith("file://")) {
+            val f = java.io.File(res.url.removePrefix("file://"))
+            if (!f.isFile || f.length() <= 16_000L) return "缓存文件损坏"
+            val head = ByteArray(16)
+            val n = f.inputStream().use { it.read(head) }
+            return if (n > 0 && looksLikeAudio(head, n)) null else "缓存文件损坏"
+        }
+        if (!res.url.startsWith("http://") && !res.url.startsWith("https://")) return "地址无效"
+        val b = Request.Builder().url(res.url).header("Range", "bytes=0-65535")
+        res.headers.forEach { (k, v) ->
+            if (!k.equals("Range", true) && !k.equals("Host", true)) b.header(k, v)
+        }
+        val client = directClient.newBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(7, TimeUnit.SECONDS)
+            .callTimeout(8, TimeUnit.SECONDS)
+            .build()
+        client.newCall(b.build()).execute().use { resp ->
+            if (!resp.isSuccessful) return "HTTP ${resp.code}"
+            val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
+            if (ct.contains("text/html") || ct.contains("application/json")) return "返回网页而非音频"
+            val body = resp.body ?: return "空响应"
+            val src = body.source()
+            src.request(8192)
+            val buf = src.buffer
+            val n = minOf(buf.size, 8192L).toInt()
+            if (n <= 0) return "空响应"
+            val head = buf.clone().readByteArray(n.toLong())
+            if (head[0] == '<'.code.toByte() || head[0] == '{'.code.toByte()) return "返回网页而非音频"
+            if (looksLikeAudio(head, n)) return null
+            // Unknown container but served as audio: let the player try.
+            if (ct.startsWith("audio/") || ct.contains("octet-stream")) return null
+            return "格式无法识别"
+        }
+    }
+
+    internal fun looksLikeAudio(head: ByteArray, n: Int): Boolean {
+        if (n < 4) return false
+        fun str(off: Int, len: Int) = String(head, off, minOf(len, n - off), Charsets.US_ASCII)
+        if (str(0, 4) == "fLaC" || str(0, 3) == "ID3" || str(0, 4) == "OggS" || str(0, 4) == "RIFF") return true
+        if (n >= 8 && str(4, 4) == "ftyp") return true
+        if (str(0, 7) == "#EXTM3U") return true
+        val b0 = head[0].toInt() and 0xFF
+        val b1 = head[1].toInt() and 0xFF
+        // MP3/ADTS frame sync.
+        if (b0 == 0xFF && (b1 and 0xE0) == 0xE0) return true
+        return false
+    }
+
     suspend fun resolveStream(
         track: MusicTrack,
         cachedFilePath: String?,
@@ -1098,7 +1168,10 @@ object MusicProviderHub {
             val wantsLossless = preferredQuality == MusicAudioQuality.HIRES || preferredQuality == MusicAudioQuality.LOSSLESS
             val isLoggedInOnline = track.pluginId?.let { app.iduanju.IdjApp.instance.pluginAccounts.isLoggedIn(it) } == true
             val shouldUpgradeLossyCache = isLoggedInOnline && wantsLossless && !isCachedLossless
-            if (!shouldUpgradeLossyCache) {
+            val cacheHead = ByteArray(16)
+            val cacheHeadN = runCatching { cachedFile.inputStream().use { it.read(cacheHead) } }.getOrDefault(0)
+            val cacheValid = cacheHeadN > 0 && looksLikeAudio(cacheHead, cacheHeadN)
+            if (!shouldUpgradeLossyCache && cacheValid) {
                 val fileBytes = runCatching { cachedFile.length() }.getOrDefault(0L)
                 val estKbps = if (track.duration > 10.0 && fileBytes > 0L) ((fileBytes * 8.0) / (track.duration * 1000.0)).toInt() else 0
                 val qLabel = when {
@@ -1143,7 +1216,12 @@ object MusicProviderHub {
                 isCached = false,
             )
             if (direct.entitlement != MusicEntitlement.PREVIEW) {
-                return@withContext direct
+                if (probeResolved(direct) == null) return@withContext direct
+                // Dead direct line: fall through to the race, excluding it.
+                return@withContext raceResolveCandidates(
+                    track, nasTracks, preferredQuality,
+                    excludingUrls = setOf(direct.url), initialPreview = null,
+                )
             }
             bestPreview = direct
         }
@@ -1155,14 +1233,14 @@ object MusicProviderHub {
         // first and walked fallbacks serially (and returned a preview
         // untouched when auto-fallback was off), so recommendation tracks
         // played 30s trials.
-        raceResolveCandidates(track, nasTracks, preferredQuality, excludingUrl = "", bestPreview)
+        raceResolveCandidates(track, nasTracks, preferredQuality, excludingUrls = emptySet(), bestPreview)
     }
 
     private suspend fun raceResolveCandidates(
         track: MusicTrack,
         nasTracks: List<MusicTrack>,
         preferredQuality: MusicAudioQuality,
-        excludingUrl: String,
+        excludingUrls: Set<String>,
         initialPreview: ResolvedAudio?,
     ): ResolvedAudio? = coroutineScope {
         val ia = app.iduanju.IdjApp.instance
@@ -1226,43 +1304,54 @@ object MusicProviderHub {
                 results.trySend(res)
             }
         }
-        var bestPreview = initialPreview
-        var bestUnknown: ResolvedAudio? = null
+        val previews = mutableListOf<ResolvedAudio>()
+        initialPreview?.let { previews += it }
+        val unknowns = mutableListOf<ResolvedAudio>()
         var remaining = launched.size
         val startedAt = System.currentTimeMillis()
         // Overall cap: 8s when a preview is already in hand, else 14s.
         // Once an unmarked (UNKNOWN) line arrives, give explicit FULL
         // lines a short grace window to overtake it, then play it.
-        var deadline = startedAt + if (bestPreview != null) 8_000L else 14_000L
+        var deadline = startedAt + if (previews.isNotEmpty()) 8_000L else 14_000L
         while (remaining > 0) {
             val waitMs = deadline - System.currentTimeMillis()
             if (waitMs <= 0) break
             val res = withTimeoutOrNull(waitMs) { results.receive() } ?: break
             remaining--
-            if (res == null || res.url.isBlank() || (excludingUrl.isNotBlank() && res.url == excludingUrl)) continue
+            if (res == null || res.url.isBlank() || res.url in excludingUrls) continue
             when (res.entitlement) {
                 MusicEntitlement.FULL, MusicEntitlement.CACHED -> {
-                    launched.forEach { it.cancel() }
-                    return@coroutineScope res
+                    // First FULL wins only if the stream itself plays;
+                    // a dead line keeps the race going for the next source.
+                    if (probeResolved(res) == null) {
+                        launched.forEach { it.cancel() }
+                        return@coroutineScope res
+                    }
                 }
                 MusicEntitlement.UNKNOWN -> {
-                    if (bestUnknown == null) {
-                        bestUnknown = res
-                        deadline = minOf(deadline, System.currentTimeMillis() + 2_500L)
+                    if (unknowns.none { it.url == res.url }) {
+                        if (unknowns.isEmpty()) {
+                            deadline = minOf(deadline, System.currentTimeMillis() + 2_500L)
+                        }
+                        unknowns += res
                     }
                 }
                 MusicEntitlement.PREVIEW -> {
-                    if (bestPreview == null) bestPreview = res
+                    if (previews.none { it.url == res.url }) previews += res
                 }
             }
         }
         launched.forEach { it.cancel() }
-        bestUnknown ?: bestPreview
+        // Probe fallbacks in arrival order; skip dead lines one by one.
+        for (cand in unknowns + previews) {
+            if (probeResolved(cand) == null) return@coroutineScope cand
+        }
+        null
     }
 
     suspend fun resolveFallbackStream(
         track: MusicTrack,
-        excludingUrl: String,
+        excludingUrls: Set<String>,
         cookies: Map<MusicSourceKind, String>,
         requireFull: Boolean = false,
     ): ResolvedAudio? = withContext(Dispatchers.IO) {
@@ -1272,7 +1361,7 @@ object MusicProviderHub {
             track = track,
             nasTracks = ia.musicStore.nasTracks,
             preferredQuality = prefQ,
-            excludingUrl = excludingUrl,
+            excludingUrls = excludingUrls,
             initialPreview = null,
         )
         if (requireFull && res?.entitlement != MusicEntitlement.FULL) null else res

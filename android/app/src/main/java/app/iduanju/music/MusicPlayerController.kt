@@ -127,6 +127,8 @@ class MusicPlayerController(
 
     private var currentStreamUrl: String = ""
     private var failureRetryCount = 0
+    /** Stream URLs already proven dead for the current track; never retried. */
+    private val failedStreamUrls = mutableSetOf<String>()
     private var previewUpgradedTrackId: String? = null
 
     private var exo: ExoPlayer? = null
@@ -240,7 +242,7 @@ class MusicPlayerController(
                                 val failedUrl = currentStreamUrl
                                 statusMessage = "检测到 ${secInt}s 试听片段，正在自动换源完整版…"
                                 scope.launch {
-                                    val fb = MusicProviderHub.resolveFallbackStream(cur, failedUrl, store.cookieMap(), requireFull = true)
+                                    val fb = MusicProviderHub.resolveFallbackStream(cur, failedStreamUrls + failedUrl, store.cookieMap(), requireFull = true)
                                     if (fb != null && currentTrack?.id == cur.id) {
                                         loadResolved(fb, cur, isRetry = true, seekSec = currentTime)
                                         statusMessage = "已自动换源完整版（${fb.qualityLabel}）"
@@ -260,24 +262,28 @@ class MusicPlayerController(
 
             override fun onPlayerError(error: PlaybackException) {
                 val track = currentTrack ?: return
-                if (failureRetryCount < 2 && currentStreamUrl.isNotBlank()) {
+                if (currentStreamUrl.isNotBlank()) failedStreamUrls += currentStreamUrl
+                // A dead cached file must not be reused on the next play.
+                if (currentStreamUrl.startsWith("file://")) store.removeCachedFile(track)
+                val stage = MusicProviderHub.lastProbeStage ?: error.errorCodeName
+                if (failureRetryCount < 6) {
                     failureRetryCount++
-                    statusMessage = "主源异常，正在自动换源…"
-                    val failedUrl = currentStreamUrl
+                    statusMessage = "当前线路异常（$stage），正在自动换下一条完整线路…"
+                    val excluding = failedStreamUrls.toSet()
                     scope.launch {
-                        val fb = MusicProviderHub.resolveFallbackStream(track, failedUrl, store.cookieMap())
+                        val fb = MusicProviderHub.resolveFallbackStream(track, excluding, store.cookieMap())
                         if (fb != null && currentTrack?.id == track.id) {
                             loadResolved(fb, track, isRetry = true)
                         } else if (currentTrack?.id == track.id) {
                             isLoading = false
                             isPlaying = false
-                            statusMessage = "当前流播放异常，请点「换源」切换线路"
+                            statusMessage = "所有线路播放异常（$stage），请点「换源」或登录音源后重试"
                         }
                     }
                 } else {
                     isLoading = false
                     isPlaying = false
-                    statusMessage = "当前流播放异常，请点「换源」或在「我的 → 音乐与音源设置」登录音源"
+                    statusMessage = "所有线路播放异常（$stage），请点「换源」或在「我的 → 音乐与音源设置」登录音源"
                 }
             }
         })
@@ -419,6 +425,12 @@ class MusicPlayerController(
     fun switchToAlternative(alt: MusicAlternative) {
         val track = currentTrack ?: return
         val resumeSec = currentTime
+        if (currentStreamUrl.isNotBlank() && currentStreamUrl != alt.streamURL) {
+            failedStreamUrls += currentStreamUrl
+        }
+        failedStreamUrls.remove(alt.streamURL)
+        failureRetryCount = 0
+        store.removeCachedFile(track)
         alt.lxSourceId?.let { lxId ->
             val lxStore = app.iduanju.IdjApp.instance.lxMusicStore
             lxStore.setEnabled(lxId, true)
@@ -605,6 +617,8 @@ class MusicPlayerController(
         activeLoadJob?.cancel()
         fadeJob?.cancel()
         previewUpgradedTrackId = null
+        failedStreamUrls.clear()
+        failureRetryCount = 0
         currentTrack = track
         currentTime = 0.0
         duration = track.duration.coerceAtLeast(1.0)
