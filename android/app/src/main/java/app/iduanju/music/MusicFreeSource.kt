@@ -157,6 +157,10 @@ class MusicFreePluginStore(private val context: Context) {
     fun enabledPlugins(capability: String? = null): List<MusicFreePluginConfig> =
         plugins.filter { it.enabled && (capability == null || capability in it.capabilities) }
 
+    /** 全部音源默认全选中：解析时所有已导入插件一起参与。 */
+    fun allPlugins(capability: String? = null): List<MusicFreePluginConfig> =
+        plugins.filter { capability == null || capability in it.capabilities }
+
     fun plugin(forPluginID: String): MusicFreePluginConfig? {
         val rawId = if (forPluginID.startsWith("mf:")) forPluginID.removePrefix("mf:") else forPluginID
         return plugins.firstOrNull { it.id == rawId }

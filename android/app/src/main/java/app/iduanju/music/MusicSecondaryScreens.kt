@@ -333,23 +333,6 @@ fun MusicSettingsScreen(onBack: () -> Unit) {
                     }
                 }
 
-                // 2. Auto-Fallback toggle (cross-plugin & personal NAS)
-                item("autofallback_card") {
-                    YMDashedCard(Modifier.fillMaxWidth()) {
-                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("失败自动换源", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = YMColors.fg)
-                                Text("优先匹配个人 NAS 原声，再在已安装的音乐插件间自动补全", fontSize = 11.5.sp, color = YMColors.secondary)
-                            }
-                            Switch(
-                                checked = store.settings.autoFallback,
-                                onCheckedChange = { enabled -> store.updateSettings { it.copy(autoFallback = enabled) } },
-                                colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = YMColors.Lime),
-                            )
-                        }
-                    }
-                }
-
                 // 2.2 MusicFree Plugins & Subscriptions (.js / plugins.json)
                 item("mf_hdr") {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -472,18 +455,11 @@ fun MusicSettingsScreen(onBack: () -> Unit) {
                         }
                     }
                 } else {
-                    item("lx_prefer") {
+                    item("lx_all_selected") {
                         YMDashedCard(Modifier.fillMaxWidth()) {
-                            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("优先使用洛雪音源解析", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = YMColors.fg)
-                                    Text("关闭时仅在官方直连失败或仅返试听片段时自动启用洛雪源", fontSize = 11.5.sp, color = YMColors.secondary)
-                                }
-                                Switch(
-                                    checked = lxStore.preferLXSource,
-                                    onCheckedChange = { lxStore.setPrefer(it) },
-                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = YMColors.Lime),
-                                )
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("全部音源已选中", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = YMColors.fg)
+                                Text("所有音源一起并行解析完整版，放不了自动切目录下一条，无需手动切换", fontSize = 11.5.sp, color = YMColors.secondary)
                             }
                         }
                     }
@@ -599,17 +575,6 @@ fun MusicSettingsScreen(onBack: () -> Unit) {
                 item("cache_card") {
                     YMDashedCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("失败自动换源", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = YMColors.fg)
-                                    Text("优先 NAS 无损，再跨源补全完整音轨", fontSize = 11.5.sp, color = YMColors.secondary)
-                                }
-                                Switch(
-                                    checked = store.settings.autoFallback,
-                                    onCheckedChange = { v -> store.updateSettings { it.copy(autoFallback = v) } },
-                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = YMColors.Lime),
-                                )
-                            }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text("LRCLIB 社区逐行歌词补全", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = YMColors.fg)

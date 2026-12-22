@@ -563,6 +563,7 @@ fun MusicNowPlayingOverlay(
         scope.launch {
             loadingAlts = true
             alts = MusicProviderHub.findAlternatives(t, store.nasTracks, store.cookieMap())
+            player.setCatalog(t, alts)
             loadingAlts = false
         }
     }
@@ -1029,7 +1030,7 @@ fun MusicNowPlayingOverlay(
                                     )
                                     CodaPortraitUtilityBtn(
                                         icon = Icons.Rounded.Radio,
-                                        label = "换源",
+                                        label = "目录",
                                         active = false,
                                         onClick = { showAlts = true; loadAlternatives(track) },
                                         modifier = Modifier.weight(1f),
@@ -1188,93 +1189,36 @@ fun MusicNowPlayingOverlay(
         }
 
         if (showAlts) {
-            val lxStore = IdjApp.instance.lxMusicStore
-            val allLxSources = lxStore.sources
+            val lxCount = IdjApp.instance.lxMusicStore.sources.size
             AlertDialog(
                 onDismissRequest = { showAlts = false },
                 containerColor = Color(0xFF141418),
-                title = { Text("音源优选与换源", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+                title = { Text("全部音源 · 完整歌曲目录", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
                 text = {
                     Column(
-                        Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                        Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val autoFb = store.settings.autoFallback
-                            Box(
-                                Modifier
-                                    .height(30.dp)
-                                    .clip(CircleShape)
-                                    .background(if (autoFb) YMColors.Lime.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f))
-                                    .clickable { store.updateSettings { it.copy(autoFallback = !it.autoFallback) } }
-                                    .padding(horizontal = 12.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(if (autoFb) "自动换源：开" else "自动换源：关", color = if (autoFb) YMColors.Lime else Color.White.copy(alpha = 0.68f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                            if (allLxSources.isNotEmpty()) {
-                                val prefLx = lxStore.preferLXSource
-                                Box(
-                                    Modifier
-                                        .height(30.dp)
-                                        .clip(CircleShape)
-                                        .background(if (prefLx) YMColors.Lime.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f))
-                                        .clickable { lxStore.setPrefer(!prefLx) }
-                                        .padding(horizontal = 12.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(if (prefLx) "优先洛雪：开" else "优先洛雪：关", color = if (prefLx) YMColors.Lime else Color.White.copy(alpha = 0.68f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                        }
-
-                        if (allLxSources.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("快捷切换洛雪音源", color = Color.White.copy(alpha = 0.60f), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    val topEnabledId = allLxSources.firstOrNull { it.enabled }?.id
-                                    allLxSources.forEach { cfg ->
-                                        val isTop = cfg.id == topEnabledId
-                                        Box(
-                                            Modifier
-                                                .height(32.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (isTop) YMColors.Lime.copy(alpha = 0.20f) else Color.White.copy(alpha = if (cfg.enabled) 0.10f else 0.04f))
-                                                .clickable {
-                                                    player.switchLxSourceAndResolve(cfg)
-                                                    showAlts = false
-                                                }
-                                                .padding(horizontal = 12.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                if (isTop) "★ ${cfg.name}" else if (cfg.enabled) cfg.name else "${cfg.name}（停用）",
-                                                color = if (isTop) YMColors.Lime else if (cfg.enabled) Color.White else Color.White.copy(alpha = 0.52f),
-                                                fontSize = 12.sp,
-                                                fontWeight = if (isTop) FontWeight.Bold else FontWeight.Medium,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Text("本曲可用直连线路", color = Color.White.copy(alpha = 0.60f), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "全部音源已选中${if (lxCount > 0) "（含 $lxCount 个洛雪音源）" else ""}，无需手动切换；放不了自动切目录下一条。",
+                            color = Color.White.copy(alpha = 0.62f), fontSize = 12.sp,
+                        )
                         if (loadingAlts) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 CircularProgressIndicator(Modifier.size(18.dp), color = YMColors.Lime, strokeWidth = 2.dp)
-                                Text("正在并行检索全部已启用音源…", color = Color.White.copy(alpha = 0.72f), fontSize = 13.sp)
+                                Text("正在并行解析全部音源完整版…", color = Color.White.copy(alpha = 0.72f), fontSize = 13.sp)
                             }
                         } else if (alts.isEmpty()) {
-                            Text("未在其他已启用音源找到可播版本", color = Color.White.copy(alpha = 0.65f), fontSize = 13.sp)
+                            Text("全部音源暂未解析到可播完整版", color = Color.White.copy(alpha = 0.65f), fontSize = 13.sp)
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                alts.forEach { alt ->
+                                alts.forEachIndexed { idx, alt ->
+                                    val playing = alt.streamURL == player.currentStreamUrl
                                     Row(
                                         Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(14.dp))
-                                            .background(Color.White.copy(alpha = 0.07f))
+                                            .background(if (playing) YMColors.Lime.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.07f))
                                             .clickable {
                                                 player.switchToAlternative(alt)
                                                 showAlts = false
@@ -1282,19 +1226,20 @@ fun MusicNowPlayingOverlay(
                                             .padding(12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
+                                        Text("${idx + 1}", color = Color.White.copy(alpha = 0.45f), fontSize = 12.sp, modifier = Modifier.width(22.dp))
                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                             Text("${alt.displaySourceName} · ${alt.qualityLabel}", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                             Text("${alt.track.title} — ${alt.track.artist}", color = Color.White.copy(alpha = 0.60f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                         val isFull = alt.entitlement == MusicEntitlement.FULL
                                         Text(
-                                            if (isFull) "直连" else alt.entitlement.badge.ifBlank { "试听" },
-                                            color = if (isFull) Color(0xFF0A0A0D) else Color.White,
+                                            when { playing -> "播放中"; isFull -> "完整版"; else -> "试听兜底" },
+                                            color = if (isFull || playing) Color(0xFF0A0A0D) else Color.White,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier
                                                 .clip(CircleShape)
-                                                .background(if (isFull) YMColors.Lime else Color.White.copy(alpha = 0.18f))
+                                                .background(if (isFull || playing) YMColors.Lime else Color.White.copy(alpha = 0.18f))
                                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                                         )
                                     }
@@ -1539,7 +1484,7 @@ private fun CodaMoreMenuButton(
                 onClick = { expanded = false; onOpenSignal() },
             )
             DropdownMenuItem(
-                text = { Text("音源优选与换源") },
+                text = { Text("全部音源 · 完整歌曲目录") },
                 leadingIcon = { Icon(Icons.Rounded.SwapHoriz, null, Modifier.size(18.dp)) },
                 onClick = { expanded = false; onOpenAlts() },
             )
@@ -1942,7 +1887,7 @@ private fun CodaInlineToolsPanel(
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("可用音源线路", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White.copy(alpha = 0.76f))
+                Text("全部音源 · 完整歌曲目录", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White.copy(alpha = 0.76f))
                 Spacer(Modifier.weight(1f))
                 Row(
                     Modifier.clickable(onClick = onProbe),
@@ -1975,7 +1920,7 @@ private fun CodaInlineToolsPanel(
                         }
                         val isFull = alt.entitlement == MusicEntitlement.FULL
                         Text(
-                            if (isFull) "直连" else "试听",
+                            if (isFull) "完整版" else "试听兜底",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (isFull) Color(0xFF0A0A0D) else Color.White,

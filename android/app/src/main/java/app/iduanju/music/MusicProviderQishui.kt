@@ -671,8 +671,8 @@ suspend fun MusicProviderHub.findAlternatives(
     val ia = app.iduanju.IdjApp.instance
     val prefQ = ia.musicStore.settings.preferredQuality
     val lxEnabled = runCatching { ia.lxMusicStore.snapshotForResolver().first }.getOrDefault(emptyList())
-    val idjPlugins = ia.plugins.musicPlugins("search")
-    val mfPlugins = ia.musicFreeStore.enabledPlugins("search")
+    val idjPlugins = ia.plugins.musicPluginsAll("search")
+    val mfPlugins = ia.musicFreeStore.allPlugins("search")
 
     val found = coroutineScope {
         val jobs = ArrayList<kotlinx.coroutines.Deferred<MusicAlternative?>>()
@@ -697,7 +697,7 @@ suspend fun MusicProviderHub.findAlternatives(
         // 2. Each enabled LX Music custom source probed individually in parallel
         for (cfg in lxEnabled) {
             jobs += async {
-                val res = runCatching { LXMusicRuntime.resolveFromSource(cfg, track, prefQ, requireEnabled = true) }.getOrNull()
+                val res = runCatching { LXMusicRuntime.resolveFromSource(cfg, track, prefQ, requireEnabled = false) }.getOrNull()
                     ?: return@async null
                 MusicAlternative(
                     id = "alt-lx-${cfg.id}-${track.id}",
@@ -772,12 +772,15 @@ suspend fun MusicProviderHub.findAlternatives(
             }
         }.mapNotNull { runCatching { it.await() }.getOrNull() }
     }
-    playable
+    val sorted = playable
         .sortedWith(
             compareBy<MusicAlternative>(
                 { if (it.entitlement == MusicEntitlement.FULL) 0 else 1 },
                 { if (it.source.isNAS) 0 else if (it.lxSourceId != null) 1 else 2 },
             ),
         )
+    // 完整歌曲目录：只列完整版；无完整版时试听作明确兜底。
+    val full = sorted.filter { it.entitlement == MusicEntitlement.FULL }
+    if (full.isNotEmpty()) full else sorted
 }
 

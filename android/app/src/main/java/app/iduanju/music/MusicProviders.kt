@@ -1262,7 +1262,7 @@ object MusicProviderHub {
         }
         // Every enabled LX custom source, individually.
         for (cfg in lxSources) {
-            jobs += { LXMusicRuntime.resolveFromSource(cfg, track, preferredQuality, requireEnabled = true) }
+            jobs += { LXMusicRuntime.resolveFromSource(cfg, track, preferredQuality, requireEnabled = false) }
         }
         // Personal NAS match (always full).
         jobs += {
@@ -1278,7 +1278,7 @@ object MusicProviderHub {
             }
         }
         // Cross idj1 music plugins (search + play each).
-        for (rec in ia.plugins.musicPlugins("search").filter { it.id != track.pluginId }) {
+        for (rec in ia.plugins.musicPluginsAll("search").filter { it.id != track.pluginId }) {
             jobs += {
                 val prov = PluginMusic(rec.id)
                 val hits = runCatching { prov.search("${track.title} ${track.primaryArtistName}", 6) }
@@ -1288,7 +1288,7 @@ object MusicProviderHub {
             }
         }
         // Cross MusicFree plugins.
-        for (mf in ia.musicFreeStore.enabledPlugins("search").filter { it.pluginID != track.pluginId }) {
+        for (mf in ia.musicFreeStore.allPlugins("search").filter { it.pluginID != track.pluginId }) {
             jobs += {
                 val hits = runCatching { MusicFreeRuntime.search(mf, "${track.title} ${track.primaryArtistName}", 1, 6) }
                     .getOrDefault(emptyList())

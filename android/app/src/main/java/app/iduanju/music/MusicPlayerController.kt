@@ -125,7 +125,25 @@ class MusicPlayerController(
     fun enterImmersive(holderId: String) { immersiveHolders = immersiveHolders + holderId }
     fun leaveImmersive(holderId: String) { immersiveHolders = immersiveHolders - holderId }
 
-    private var currentStreamUrl: String = ""
+    var currentStreamUrl: String = ""
+        private set
+    /** 全部音源完整歌曲目录（当前曲）：放不了按目录顺序自动切下一条。 */
+    var fullCatalog: List<MusicAlternative> = emptyList()
+        private set
+    private var catalogTrackId: String? = null
+
+    fun setCatalog(track: MusicTrack, catalog: List<MusicAlternative>) {
+        catalogTrackId = track.id
+        fullCatalog = catalog
+    }
+
+    /** Next playable catalog entry after the failed one (wraps), skipping dead URLs. */
+    private fun nextCatalogEntry(track: MusicTrack): MusicAlternative? {
+        if (catalogTrackId != track.id || fullCatalog.isEmpty()) return null
+        val curIdx = fullCatalog.indexOfFirst { it.streamURL == currentStreamUrl }
+        val ordered = if (curIdx >= 0) fullCatalog.drop(curIdx + 1) + fullCatalog.take(curIdx) else fullCatalog
+        return ordered.firstOrNull { it.streamURL.isNotBlank() && it.streamURL !in failedStreamUrls }
+    }
     private var failureRetryCount = 0
     /** Stream URLs already proven dead for the current track; never retried. */
     private val failedStreamUrls = mutableSetOf<String>()
@@ -247,11 +265,11 @@ class MusicPlayerController(
                                         loadResolved(fb, cur, isRetry = true, seekSec = currentTime)
                                         statusMessage = "已自动换源完整版（${fb.qualityLabel}）"
                                     } else if (currentTrack?.id == cur.id) {
-                                        statusMessage = "当前音频仅返回 ${secInt} 秒试听片段，可点「换源」或登录账号听完整版"
+                                        statusMessage = "当前音频仅返回 ${secInt} 秒试听片段，完整歌曲目录会自动逐条切换"
                                     }
                                 }
                             } else {
-                                statusMessage = "当前音频仅返回 ${secInt} 秒试听片段，可点「换源」或登录账号听完整版"
+                                statusMessage = "当前音频仅返回 ${secInt} 秒试听片段，完整歌曲目录会自动逐条切换"
                             }
                         }
                     }
@@ -268,22 +286,26 @@ class MusicPlayerController(
                 val stage = MusicProviderHub.lastProbeStage ?: error.errorCodeName
                 if (failureRetryCount < 6) {
                     failureRetryCount++
-                    statusMessage = "当前线路异常（$stage），正在自动换下一条完整线路…"
+                    statusMessage = "当前线路异常（$stage），正在自动切换目录下一条…"
                     val excluding = failedStreamUrls.toSet()
+                    val catalogNext = nextCatalogEntry(track)
                     scope.launch {
-                        val fb = MusicProviderHub.resolveFallbackStream(track, excluding, store.cookieMap())
+                        // 目录里下一条优先；目录用尽再全音源重新解析。
+                        val fb = catalogNext?.let {
+                            MusicProviderHub.ResolvedAudio(it.streamURL, it.headers, it.source, it.qualityLabel, it.entitlement, false)
+                        } ?: MusicProviderHub.resolveFallbackStream(track, excluding, store.cookieMap())
                         if (fb != null && currentTrack?.id == track.id) {
                             loadResolved(fb, track, isRetry = true)
                         } else if (currentTrack?.id == track.id) {
                             isLoading = false
                             isPlaying = false
-                            statusMessage = "所有线路播放异常（$stage），请点「换源」或登录音源后重试"
+                            statusMessage = "所有线路播放异常（$stage），请打开完整歌曲目录或登录音源后重试"
                         }
                     }
                 } else {
                     isLoading = false
                     isPlaying = false
-                    statusMessage = "所有线路播放异常（$stage），请点「换源」或在「我的 → 音乐与音源设置」登录音源"
+                    statusMessage = "所有线路播放异常（$stage），请打开完整歌曲目录或在「我的 → 音乐与音源设置」登录音源"
                 }
             }
         })
@@ -431,13 +453,8 @@ class MusicPlayerController(
         failedStreamUrls.remove(alt.streamURL)
         failureRetryCount = 0
         store.removeCachedFile(track)
-        alt.lxSourceId?.let { lxId ->
-            val lxStore = app.iduanju.IdjApp.instance.lxMusicStore
-            lxStore.setEnabled(lxId, true)
-            lxStore.promote(lxId)
-            preResolvedNext = null
-            preResolvingId = null
-        }
+        preResolvedNext = null
+        preResolvingId = null
         val resolved = MusicProviderHub.ResolvedAudio(
             url = alt.streamURL,
             headers = alt.headers,
@@ -447,48 +464,7 @@ class MusicPlayerController(
             isCached = false,
         )
         loadResolved(resolved, track, seekSec = resumeSec)
-        statusMessage = "已切换至 ${alt.displaySourceName} · ${alt.qualityLabel}"
-    }
-
-    /** Quickly activates & promotes a chosen LX Music source and immediately re-resolves the active track. */
-    fun switchLxSourceAndResolve(cfg: LXMusicSourceConfig) {
-        val lxStore = app.iduanju.IdjApp.instance.lxMusicStore
-        lxStore.setEnabled(cfg.id, true)
-        lxStore.promote(cfg.id)
-        lxStore.setPrefer(true)
-        preResolvedNext = null
-        preResolvingId = null
-        val track = currentTrack ?: return
-        val resumeSec = currentTime
-        val wasPlaying = isPlaying
-        store.removeCachedFile(track)
-        activeLoadJob?.cancel()
-        isLoading = true
-        statusMessage = "正在通过「${cfg.name}」重新解析…"
-        activeLoadJob = scope.launch {
-            val resolved = LXMusicRuntime.resolveFromSource(
-                cfg = cfg,
-                track = track,
-                preferredQuality = store.settings.preferredQuality,
-                requireEnabled = false,
-            ) ?: MusicProviderHub.resolveStream(
-                track = track,
-                cachedFilePath = null,
-                enabledSources = store.enabledOnlineSources,
-                nasTracks = store.nasTracks,
-                cookies = store.cookieMap(),
-                autoFallback = store.settings.autoFallback,
-                preferredQuality = store.settings.preferredQuality,
-            )
-            if (currentTrack?.id != track.id) return@launch
-            if (resolved != null) {
-                loadResolved(resolved, track, seekSec = resumeSec, autoPlay = wasPlaying)
-                statusMessage = "已切至优先音源「${cfg.name}」（${resolved.qualityLabel}）"
-            } else {
-                isLoading = false
-                statusMessage = "「${cfg.name}」暂无法解析此曲，已置顶供后续优先使用"
-            }
-        }
+        statusMessage = "目录播放：${alt.displaySourceName} · ${alt.qualityLabel}"
     }
 
     fun switchQuality(quality: MusicAudioQuality) {
@@ -617,6 +593,8 @@ class MusicPlayerController(
         activeLoadJob?.cancel()
         fadeJob?.cancel()
         previewUpgradedTrackId = null
+        fullCatalog = emptyList()
+        catalogTrackId = track.id
         failedStreamUrls.clear()
         failureRetryCount = 0
         currentTrack = track
@@ -665,6 +643,13 @@ class MusicPlayerController(
                 return@launch
             }
 
+            // 后台汇全部音源完整目录，放不了自动切目录下一条。
+            launch {
+                val catalog = runCatching {
+                    MusicProviderHub.findAlternatives(track, nas, cookies)
+                }.getOrDefault(emptyList())
+                if (currentTrack?.id == track.id && catalog.isNotEmpty()) setCatalog(track, catalog)
+            }
             if (resolved != null) {
                 loadResolved(resolved, track)
                 if (!resolved.isCached && !resolved.url.startsWith("file://") && resolved.entitlement == MusicEntitlement.FULL) {
@@ -673,7 +658,7 @@ class MusicPlayerController(
             } else {
                 isLoading = false
                 isPlaying = false
-                statusMessage = "当前源暂不可播，请点「换源」切换线路"
+                statusMessage = "全部音源暂无可播完整版，请打开完整歌曲目录查看"
             }
         }
     }
@@ -751,7 +736,7 @@ class MusicPlayerController(
         if (resolved.actualSource != track.source) {
             statusMessage = "已自动换源至 ${resolved.actualSource.label}（${resolved.qualityLabel}）"
         } else if (resolved.entitlement == MusicEntitlement.PREVIEW) {
-            statusMessage = "当前歌曲仅返回试听片段，可点「换源」切其他平台或登录账号"
+            statusMessage = "当前歌曲仅返回试听片段，完整歌曲目录会自动逐条切换"
         }
         runCatching { appCtx.startService(Intent(appCtx, MusicPlaybackService::class.java)) }
     }

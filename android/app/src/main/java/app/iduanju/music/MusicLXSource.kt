@@ -174,8 +174,9 @@ class LXMusicSourceStore(context: Context) {
         }
     }
 
+    // 全部音源默认全选中参与解析，不再手动切换/置顶。
     fun snapshotForResolver(): Pair<List<LXMusicSourceConfig>, Boolean> =
-        sources.filter { it.enabled } to preferLXSource
+        sources to true
 
     suspend fun importScript(
         raw: String,

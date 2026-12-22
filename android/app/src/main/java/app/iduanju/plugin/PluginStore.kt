@@ -139,6 +139,12 @@ class PluginStore(private val ctx: Context,
             it.enabled && it.type == "music" && (capability == null || hasCapability(it.id, capability))
         }
 
+    /** 全部音源默认全选中：解析时所有已安装音乐插件一起参与。 */
+    fun musicPluginsAll(capability: String? = null): List<Installed> =
+        plugins.filter {
+            it.type == "music" && (capability == null || hasCapability(it.id, capability))
+        }
+
     private fun refreshDanmakuCap(id: String, bundle: PluginBundle? = null) {
         if (bundle != null) {
             manifestCache[id] = bundle.manifest
