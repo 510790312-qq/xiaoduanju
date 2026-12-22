@@ -686,7 +686,7 @@ class MusicPlayerController(
             } else {
                 isLoading = false
                 isPlaying = false
-                statusMessage = "全部音源暂无可播线路（完整版与试听均无），点播放可重试"
+                statusMessage = "暂无可播线路：" + (MusicProviderHub.lastResolveDiag ?: "全部音源无结果") + "，点播放可重试"
             }
         }
     }
@@ -728,7 +728,8 @@ class MusicPlayerController(
             .build()
 
         val httpFactory = OkHttpDataSource.Factory(okHttp).apply {
-            if (resolved.headers.isNotEmpty()) setDefaultRequestProperties(resolved.headers)
+            // Browser UA + platform Referer: CDNs reject okhttp default UA.
+            setDefaultRequestProperties(MusicProviderHub.streamHeaders(resolved))
         }
         val sourceFactory = DefaultMediaSourceFactory(DefaultDataSource.Factory(appCtx, httpFactory))
         p.setMediaSource(sourceFactory.createMediaSource(mediaItem))

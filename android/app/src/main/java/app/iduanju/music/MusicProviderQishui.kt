@@ -757,7 +757,7 @@ suspend fun MusicProviderHub.findAlternatives(
 
         // 5. Public direct lines (own platform + Kuwo/NetEase/Kugou cross
         // search) so the catalog is not empty for public chart tracks.
-        for ((_, job) in publicResolveJobs(track, cookies, prefQ)) {
+        for ((_, _, job) in publicResolveJobs(track, cookies, prefQ)) {
             jobs += async {
                 val res = runCatching { job() }.getOrNull() ?: return@async null
                 MusicAlternative(
@@ -780,24 +780,33 @@ suspend fun MusicProviderHub.findAlternatives(
     val deduped = found.filter { it.streamURL.isNotBlank() && seen.add(it.streamURL) }
     // Only list lines whose stream actually plays (range probe with the
     // line's own headers); dead lines made manual switching fail too.
-    val playable = coroutineScope {
+    // Probe-verified lines first; soft probe failures stay in the
+    // catalog (device probe can be rejected while the player plays),
+    // only hard-dead lines are dropped.
+    val checked = coroutineScope {
         deduped.map { alt ->
             async {
                 val probe = MusicProviderHub.ResolvedAudio(
                     url = alt.streamURL, headers = alt.headers, actualSource = alt.source,
                     qualityLabel = alt.qualityLabel, entitlement = alt.entitlement, isCached = false,
                 )
-                if (MusicProviderHub.probeResolved(probe) == null) alt else null
+                val stage = MusicProviderHub.probeResolved(probe)
+                when {
+                    stage == null -> alt to 0
+                    MusicProviderHub.probeStageIsHard(stage) -> null
+                    else -> alt.copy(qualityLabel = "${alt.qualityLabel} · 未验证") to 1
+                }
             }
         }.mapNotNull { runCatching { it.await() }.getOrNull() }
     }
-    val sorted = playable
+    val sorted = checked
         .sortedWith(
-            compareBy<MusicAlternative>(
-                { if (it.entitlement == MusicEntitlement.FULL) 0 else 1 },
-                { if (it.source.isNAS) 0 else if (it.lxSourceId != null) 1 else 2 },
+            compareBy<Pair<MusicAlternative, Int>>(
+                { if (it.first.entitlement == MusicEntitlement.FULL) 0 else 1 },
+                { it.second },
+                { if (it.first.source.isNAS) 0 else if (it.first.lxSourceId != null) 1 else 2 },
             ),
-        )
+        ).map { it.first }
     // 完整歌曲目录：只列完整版；无完整版时试听作明确兜底。
     val full = sorted.filter { it.entitlement == MusicEntitlement.FULL }
     if (full.isNotEmpty()) full else sorted

@@ -54,4 +54,26 @@ class MusicStreamProbeTest {
         assertEquals(exact, MusicProviderHub.bestMatch(target, listOf(dj, exact)))
         assertNull(MusicProviderHub.bestMatch(target, listOf(dj)))
     }
+
+    @Test fun probeSoftFailuresDoNotKillLine() {
+        // Device probe can be rejected (VPN/CDN) while player plays.
+        assertFalse(MusicProviderHub.probeStageIsHard("HTTP 403"))
+        assertFalse(MusicProviderHub.probeStageIsHard("HTTP 500"))
+        assertFalse(MusicProviderHub.probeStageIsHard("连接失败（SocketTimeoutException）"))
+        assertFalse(MusicProviderHub.probeStageIsHard("格式无法识别"))
+        assertTrue(MusicProviderHub.probeStageIsHard("HTTP 404"))
+        assertTrue(MusicProviderHub.probeStageIsHard("返回网页而非音频"))
+    }
+
+    @Test fun streamHeadersAddBrowserUaAndReferer() {
+        val res = MusicProviderHub.ResolvedAudio(
+            "https://kw-lv.kuwo.cn/a.mp3", emptyMap(), MusicSourceKind.PLUGIN,
+            "MP3", MusicEntitlement.FULL, false,
+        )
+        val h = MusicProviderHub.streamHeaders(res)
+        assertTrue(h["User-Agent"]!!.contains("Mozilla"))
+        assertEquals("https://www.kuwo.cn/", h["Referer"])
+        val custom = res.copy(headers = mapOf("User-Agent" to "X", "Referer" to "https://e.com/"))
+        assertEquals("X", MusicProviderHub.streamHeaders(custom)["User-Agent"])
+    }
 }

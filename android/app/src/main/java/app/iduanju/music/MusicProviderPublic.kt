@@ -202,13 +202,386 @@ internal fun MusicProviderHub.publicResolveJobs(
     track: MusicTrack,
     cookies: Map<MusicSourceKind, String>,
     preferredQuality: MusicAudioQuality,
-): List<Pair<Long, () -> ResolvedAudio?>> {
+): List<Triple<Long, String, () -> ResolvedAudio?>> {
     if (track.source.isNAS || track.source == MusicSourceKind.ITUNES) return emptyList()
     return listOf(
-        0L to { resolvePublicOwn(track, cookies, preferredQuality) },
-        600L to { resolvePublicKuwo(track) },
-        700L to { resolvePublicNetEaseCross(track, cookies, preferredQuality) },
-        800L to { resolvePublicKugouCross(track, cookies, preferredQuality) },
+        Triple(0L, "本平台直解") { resolvePublicOwn(track, cookies, preferredQuality) },
+        Triple(300L, "酷我直连") { resolvePublicKuwo(track) },
+        Triple(400L, "咪咕直连") { resolvePublicMigu(track) },
+        Triple(500L, "网易云直连") { resolvePublicNetEaseCross(track, cookies, preferredQuality) },
+        Triple(600L, "酷狗直连") { resolvePublicKugouCross(track, cookies, preferredQuality) },
+        Triple(700L, "QQ直连") { resolvePublicQQCross(track, cookies, preferredQuality) },
     )
 }
 
+
+/** Cross-platform: Migu search + listenSong (best effort, CN network). */
+internal fun MusicProviderHub.resolvePublicMigu(track: MusicTrack): ResolvedAudio? {
+    val hdrs = mapOf(
+        "User-Agent" to "Mozilla/5.0 (Linux; U; Android 11.0.0; zh-cn; MI 11 Build/OPR1.170623.032) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+        "channel" to "0146921",
+        "appVersion" to "6.5.2",
+        "version" to "6.5.2",
+        "deviceId" to "12345678901234567890123456789012",
+        "Referer" to "https://m.music.migu.cn/",
+    )
+    val q = enc("${track.title} ${track.primaryArtistName}")
+    val json = getJson(
+        "https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/search_all.do?text=$q&pageNo=1&pageSize=8&sort=0&searchSwitch=%7B%22song%22%3A1%7D",
+        hdrs,
+    ) ?: return null
+    val list = json.optJSONObject("songResultData")?.optJSONArray("resultList") ?: return null
+    val candidates = ArrayList<Pair<MusicTrack, Pair<String, String>>>()
+    for (i in 0 until list.length()) {
+        val it = list.optJSONObject(i) ?: continue
+        val name = it.optString("name").trim()
+        val copyrightId = it.optString("copyrightId").trim()
+        val contentId = it.optString("contentId").trim()
+        if (name.isEmpty() || copyrightId.isEmpty() || contentId.isEmpty()) continue
+        val artists = it.optJSONArray("artists")
+        val artist = if (artists != null && artists.length() > 0) {
+            artists.optJSONObject(0)?.optString("name").orEmpty()
+        } else ""
+        val durParts = it.optString("duration").split(":").mapNotNull { p -> p.toDoubleOrNull() }
+        val dur = if (durParts.size == 2) durParts[0] * 60 + durParts[1] else 0.0
+        candidates += MusicTrack(
+            id = "migu:$contentId", title = name, artist = artist.ifBlank { "未知艺人" },
+            duration = dur, sourceId = MusicSourceKind.PLUGIN.id, sourceTrackId = contentId,
+        ) to (copyrightId to contentId)
+    }
+    val match = bestMatch(track, candidates.map { it.first }) ?: return null
+    val (copyrightId, contentId) = candidates.first { it.first == match }.second
+    for (tone in listOf("HQ", "PQ")) {
+        val play = getJson(
+            "https://app.pd.nf.migu.cn/MIGUM2.0/v1.0/content/sub/listenSong.do?toneFlag=$tone&netType=00&copyrightId=${enc(copyrightId)}&contentId=${enc(contentId)}&resourceType=2&channel=0",
+            hdrs,
+        ) ?: continue
+        val url = secureHttps(play.optJSONObject("data")?.optString("url").orEmpty().trim())
+        if (url.isBlank()) continue
+        val total = streamTotalBytes(url)
+        val ent = kuwoEntitlement(total, track.duration.takeIf { it > 0 } ?: match.duration)
+        return ResolvedAudio(
+            url = url,
+            headers = mapOf("Referer" to "https://m.music.migu.cn/"),
+            actualSource = MusicSourceKind.PLUGIN,
+            qualityLabel = if (ent == MusicEntitlement.PREVIEW) "咪咕直连 · 试听" else "咪咕直连 · $tone",
+            entitlement = ent,
+            isCached = false,
+        )
+    }
+    return null
+}
+
+/** Cross-platform: QQ search + anonymous/logged-in vkey. */
+internal fun MusicProviderHub.resolvePublicQQCross(
+    track: MusicTrack,
+    cookies: Map<MusicSourceKind, String>,
+    preferredQuality: MusicAudioQuality,
+): ResolvedAudio? {
+    if (track.source == MusicSourceKind.QQ && track.pluginId == null) return null
+    val body = org.json.JSONObject().apply {
+        put("req_1", org.json.JSONObject().apply {
+            put("method", "DoSearchForQQMusicDesktop")
+            put("module", "music.search.SearchCgiService")
+            put("param", org.json.JSONObject().apply {
+                put("num_per_page", 8)
+                put("page_num", 1)
+                put("query", "${track.title} ${track.primaryArtistName}")
+                put("search_type", 0)
+            })
+        })
+    }
+    val resp = postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", body.toString(), mapOf(
+        "User-Agent" to UA, "Referer" to "https://y.qq.com/",
+    )) ?: return null
+    val list = resp.optJSONObject("req_1")?.optJSONObject("data")
+        ?.optJSONObject("body")?.optJSONObject("song")?.optJSONArray("list") ?: return null
+    val hits = ArrayList<MusicTrack>()
+    for (i in 0 until list.length()) {
+        val it = list.optJSONObject(i) ?: continue
+        val mid = it.optString("mid").trim()
+        val name = it.optString("name").trim()
+        if (mid.isEmpty() || name.isEmpty()) continue
+        val singer = it.optJSONArray("singer")?.optJSONObject(0)?.optString("name").orEmpty()
+        hits += MusicTrack(
+            id = "qq:$mid", title = name, artist = singer.ifBlank { "未知艺人" },
+            duration = it.optDouble("interval", 0.0),
+            sourceId = MusicSourceKind.QQ.id, sourceTrackId = mid,
+        )
+    }
+    val match = bestMatch(track, hits) ?: return null
+    val cookie = cookies[MusicSourceKind.QQ].orEmpty()
+    resolveQQStream(match.sourceTrackId, cookie, preferredQuality = preferredQuality)?.let { return it }
+    // Anonymous vkey: free tracks often return a purl with uin=0.
+    for ((prefix, ext, label) in listOf(
+        Triple("M800", ".mp3", "QQ直连 · MP3 320k"),
+        Triple("M500", ".mp3", "QQ直连 · MP3 128k"),
+        Triple("C400", ".m4a", "QQ直连 · AAC 96k"),
+    )) {
+        val filename = "$prefix${match.sourceTrackId}${match.sourceTrackId}$ext"
+        val res = postQQMusicCGI(
+            module = "music.vkey.GetVkey",
+            method = "UrlGetVkey",
+            param = org.json.JSONObject().apply {
+                put("uin", "0")
+                put("filename", org.json.JSONArray().put(filename))
+                put("guid", stableDeviceId)
+                put("songmid", org.json.JSONArray().put(match.sourceTrackId))
+                put("songtype", org.json.JSONArray().put(0))
+                put("ctx", 0)
+            },
+            cookie = cookie.ifBlank { null },
+        ) ?: continue
+        if (res.first != 0) continue
+        val info = res.second.optJSONArray("midurlinfo")?.optJSONObject(0) ?: continue
+        val purl = info.optString("purl").trim()
+        if (purl.isBlank()) continue
+        val sip = res.second.optJSONArray("sip")?.optString(0).orEmpty()
+        val hostBase = secureHttps(sip.ifBlank { "https://ws.stream.qqmusic.qq.com/" })
+        val url = if (purl.startsWith("http")) secureHttps(purl)
+            else if (hostBase.endsWith("/")) "$hostBase$purl" else "$hostBase/$purl"
+        val total = streamTotalBytes(url)
+        val ent = kuwoEntitlement(total, track.duration.takeIf { it > 0 } ?: match.duration)
+        return ResolvedAudio(
+            url = url,
+            headers = mapOf("Referer" to "https://y.qq.com/"),
+            actualSource = MusicSourceKind.QQ,
+            qualityLabel = if (ent == MusicEntitlement.PREVIEW) "QQ直连 · 试听" else label,
+            entitlement = ent,
+            isCached = false,
+        )
+    }
+    return null
+}
+
+// ── 青听式搜索页：线路真搜对应平台 + 专辑/歌手/歌词/MV ──
+
+data class QingSearchItem(
+    val id: String, val title: String, val subtitle: String,
+    val coverURL: String = "", val extra: String = "",
+)
+
+internal fun MusicProviderHub.searchKuwoTracks(query: String): List<MusicTrack> {
+    val url = "https://search.kuwo.cn/r.s?client=kt&all=${enc(query)}&pn=0&rn=30" +
+        "&uid=794762570&ver=kwplayer_ar_9.2.2.1&vipver=1&show_copyright_off=1&newver=1" +
+        "&ft=music&cluster=0&strategy=2012&encoding=utf8&rformat=json&vermerge=1&mobi=1"
+    val json = getJson(url, mapOf("User-Agent" to UA)) ?: return emptyList()
+    val list = json.optJSONArray("abslist") ?: return emptyList()
+    return buildList {
+        for (i in 0 until list.length()) {
+            val it = list.optJSONObject(i) ?: continue
+            val rid = it.optString("MUSICRID").removePrefix("MUSIC_").trim()
+            val name = it.optString("NAME").trim()
+            if (rid.isEmpty() || name.isEmpty()) continue
+            add(MusicTrack(
+                id = "kuwo:$rid", title = name,
+                artist = it.optString("ARTIST").ifBlank { "未知艺人" },
+                album = it.optString("ALBUM"),
+                coverURL = secureHttps(it.optString("hts_MVPIC").ifBlank { it.optString("web_albumpic_short").let { p -> if (p.isBlank()) "" else "https://img1.kuwo.cn/star/albumcover/$p" } }),
+                duration = it.optDouble("DURATION", 0.0),
+                sourceId = MusicSourceKind.PLUGIN.id, sourceTrackId = rid,
+                qualityLabel = "酷我", entitlementName = MusicEntitlement.UNKNOWN.name,
+            ))
+        }
+    }
+}
+
+internal fun MusicProviderHub.searchMiguTracks(query: String): List<MusicTrack> {
+    val hdrs = mapOf(
+        "User-Agent" to "Mozilla/5.0 (Linux; U; Android 11.0.0; zh-cn; MI 11 Build/OPR1.170623.032) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30",
+        "channel" to "0146921", "appVersion" to "6.5.2", "version" to "6.5.2",
+        "deviceId" to "12345678901234567890123456789012", "Referer" to "https://m.music.migu.cn/",
+    )
+    val json = getJson(
+        "https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/search_all.do?text=${enc(query)}&pageNo=1&pageSize=30&sort=0&searchSwitch=%7B%22song%22%3A1%7D",
+        hdrs,
+    ) ?: return emptyList()
+    val list = json.optJSONObject("songResultData")?.optJSONArray("resultList") ?: return emptyList()
+    return buildList {
+        for (i in 0 until list.length()) {
+            val it = list.optJSONObject(i) ?: continue
+            val name = it.optString("name").trim()
+            val contentId = it.optString("contentId").trim()
+            if (name.isEmpty() || contentId.isEmpty()) continue
+            val artist = it.optJSONArray("artists")?.optJSONObject(0)?.optString("name").orEmpty()
+            val parts = it.optString("duration").split(":").mapNotNull { p -> p.toDoubleOrNull() }
+            add(MusicTrack(
+                id = "migu:$contentId", title = name,
+                artist = artist.ifBlank { "未知艺人" },
+                album = it.optString("albumName"),
+                coverURL = secureHttps(it.optString("img3").ifBlank { it.optString("img2") }),
+                duration = if (parts.size == 2) parts[0] * 60 + parts[1] else 0.0,
+                sourceId = MusicSourceKind.PLUGIN.id, sourceTrackId = contentId,
+                qualityLabel = "咪咕", entitlementName = MusicEntitlement.UNKNOWN.name,
+            ))
+        }
+    }
+}
+
+internal fun MusicProviderHub.searchQQTracks(query: String): List<MusicTrack> {
+    val body = org.json.JSONObject().apply {
+        put("req_1", org.json.JSONObject().apply {
+            put("method", "DoSearchForQQMusicDesktop")
+            put("module", "music.search.SearchCgiService")
+            put("param", org.json.JSONObject().apply {
+                put("num_per_page", 30); put("page_num", 1)
+                put("query", query); put("search_type", 0)
+            })
+        })
+    }
+    val resp = postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", body.toString(), mapOf(
+        "User-Agent" to UA, "Referer" to "https://y.qq.com/",
+    )) ?: return emptyList()
+    val list = resp.optJSONObject("req_1")?.optJSONObject("data")
+        ?.optJSONObject("body")?.optJSONObject("song")?.optJSONArray("list") ?: return emptyList()
+    return buildList {
+        for (i in 0 until list.length()) {
+            val it = list.optJSONObject(i) ?: continue
+            val mid = it.optString("mid").trim()
+            val name = it.optString("name").trim()
+            if (mid.isEmpty() || name.isEmpty()) continue
+            val singer = it.optJSONArray("singer")?.optJSONObject(0)?.optString("name").orEmpty()
+            val albumMid = it.optJSONObject("album")?.optString("mid").orEmpty()
+            add(MusicTrack(
+                id = "qq:$mid", title = name, artist = singer.ifBlank { "未知艺人" },
+                album = it.optJSONObject("album")?.optString("name").orEmpty(),
+                coverURL = if (albumMid.isBlank()) "" else "https://y.qq.com/music/photo_new/T002R300x300M000$albumMid.jpg",
+                duration = it.optDouble("interval", 0.0),
+                sourceId = MusicSourceKind.QQ.id, sourceTrackId = mid,
+                qualityLabel = "QQ音乐", entitlementName = MusicEntitlement.UNKNOWN.name,
+            ))
+        }
+    }
+}
+
+internal fun MusicProviderHub.searchBiliTracks(query: String): List<MusicTrack> {
+    val json = getJson(
+        "https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=${enc(query)}",
+        mapOf("User-Agent" to UA, "Referer" to "https://www.bilibili.com/"),
+    ) ?: return emptyList()
+    val list = json.optJSONObject("data")?.optJSONArray("result") ?: return emptyList()
+    return buildList {
+        for (i in 0 until list.length()) {
+            val it = list.optJSONObject(i) ?: continue
+            val bvid = it.optString("bvid").trim()
+            val title = it.optString("title").replace(Regex("<[^>]+>"), "").trim()
+            if (bvid.isEmpty() || title.isEmpty()) continue
+            val parts = it.optString("duration").split(":").mapNotNull { p -> p.toDoubleOrNull() }
+            val dur = when (parts.size) {
+                2 -> parts[0] * 60 + parts[1]
+                3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+                else -> 0.0
+            }
+            add(MusicTrack(
+                id = "bili:$bvid", title = title,
+                artist = it.optString("author").ifBlank { "哔哩哔哩" },
+                coverURL = secureHttps(it.optString("pic").let { p -> if (p.startsWith("//")) "https:$p" else p }),
+                duration = dur,
+                sourceId = MusicSourceKind.PLUGIN.id, sourceTrackId = bvid,
+                qualityLabel = "哔哩哔哩", entitlementName = MusicEntitlement.UNKNOWN.name,
+            ))
+        }
+    }
+}
+
+/** 线路平台真搜：公开平台搜索优先，空时同平台插件兜底。 */
+internal fun MusicProviderHub.searchByPlatform(
+    platform: String, query: String, cookies: Map<MusicSourceKind, String>,
+): List<MusicTrack> {
+    val public = runCatching {
+        when (platform) {
+            "kw" -> searchKuwoTracks(query)
+            "kg" -> searchKugou(query)
+            "wy" -> searchNetEase(query, cookies[MusicSourceKind.NETEASE])
+            "tx" -> searchQQTracks(query)
+            "qs" -> searchQishui(query, cookies[MusicSourceKind.QISHUI])
+            "mg" -> searchMiguTracks(query)
+            "bili" -> searchBiliTracks(query)
+            else -> emptyList()
+        }
+    }.getOrDefault(emptyList())
+    if (public.isNotEmpty()) return public
+    val kind = when (platform) {
+        "wy" -> MusicSourceKind.NETEASE; "tx" -> MusicSourceKind.QQ
+        "kg" -> MusicSourceKind.KUGOU; "qs" -> MusicSourceKind.QISHUI; else -> null
+    } ?: return public
+    val rec = app.iduanju.IdjApp.instance.plugins.musicPluginsAll("search")
+        .firstOrNull { MusicSourceKind.fromPluginId(it.id) == kind } ?: return public
+    return runCatching { PluginMusic(rec.id).search(query, 30) }.getOrDefault(emptyList())
+}
+
+private fun MusicProviderHub.netEaseCloudSearch(query: String, type: Int): org.json.JSONObject? =
+    getJson(
+        "https://music.163.com/api/cloudsearch/pc?s=${enc(query)}&type=$type&limit=30&offset=0",
+        mapOf("Referer" to "https://music.163.com/", "User-Agent" to UA),
+    )?.optJSONObject("result")
+
+internal fun MusicProviderHub.searchAlbums(query: String): List<QingSearchItem> {
+    val arr = netEaseCloudSearch(query, 10)?.optJSONArray("albums") ?: return emptyList()
+    return buildList {
+        for (i in 0 until arr.length()) {
+            val a = arr.optJSONObject(i) ?: continue
+            val name = a.optString("name").trim(); if (name.isEmpty()) continue
+            val artist = a.optJSONObject("artist")?.optString("name").orEmpty()
+            add(QingSearchItem(
+                id = "album:${a.optLong("id")}", title = name,
+                subtitle = artist, coverURL = secureHttps(a.optString("picUrl")),
+                extra = "${a.optInt("size", 0)} 首",
+            ))
+        }
+    }
+}
+
+internal fun MusicProviderHub.searchArtists(query: String): List<QingSearchItem> {
+    val arr = netEaseCloudSearch(query, 100)?.optJSONArray("artists") ?: return emptyList()
+    return buildList {
+        for (i in 0 until arr.length()) {
+            val a = arr.optJSONObject(i) ?: continue
+            val name = a.optString("name").trim(); if (name.isEmpty()) continue
+            add(QingSearchItem(
+                id = "artist:${a.optLong("id")}", title = name,
+                subtitle = "专辑 ${a.optInt("albumSize", 0)} · 歌曲 ${a.optInt("musicSize", 0)}",
+                coverURL = secureHttps(a.optString("picUrl")),
+            ))
+        }
+    }
+}
+
+internal fun MusicProviderHub.searchLyricTracks(query: String): List<Pair<MusicTrack, String>> {
+    val arr = netEaseCloudSearch(query, 1006)?.optJSONArray("songs") ?: return emptyList()
+    return buildList {
+        for (i in 0 until arr.length()) {
+            val s = arr.optJSONObject(i) ?: continue
+            val id = s.optLong("id", 0L).takeIf { it > 0 }?.toString() ?: continue
+            val name = s.optString("name").trim(); if (name.isEmpty()) continue
+            val artist = parseJoinedNames(s.optJSONArray("ar"), "name").ifEmpty { "未知艺人" }
+            val lyric = s.optJSONObject("lyrics")?.optString("txt").orEmpty()
+                .replace(Regex("<[^>]+>"), "").trim()
+            add(MusicTrack(
+                id = "netease:$id", title = name, artist = artist,
+                album = s.optJSONObject("al")?.optString("name").orEmpty(),
+                coverURL = secureHttps(s.optJSONObject("al")?.optString("picUrl").orEmpty()),
+                duration = s.optDouble("dt", 0.0) / 1000.0,
+                sourceId = MusicSourceKind.NETEASE.id, sourceTrackId = id,
+                qualityLabel = "网易云", entitlementName = MusicEntitlement.UNKNOWN.name,
+            ) to lyric)
+        }
+    }
+}
+
+internal fun MusicProviderHub.searchMvs(query: String): List<QingSearchItem> {
+    val arr = netEaseCloudSearch(query, 1004)?.optJSONArray("mvs") ?: return emptyList()
+    return buildList {
+        for (i in 0 until arr.length()) {
+            val m = arr.optJSONObject(i) ?: continue
+            val name = m.optString("name").trim(); if (name.isEmpty()) continue
+            val dur = m.optDouble("duration", 0.0) / 1000.0
+            add(QingSearchItem(
+                id = "mv:${m.optLong("id")}", title = name,
+                subtitle = m.optString("artistName"),
+                coverURL = secureHttps(m.optString("cover")),
+                extra = if (dur > 0) "%d:%02d".format((dur / 60).toInt(), (dur % 60).toInt()) else "",
+            ))
+        }
+    }
+}

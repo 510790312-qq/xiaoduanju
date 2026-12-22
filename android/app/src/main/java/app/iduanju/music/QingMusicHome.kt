@@ -48,6 +48,10 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.AlertDialog
@@ -286,15 +290,33 @@ private fun QingHomeTab(
             if (tracks.isNotEmpty()) onPlay(tracks.first(), tracks) else onOpenPlaylist(pl)
         }
     }
+    var searchTab by remember { mutableIntStateOf(0) } // 单曲/专辑/歌手/歌单/歌词/MV
+    var selectedLineId by remember { mutableStateOf<String?>(null) }
+    var searchAlbums by remember { mutableStateOf<List<QingSearchItem>>(emptyList()) }
+    var searchArtists by remember { mutableStateOf<List<QingSearchItem>>(emptyList()) }
+    var searchLyrics by remember { mutableStateOf<List<Pair<MusicTrack, String>>>(emptyList()) }
+    var searchMvs by remember { mutableStateOf<List<QingSearchItem>>(emptyList()) }
     fun search() {
         val q = query.trim(); if (q.isEmpty()) return
         scope.launch {
             searching = true; searched = true
-            val page = runCatching {
-                MusicProviderHub.searchPage(q, 1, 50, store.enabledOnlineSources, store.nasTracks, store.cookieMap())
-            }.getOrNull()
-            results = page?.tracks ?: emptyList()
+            val lines = qingStore.activeLines()
+            val line = lines.firstOrNull { it.id == selectedLineId } ?: lines.firstOrNull()
+            if (line != null) selectedLineId = line.id
+            // 线路选中真搜对应平台；无线路才全部音源聚合。
+            results = if (line != null) {
+                runCatching { MusicProviderHub.searchByPlatform(line.platform, q, store.cookieMap()) }
+                    .getOrDefault(emptyList())
+            } else {
+                runCatching {
+                    MusicProviderHub.searchPage(q, 1, 50, store.enabledOnlineSources, store.nasTracks, store.cookieMap())
+                }.getOrNull()?.tracks ?: emptyList()
+            }
             resultPlaylists = runCatching { MusicProviderHub.searchPlaylists(q, 24) }.getOrDefault(emptyList())
+            searchAlbums = runCatching { MusicProviderHub.searchAlbums(q) }.getOrDefault(emptyList())
+            searchArtists = runCatching { MusicProviderHub.searchArtists(q) }.getOrDefault(emptyList())
+            searchLyrics = runCatching { MusicProviderHub.searchLyricTracks(q) }.getOrDefault(emptyList())
+            searchMvs = runCatching { MusicProviderHub.searchMvs(q) }.getOrDefault(emptyList())
             searching = false
         }
     }
@@ -309,22 +331,29 @@ private fun QingHomeTab(
                 ::search, searching)
         }
         if (searched) {
-            item("sr_hdr") { QingSection("搜索结果", "${results.size} 首 · 全部音源聚合") }
-            if (resultPlaylists.isNotEmpty()) {
-                item("sr_pl") {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(resultPlaylists, key = { it.id }) { pl ->
-                            CodaPlaylistCoverCard(pl, 132.dp, onClick = { onOpenPlaylist(pl) })
-                        }
-                    }
-                }
-            }
-            if (results.isEmpty() && !searching) item("sr_empty") {
-                Text("未找到结果。未导入音源时请先到「我的」导入音源配置。",
-                    fontSize = 13.5.sp, color = CodaTheme.secondary)
-            }
-            itemsIndexed(results, key = { _, t -> t.id }) { i, t ->
-                CodaTrackRow(rank = i + 1, track = t, onClick = { onPlay(t, results) })
+            item("sr_page") {
+                QingSearchPage(
+                    query = query,
+                    onQueryChange = { query = it },
+                    onBack = { searched = false; results = emptyList() },
+                    onSearch = ::search,
+                    searching = searching,
+                    tab = searchTab,
+                    onTab = { searchTab = it },
+                    lines = qingStore.activeLines(),
+                    lineStatuses = qingStore.statuses,
+                    selectedLineId = selectedLineId,
+                    onSelectLine = { selectedLineId = it; search() },
+                    tracks = results,
+                    playlists = resultPlaylists,
+                    albums = searchAlbums,
+                    artists = searchArtists,
+                    lyrics = searchLyrics,
+                    mvs = searchMvs,
+                    onPlay = onPlay,
+                    onOpenPlaylist = onOpenPlaylist,
+                    onSearchKeyword = { kw -> query = kw; searchTab = 0; search() },
+                )
             }
         } else {
             if (loading) item("loading") {
@@ -790,5 +819,289 @@ private fun QingEntry(icon: ImageVector, title: String, subtitle: String, onClic
             Text(subtitle, fontSize = 12.sp, color = CodaTheme.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Icon(Icons.Rounded.ChevronRight, null, tint = CodaTheme.tertiary)
+    }
+}
+
+/** 青听式搜索页：返回+综合下拉+关键词+清除+搜索钮；单曲/专辑/歌手/歌单/歌词/MV
+ *  页签；线路 chips（异常红点）切换真搜对应平台；播放全部+已加载N首；
+ *  列表序号+封面+歌名+线路标签歌手+时长+右侧菜单。 */
+@Composable
+private fun QingSearchPage(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onBack: () -> Unit,
+    onSearch: () -> Unit,
+    searching: Boolean,
+    tab: Int,
+    onTab: (Int) -> Unit,
+    lines: List<QingLine>,
+    lineStatuses: Map<String, Pair<QingLineStatus, String>>,
+    selectedLineId: String?,
+    onSelectLine: (String) -> Unit,
+    tracks: List<MusicTrack>,
+    playlists: List<MusicPlaylist>,
+    albums: List<QingSearchItem>,
+    artists: List<QingSearchItem>,
+    lyrics: List<Pair<MusicTrack, String>>,
+    mvs: List<QingSearchItem>,
+    onPlay: (MusicTrack, List<MusicTrack>) -> Unit,
+    onOpenPlaylist: (MusicPlaylist) -> Unit,
+    onSearchKeyword: (String) -> Unit,
+) {
+    val store = IdjApp.instance.musicStore
+    val focus = LocalFocusManager.current
+    val tabs = listOf("单曲", "专辑", "歌手", "歌单", "歌词", "MV")
+    var modeMenu by remember { mutableStateOf(false) }
+    val selectedLine = lines.firstOrNull { it.id == selectedLineId } ?: lines.firstOrNull()
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // 顶栏：返回 + 综合下拉 + 关键词 + 清除 + 搜索钮
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Rounded.ChevronLeft, "返回", tint = CodaTheme.fg,
+                modifier = Modifier.size(26.dp).clickable(onClick = onBack))
+            Box {
+                Row(
+                    Modifier.clip(CircleShape).background(CodaTheme.fill)
+                        .clickable { modeMenu = true }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(if (tab == 0) "综合" else tabs[tab], fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold, color = CodaTheme.fg)
+                    Icon(Icons.Rounded.KeyboardArrowDown, null, tint = CodaTheme.secondary,
+                        modifier = Modifier.size(16.dp))
+                }
+                DropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
+                    DropdownMenuItem(text = { Text("综合") }, onClick = { modeMenu = false; onTab(0) })
+                    tabs.forEachIndexed { i, t ->
+                        DropdownMenuItem(text = { Text(t) }, onClick = { modeMenu = false; onTab(i) })
+                    }
+                }
+            }
+            Row(
+                Modifier.weight(1f).height(40.dp).clip(CircleShape).background(CodaTheme.fill)
+                    .border(0.5.dp, gradientBorderBrush(CodaTheme.divider), CircleShape)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) Text("搜索想听的音乐~", fontSize = 13.5.sp, color = CodaTheme.tertiary)
+                    BasicTextField(
+                        query, onQueryChange, singleLine = true,
+                        textStyle = TextStyle(color = CodaTheme.fg, fontSize = 14.sp),
+                        cursorBrush = SolidColor(CodaTheme.accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); onSearch() }),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    Icon(Icons.Rounded.Cancel, "清除", tint = CodaTheme.tertiary,
+                        modifier = Modifier.size(17.dp).clickable { onQueryChange("") })
+                }
+            }
+            Text("搜索", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = CodaTheme.onAccent,
+                modifier = Modifier.clip(CircleShape).background(CodaTheme.accent)
+                    .clickable { focus.clearFocus(); onSearch() }
+                    .padding(horizontal = 14.dp, vertical = 8.dp))
+        }
+        // 页签
+        Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+            tabs.forEachIndexed { i, t ->
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.clickable { onTab(i) }.padding(vertical = 2.dp),
+                ) {
+                    Text(t, fontSize = 15.sp,
+                        fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Normal,
+                        color = if (tab == i) CodaTheme.fg else CodaTheme.secondary)
+                    Box(
+                        Modifier.padding(top = 4.dp).width(22.dp).height(3.dp)
+                            .clip(CircleShape)
+                            .background(if (tab == i) CodaTheme.accent else Color.Transparent),
+                    )
+                }
+            }
+            if (searching) CircularProgressIndicator(
+                Modifier.size(16.dp), color = CodaTheme.accent, strokeWidth = 2.dp)
+        }
+        // 线路 chips：选中高亮，异常红点；切换真搜对应平台
+        if (lines.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(lines, key = { it.id }) { line ->
+                    val selected = line.id == selectedLine?.id
+                    val bad = lineStatuses[line.id]?.first == QingLineStatus.BAD
+                    Row(
+                        Modifier.clip(CircleShape)
+                            .background(if (selected) CodaTheme.accent else CodaTheme.fill)
+                            .border(0.5.dp, gradientBorderBrush(CodaTheme.divider), CircleShape)
+                            .clickable { onSelectLine(line.id) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(line.name, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+                            color = if (selected) CodaTheme.onAccent else CodaTheme.fg)
+                        if (bad) Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFFFF3B30)))
+                    }
+                }
+            }
+        }
+        when (tab) {
+            0 -> {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        Modifier.clip(CircleShape).background(CodaTheme.fill)
+                            .clickable(enabled = tracks.isNotEmpty()) { onPlay(tracks.first(), tracks) }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, null, tint = CodaTheme.accent, modifier = Modifier.size(17.dp))
+                        Text("播放全部", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = CodaTheme.fg)
+                    }
+                    Text("已加载 ${tracks.size} 首", fontSize = 12.5.sp, color = CodaTheme.secondary)
+                    selectedLine?.let {
+                        Text(it.platformLabel, fontSize = 12.5.sp, color = CodaTheme.tertiary)
+                    }
+                }
+                if (tracks.isEmpty() && !searching) {
+                    Text("该线路未搜到结果，换条线路试试。", fontSize = 13.5.sp, color = CodaTheme.secondary)
+                }
+                tracks.forEachIndexed { i, t ->
+                    QingSearchTrackRow(
+                        index = i + 1, track = t,
+                        lineLabel = selectedLine?.name ?: t.qualityLabel,
+                        liked = store.isFavorite(t),
+                        onClick = { onPlay(t, tracks) },
+                        onToggleLike = { store.toggleFavorite(t) },
+                        onSearchArtist = { onSearchKeyword(t.primaryArtistName) },
+                    )
+                }
+            }
+            1 -> QingSearchItemList(albums, "未搜到专辑") { onSearchKeyword(it.title) }
+            2 -> QingSearchItemList(artists, "未搜到歌手") { onSearchKeyword(it.title) }
+            3 -> {
+                if (playlists.isEmpty() && !searching) {
+                    Text("未搜到歌单。", fontSize = 13.5.sp, color = CodaTheme.secondary)
+                }
+                playlists.forEach { pl ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onOpenPlaylist(pl) }.padding(vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        YMCoverImage(pl.displayCoverURL, Modifier.size(52.dp), corner = 10.dp)
+                        Column(Modifier.weight(1f)) {
+                            Text(pl.name, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
+                                color = CodaTheme.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(pl.subtitle.ifBlank { "${pl.displayTrackCount} 首" },
+                                fontSize = 12.sp, color = CodaTheme.secondary,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Icon(Icons.Rounded.ChevronRight, null, tint = CodaTheme.tertiary,
+                            modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+            4 -> {
+                if (lyrics.isEmpty() && !searching) {
+                    Text("未搜到歌词。", fontSize = 13.5.sp, color = CodaTheme.secondary)
+                }
+                val lyricTracks = lyrics.map { it.first }
+                lyrics.forEachIndexed { i, (t, lyric) ->
+                    Column(
+                        Modifier.fillMaxWidth().clickable { onPlay(t, lyricTracks) }.padding(vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text("${t.title} · ${t.artist}", fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold, color = CodaTheme.fg,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (lyric.isNotBlank()) Text(lyric, fontSize = 12.5.sp,
+                            color = CodaTheme.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            else -> {
+                Text("MV 点击按歌名播音频（暂无 MV 播放器）。", fontSize = 12.sp, color = CodaTheme.tertiary)
+                QingSearchItemList(mvs, "未搜到 MV") { onSearchKeyword(it.title) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QingSearchItemList(
+    items: List<QingSearchItem>, emptyText: String, onClick: (QingSearchItem) -> Unit,
+) {
+    if (items.isEmpty()) {
+        Text(emptyText, fontSize = 13.5.sp, color = CodaTheme.secondary)
+        return
+    }
+    items.forEach { item ->
+        Row(
+            Modifier.fillMaxWidth().clickable { onClick(item) }.padding(vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            YMCoverImage(item.coverURL, Modifier.size(52.dp), corner = 10.dp)
+            Column(Modifier.weight(1f)) {
+                Text(item.title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
+                    color = CodaTheme.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(item.subtitle, fontSize = 12.sp, color = CodaTheme.secondary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (item.extra.isNotBlank()) Text(item.extra, fontSize = 12.sp, color = CodaTheme.tertiary)
+        }
+    }
+}
+
+@Composable
+private fun QingSearchTrackRow(
+    index: Int, track: MusicTrack, lineLabel: String, liked: Boolean,
+    onClick: () -> Unit, onToggleLike: () -> Unit, onSearchArtist: () -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("$index", fontSize = 13.sp, color = CodaTheme.tertiary,
+            modifier = Modifier.width(24.dp))
+        YMCoverImage(track.coverURL, Modifier.size(48.dp), corner = 9.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(track.title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
+                color = CodaTheme.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (lineLabel.isNotBlank()) {
+                    Text(lineLabel, fontSize = 10.sp, color = CodaTheme.accent,
+                        modifier = Modifier.clip(RoundedCornerShape(4.dp))
+                            .border(0.5.dp, gradientBorderBrush(CodaTheme.accent), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 4.dp, vertical = 1.dp))
+                }
+                Text(track.artist, fontSize = 12.sp, color = CodaTheme.secondary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (track.duration > 0) {
+            Text("%d:%02d".format((track.duration / 60).toInt(), (track.duration % 60).toInt()),
+                fontSize = 12.sp, color = CodaTheme.tertiary)
+        }
+        Box {
+            Icon(Icons.Rounded.MoreVert, "更多", tint = CodaTheme.secondary,
+                modifier = Modifier.size(20.dp).clickable { menu = true })
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text("播放") }, onClick = { menu = false; onClick() })
+                DropdownMenuItem(
+                    text = { Text(if (liked) "取消喜欢" else "喜欢") },
+                    onClick = { menu = false; onToggleLike() },
+                )
+                DropdownMenuItem(
+                    text = { Text("歌手：${track.primaryArtistName}") },
+                    onClick = { menu = false; onSearchArtist() },
+                )
+            }
+        }
     }
 }

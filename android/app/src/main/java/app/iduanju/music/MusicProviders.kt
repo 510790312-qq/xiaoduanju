@@ -1242,6 +1242,42 @@ object MusicProviderHub {
     @Volatile var lastProbeStage: String? = null
         private set
 
+    /** Per-source resolve stages of the last race (mini-bar diagnostics). */
+    @Volatile var lastResolveDiag: String? = null
+        private set
+
+    /**
+     * Hard-dead probe stages: the URL itself is gone or not audio.
+     * Everything else (403/5xx/timeout/connection/format) is soft: on a
+     * real device the probe can be rejected (VPN egress, CDN Range/UA
+     * rules) while the player would still play, so a soft failure must
+     * not kill the line -- hand it to the player and auto-advance on a
+     * real playback error instead (build 158: sandbox resolved fine,
+     * device showed no playable line for every song).
+     */
+    internal fun probeStageIsHard(stage: String): Boolean =
+        stage == "HTTP 404" || stage == "HTTP 410" || stage == "返回网页而非音频" ||
+            stage == "地址无效" || stage == "缓存文件损坏" || stage == "本地文件无法读取"
+
+    /** Browser UA + platform Referer defaults for probe/player requests. */
+    internal fun streamHeaders(res: ResolvedAudio): Map<String, String> {
+        val out = LinkedHashMap(res.headers)
+        if (out.keys.none { it.equals("User-Agent", true) }) out["User-Agent"] = UA
+        if (out.keys.none { it.equals("Referer", true) }) {
+            val host = runCatching { java.net.URI(res.url).host.orEmpty() }.getOrDefault("")
+            val ref = when {
+                "163.com" in host || "126.net" in host -> "https://music.163.com/"
+                "kugou" in host -> "https://www.kugou.com/"
+                "kuwo" in host -> "https://www.kuwo.cn/"
+                "qq.com" in host -> "https://y.qq.com/"
+                "migu" in host -> "https://m.music.migu.cn/"
+                else -> null
+            }
+            if (ref != null) out["Referer"] = ref
+        }
+        return out
+    }
+
     /**
      * Verify a resolved stream is actually playable before it wins the race:
      * range-GET the first bytes with the exact headers the player will use.
@@ -1273,7 +1309,7 @@ object MusicProviderHub {
         }
         if (!res.url.startsWith("http://") && !res.url.startsWith("https://")) return "地址无效"
         val b = Request.Builder().url(res.url).header("Range", "bytes=0-4095")
-        res.headers.forEach { (k, v) ->
+        streamHeaders(res).forEach { (k, v) ->
             if (!k.equals("Range", true) && !k.equals("Host", true)) b.header(k, v)
         }
         val client = directClient.newBuilder()
@@ -1399,11 +1435,16 @@ object MusicProviderHub {
                 isCached = false,
             )
             if (direct.entitlement != MusicEntitlement.PREVIEW) {
-                if (probeResolved(direct) == null) { storeResolved(track, preferredQuality, direct); return@withContext direct }
-                // Dead direct line: fall through to the race, excluding it.
+                val stage = probeResolved(direct)
+                if (stage == null) { storeResolved(track, preferredQuality, direct); return@withContext direct }
+                // Soft probe failure: keep the direct line as unverified
+                // fallback for the player to try; hard-dead: exclude it.
+                val hard = probeStageIsHard(stage)
                 return@withContext raceResolveCandidates(
                     track, nasTracks, preferredQuality,
-                    excludingUrls = setOf(direct.url), initialPreview = null, cookies = cookies,
+                    excludingUrls = if (hard) setOf(direct.url) else emptySet(),
+                    initialPreview = null, cookies = cookies,
+                    initialUnverified = if (hard) null else direct,
                 )?.also { storeResolved(track, preferredQuality, it) }
             }
             bestPreview = direct
@@ -1420,6 +1461,8 @@ object MusicProviderHub {
             ?.also { storeResolved(track, preferredQuality, it) }
     }
 
+    private data class RaceResult(val res: ResolvedAudio?, val verified: Boolean, val diag: String)
+
     private suspend fun raceResolveCandidates(
         track: MusicTrack,
         nasTracks: List<MusicTrack>,
@@ -1427,21 +1470,21 @@ object MusicProviderHub {
         excludingUrls: Set<String>,
         initialPreview: ResolvedAudio?,
         cookies: Map<MusicSourceKind, String> = emptyMap(),
+        initialUnverified: ResolvedAudio? = null,
     ): ResolvedAudio? = coroutineScope {
         val ia = app.iduanju.IdjApp.instance
         val (lxSources, _) = runCatching { ia.lxMusicStore.snapshotForResolver() }
             .getOrDefault(emptyList<LXMusicSourceConfig>() to false)
-        // QingMusic-style fast lane: priority lines (own plugin, NAS,
-        // imported LX in user order) resolve immediately and the first
-        // playable FULL line starts at once. Cross-source search+play
-        // plugins are hedged fallback, started only if no priority line
-        // has won within 1.2s, so they never compete for CPU/bandwidth
-        // with the line that is about to play.
-        val jobs = mutableListOf<Pair<Long, suspend () -> ResolvedAudio?>>()
+        // QingMusic-style fast lane: priority lines resolve immediately,
+        // first probe-verified FULL line starts at once. A soft probe
+        // failure (403/timeout/connection on device network) no longer
+        // kills the line: it is kept unverified and handed to the
+        // player if nothing verified wins; playback error then
+        // auto-advances. Cross plugins hedged after 1.2s.
+        val jobs = mutableListOf<Triple<Long, String, suspend () -> ResolvedAudio?>>()
 
-        // Own plugin (idj1 or MusicFree).
         track.pluginId?.let { pid ->
-            jobs += 0L to {
+            jobs += Triple(0L, "本源插件") {
                 if (pid.startsWith("mf:")) {
                     ia.musicFreeStore.plugin(pid)?.let { mf ->
                         runCatching { MusicFreeRuntime.resolveAudio(mf, track, preferredQuality) }.getOrNull()
@@ -1451,17 +1494,14 @@ object MusicProviderHub {
                 }
             }
         }
-        // Every enabled LX custom source, individually.
         for ((idx, cfg) in lxSources.withIndex()) {
-            jobs += (idx * 150L) to { LXMusicRuntime.resolveFromSource(cfg, track, preferredQuality, requireEnabled = false) }
+            jobs += Triple(idx * 150L, "洛雪·${cfg.name}") {
+                LXMusicRuntime.resolveFromSource(cfg, track, preferredQuality, requireEnabled = false)
+            }
         }
-        // QingMusic lines (built-in, priority): config carries no API
-        // address, so each line delegates to the same-platform plugin or
-        // an LX script declaring that platform, in installed/routing
-        // order, direct-resolve-and-play in the fast lane.
         val qingLines = runCatching { QingSourceStore.get(ia).activeLines() }.getOrDefault(emptyList())
         for ((idx, line) in qingLines.withIndex()) {
-            jobs += (idx * 100L) to {
+            jobs += Triple(idx * 100L, line.name) {
                 var res: ResolvedAudio? = null
                 val kind = line.kind
                 if (kind != null) {
@@ -1484,8 +1524,7 @@ object MusicProviderHub {
                 res?.copy(qualityLabel = "${line.name} · ${res.qualityLabel}")
             }
         }
-        // Personal NAS match (always full).
-        jobs += 0L to {
+        jobs += Triple(0L, "NAS") {
             bestMatch(track, nasTracks)?.takeIf { !it.streamURL.isNullOrBlank() }?.let { match ->
                 ResolvedAudio(
                     url = match.streamURL!!,
@@ -1497,16 +1536,13 @@ object MusicProviderHub {
                 )
             }
         }
-        // Public direct resolve (own platform + Kuwo/NetEase/Kugou cross
-        // search): public chart/playlist tracks have no pluginId and no
-        // streamURL, so without these jobs a QingMusic-only import had
-        // NO resolver at all and taps silently failed (build 157).
-        for ((delayMs, job) in publicResolveJobs(track, cookies, preferredQuality)) {
-            jobs += delayMs to { job() }
+        // Public direct resolve in parallel: own platform + Kuwo/Migu/
+        // NetEase/Kugou/QQ cross search.
+        for ((delayMs, name, job) in publicResolveJobs(track, cookies, preferredQuality)) {
+            jobs += Triple(delayMs, name) { job() }
         }
-        // Cross idj1 music plugins (search + play each).
         for (rec in ia.plugins.musicPluginsAll("search").filter { it.id != track.pluginId }) {
-            jobs += 1_200L to {
+            jobs += Triple(1_200L, rec.name) {
                 val prov = PluginMusic(rec.id)
                 val hits = runCatching { prov.search("${track.title} ${track.primaryArtistName}", 6) }
                     .getOrDefault(emptyList())
@@ -1514,9 +1550,8 @@ object MusicProviderHub {
                 if (match == null) null else runCatching { prov.play(match, preferredQuality) }.getOrNull()
             }
         }
-        // Cross MusicFree plugins.
         for (mf in ia.musicFreeStore.allPlugins("search").filter { it.pluginID != track.pluginId }) {
-            jobs += 1_200L to {
+            jobs += Triple(1_200L, "MusicFree·${mf.name}") {
                 val hits = runCatching { MusicFreeRuntime.search(mf, "${track.title} ${track.primaryArtistName}", 1, 6) }
                     .getOrDefault(emptyList())
                 val match = bestMatch(track, hits)
@@ -1524,48 +1559,65 @@ object MusicProviderHub {
             }
         }
 
-        val results = Channel<ResolvedAudio?>(Channel.UNLIMITED)
-        // Probe INSIDE each job, in parallel with the other sources still
-        // resolving. The old loop probed serially on the receive path
-        // (up to 8s per dead/slow line) while playable lines queued
-        // behind it -- the main reason a tap took so long to make sound.
-        val launched = jobs.map { (startDelayMs, job) ->
+        val results = Channel<RaceResult>(Channel.UNLIMITED)
+        val launched = jobs.map { (startDelayMs, name, job) ->
             launch {
                 if (startDelayMs > 0) delay(startDelayMs)
-                val res = withTimeoutOrNull(7_000L) { runCatching { job() }.getOrNull() }
-                val checked = when {
-                    res == null || res.url.isBlank() || res.url in excludingUrls -> null
-                    res.entitlement == MusicEntitlement.PREVIEW -> res
-                    probeResolved(res) == null -> res
-                    else -> null // dead line: race keeps going
+                val outcome = runCatching { withTimeoutOrNull(7_000L) { job() } }
+                val res = outcome.getOrNull()
+                val result = when {
+                    outcome.isFailure -> RaceResult(null, false, "$name 异常${outcome.exceptionOrNull()?.javaClass?.simpleName}")
+                    res == null -> RaceResult(null, false, "$name 无结果")
+                    res.url.isBlank() || res.url in excludingUrls -> RaceResult(null, false, "$name 已排除")
+                    res.entitlement == MusicEntitlement.PREVIEW ->
+                        RaceResult(res, false, "$name 试听")
+                    else -> {
+                        val stage = probeResolved(res)
+                        when {
+                            stage == null -> RaceResult(res, true, "$name 可播")
+                            probeStageIsHard(stage) -> RaceResult(null, false, "$name 探测$stage")
+                            else -> RaceResult(res, false, "$name 探测$stage·未验证试播")
+                        }
+                    }
                 }
-                results.trySend(checked)
+                results.trySend(result)
             }
         }
         val previews = mutableListOf<ResolvedAudio>()
         initialPreview?.let { previews += it }
         val unknowns = mutableListOf<ResolvedAudio>()
+        val unverifiedFull = mutableListOf<ResolvedAudio>()
+        initialUnverified?.let { unverifiedFull += it }
+        val diags = mutableListOf<String>()
         var remaining = launched.size
         val startedAt = System.currentTimeMillis()
-        // Fast path: first playable FULL line starts immediately; do not
-        // wait for slow sources or the catalog. Caps only bound the
-        // no-full-line case: 4.5s with a preview in hand, else 9s.
         var deadline = startedAt + if (previews.isNotEmpty()) 4_500L else 9_000L
+        if (unverifiedFull.isNotEmpty()) deadline = minOf(deadline, startedAt + 3_000L)
         while (remaining > 0) {
             val waitMs = deadline - System.currentTimeMillis()
             if (waitMs <= 0) break
-            val res = withTimeoutOrNull(waitMs) { results.receive() } ?: break
+            val r = withTimeoutOrNull(waitMs) { results.receive() } ?: break
             remaining--
-            if (res == null) continue
+            diags += r.diag
+            val res = r.res ?: continue
             when (res.entitlement) {
                 MusicEntitlement.FULL, MusicEntitlement.CACHED -> {
-                    launched.forEach { it.cancel() }
-                    return@coroutineScope res
+                    if (r.verified) {
+                        launched.forEach { it.cancel() }
+                        lastResolveDiag = diags.joinToString("；")
+                        return@coroutineScope res
+                    }
+                    if (unverifiedFull.none { it.url == res.url }) {
+                        if (unverifiedFull.isEmpty()) {
+                            // Short grace for a verified line to overtake.
+                            deadline = minOf(deadline, System.currentTimeMillis() + 2_500L)
+                        }
+                        unverifiedFull += res
+                    }
                 }
                 MusicEntitlement.UNKNOWN -> {
                     if (unknowns.none { it.url == res.url }) {
-                        if (unknowns.isEmpty()) {
-                            // Short grace for an explicit FULL to overtake.
+                        if (unknowns.isEmpty() && unverifiedFull.isEmpty()) {
                             deadline = minOf(deadline, System.currentTimeMillis() + 700L)
                         }
                         unknowns += res
@@ -1573,10 +1625,7 @@ object MusicProviderHub {
                 }
                 MusicEntitlement.PREVIEW -> {
                     if (previews.none { it.url == res.url }) {
-                        if (previews.isEmpty() && unknowns.isEmpty()) {
-                            // Preview in hand: give full lines a short
-                            // window, then play the preview labelled
-                            // instead of waiting out the 9s cap in silence.
+                        if (previews.isEmpty() && unknowns.isEmpty() && unverifiedFull.isEmpty()) {
                             deadline = minOf(deadline, System.currentTimeMillis() + 3_000L)
                         }
                         previews += res
@@ -1585,8 +1634,11 @@ object MusicProviderHub {
             }
         }
         launched.forEach { it.cancel() }
-        // Unknowns were already probe-verified in-job; previews probe in
-        // parallel, first playable wins.
+        lastResolveDiag = diags.joinToString("；").ifBlank { null }
+        // Nothing verified: player tries unverified full / unknown /
+        // preview in that order; a real playback error auto-advances
+        // through the catalog instead of reporting no line at all.
+        unverifiedFull.firstOrNull()?.let { return@coroutineScope it }
         unknowns.firstOrNull()?.let { return@coroutineScope it }
         if (previews.isNotEmpty()) {
             val probeResults = Channel<ResolvedAudio?>(Channel.UNLIMITED)
@@ -1603,6 +1655,9 @@ object MusicProviderHub {
                 }
             }
             probeJobs.forEach { it.cancel() }
+            // Even a probe-failed preview is played (labelled) rather
+            // than reporting no line; player error will surface stage.
+            return@coroutineScope previews.first()
         }
         null
     }
