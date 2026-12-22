@@ -708,6 +708,15 @@ class MusicStore(private val ctx: Context) {
         return pl
     }
 
+    fun importPlaylist(name: String, platform: String, tracks: List<MusicTrack>): MusicPlaylist {
+        val pl = createPlaylist(name, tracks)
+        val next = playlists.map {
+            if (it.id == pl.id) it.copy(subtitle = "导入·$platform · ${tracks.size} 首") else it
+        }
+        playlists = next; save(PLAYLISTS_KEY, next)
+        return next.first { it.id == pl.id }
+    }
+
     fun cloneChartAsPlaylist(name: String, tracks: List<MusicTrack>): Pair<Int, Int> {
         val seen = HashSet<String>()
         val dedup = ArrayList<MusicTrack>()

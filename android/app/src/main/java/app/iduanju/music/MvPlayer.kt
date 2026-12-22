@@ -87,6 +87,7 @@ internal fun QingMvPlayerPage(mv: QingSearchItem, onBack: () -> Unit) {
     var buffering by remember(mv.id) { mutableStateOf(false) }
     var landscape by remember(mv.id) { mutableStateOf(false) }
     var scrubbing by remember(mv.id) { mutableStateOf<Float?>(null) }
+    var firstFrame by remember(mv.id) { mutableStateOf(false) }
 
     val player = remember(mv.id) { ExoPlayer.Builder(ctx).build() }
     DisposableEffect(mv.id) {
@@ -96,6 +97,7 @@ internal fun QingMvPlayerPage(mv: QingSearchItem, onBack: () -> Unit) {
                 buffering = state == Player.STATE_BUFFERING
                 if (state == Player.STATE_READY) duration = player.duration.coerceAtLeast(0)
             }
+            override fun onRenderedFirstFrame() { firstFrame = true }
             override fun onPlayerError(e: PlaybackException) {
                 error = "MV 播放失败（${e.errorCodeName}）：${e.message ?: "直链不可用"}，可换清晰度重试"
             }
@@ -117,6 +119,7 @@ internal fun QingMvPlayerPage(mv: QingSearchItem, onBack: () -> Unit) {
     }
     LaunchedEffect(urls, qualityIdx) {
         val url = urls.getOrNull(qualityIdx)?.second ?: return@LaunchedEffect
+        firstFrame = false
         val pos = player.currentPosition
         player.setMediaItem(MediaItem.fromUri(url))
         player.prepare()
@@ -128,6 +131,16 @@ internal fun QingMvPlayerPage(mv: QingSearchItem, onBack: () -> Unit) {
             if (scrubbing == null) position = player.currentPosition.coerceAtLeast(0)
             if (player.duration > 0) duration = player.duration
             delay(500)
+        }
+    }
+
+    // 首帧看门狗：有声无画 6 秒自动降一档清晰度重试，全档无画明示阶段。
+    LaunchedEffect(urls, qualityIdx, firstFrame) {
+        if (urls.isEmpty() || firstFrame) return@LaunchedEffect
+        delay(6000)
+        if (!firstFrame && player.isPlaying) {
+            if (qualityIdx < urls.lastIndex) { error = null; qualityIdx += 1 }
+            else error = "MV 有声音无画面（视频轨未渲染），请换清晰度或稍后重试"
         }
     }
 
@@ -152,13 +165,31 @@ internal fun QingMvPlayerPage(mv: QingSearchItem, onBack: () -> Unit) {
                 .background(Color.Black),
             contentAlignment = Alignment.Center,
         ) {
+            // 必须用 TextureView 版 PlayerView（与主播放器同款布局）：默认 SurfaceView 在 Compose
+            // 黑底下被挖洞遮盖，只出声音黑屏（build 163 真机反馈）。
             AndroidView(
                 factory = { c ->
-                    PlayerView(c).apply {
-                        this.player = player
+                    (android.view.LayoutInflater.from(c)
+                        .inflate(app.iduanju.R.layout.player_texture_view, null) as PlayerView).apply {
                         useController = false
+                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                        setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                        setKeepContentOnPlayerReset(true)
+                        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        layoutParams = android.widget.FrameLayout.LayoutParams(
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        this.player = player
+                        (videoSurfaceView as? android.view.TextureView)?.isOpaque = true
                     }
                 },
+                update = { view ->
+                    if (view.player !== player) view.player = player
+                    view.findViewById<android.view.View>(androidx.media3.ui.R.id.exo_content_frame)
+                        ?.requestLayout()
+                },
+                onRelease = { it.player = null },
                 modifier = Modifier.fillMaxSize(),
             )
             when {

@@ -624,3 +624,145 @@ internal fun MusicProviderHub.resolveMvUrls(mvId: String): List<Pair<String, Str
     if (urls.isEmpty()) error("MV 解析无直链（可能已下架）")
     return urls
 }
+
+/** 外部平台歌单导入：解析分享链接/ID -> 平台+歌单ID。纯函数可测。 */
+internal fun parseExternalPlaylistLink(input: String): Pair<String, String>? {
+    val s = input.trim()
+    if (s.isEmpty()) return null
+    fun find(p: String) = Regex(p).find(s)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+    return when {
+        s.contains("163.com") || s.contains("163cn") ->
+            (find("""playlist[/?#&]id=(\d+)""") ?: find("""playlist/(\d+)""") ?: find("""[?&]id=(\d+)"""))
+                ?.let { "netease" to it }
+        s.contains("y.qq.com") || s.contains("qq.com") ->
+            (find("""playlist/(\d+)""") ?: find("""dissid=(\d+)""") ?: find("""taoge\?id=(\d+)""") ?: find("""[?&]id=(\d+)"""))
+                ?.let { "qq" to it }
+        s.contains("kugou.com") ->
+            (find("""global_collection_id=([A-Za-z0-9_]+)""") ?: find("""special/single/(\d+)""")
+                ?: find("""list/(\d+)""") ?: find("""[?&]id=([A-Za-z0-9_]+)"""))
+                ?.let { "kugou" to it }
+        s.contains("kuwo.cn") ->
+            (find("""playlist_detail/(\d+)""") ?: find("""[?&]pid=(\d+)""") ?: find("""[?&]id=(\d+)"""))
+                ?.let { "kuwo" to it }
+        s.all { it.isDigit() } && s.length >= 5 -> "netease" to s
+        else -> null
+    }
+}
+
+internal data class ImportedPlaylist(val name: String, val platform: String, val tracks: List<MusicTrack>)
+
+/** 按平台拉外部歌单全部歌曲；platformHint: auto/netease/qq/kugou/kuwo/qishui。失败抛带阶段异常。 */
+internal fun MusicProviderHub.importExternalPlaylist(input: String, platformHint: String = "auto"): ImportedPlaylist {
+    val parsed = parseExternalPlaylistLink(input)
+    val platform: String
+    val id: String
+    if (platformHint != "auto" && platformHint != "qishui") {
+        platform = platformHint
+        id = parsed?.second ?: input.trim().takeIf { it.isNotEmpty() }
+            ?: error("请粘贴歌单链接或 ID")
+    } else if (parsed != null) {
+        platform = parsed.first; id = parsed.second
+    } else error("无法识别歌单链接，请粘贴网易云/QQ/酷狗/酷我歌单分享链接")
+    if (platform == "qishui") error("汽水歌单暂不支持链接导入，请用分享码或备份导入")
+    val (label, tracks, name) = when (platform) {
+        "netease" -> {
+            val t = runCatching { fetchNetEasePlaylistTracks(id, null) }.getOrDefault(emptyList())
+            var n = "网易云导入歌单"
+            runCatching {
+                val req = okhttp3.Request.Builder()
+                    .url("https://music.163.com/api/v6/playlist/detail?id=$id&n=1&s=0")
+                    .header("User-Agent", UA).header("Referer", "https://music.163.com/").build()
+                directClient.newCall(req).execute().use { r ->
+                    org.json.JSONObject(r.body?.string().orEmpty())
+                        .optJSONObject("playlist")?.optString("name")?.takeIf { it.isNotBlank() }?.let { n = it }
+                }
+            }
+            Triple("网易云", t, n)
+        }
+        "qq" -> Triple("QQ音乐", runCatching { fetchQQPlaylistTracks(id, null) }.getOrDefault(emptyList()), "QQ音乐导入歌单")
+        "kugou" -> Triple("酷狗", runCatching { fetchKugouPlaylistTracks(id, null) }.getOrDefault(emptyList()), "酷狗导入歌单")
+        "kuwo" -> Triple("酷我", runCatching { fetchKuwoPlaylistTracks(id) }.getOrDefault(emptyList()), "酷我导入歌单")
+        else -> error("不支持的平台：$platform")
+    }
+    if (tracks.isEmpty()) error("$label 歌单拉取为空（链接可能失效或歌单不公开）")
+    return ImportedPlaylist(name, label, tracks)
+}
+
+internal fun MusicProviderHub.fetchKuwoPlaylistTracks(pid: String): List<MusicTrack> {
+    val url = "http://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=$pid&pn=0&rn=200&encode=utf8&keyset=pl2012&identity=kuwo&pcmp4=1&vipver=MUSIC_9.0.5.0_W1&newver=1"
+    val req = okhttp3.Request.Builder().url(url).header("User-Agent", UA).build()
+    val text = directClient.newCall(req).execute().use { it.body?.string().orEmpty() }
+    val arr = org.json.JSONObject(text).optJSONArray("musiclist") ?: return emptyList()
+    return buildList {
+        for (i in 0 until arr.length()) {
+            val s = arr.optJSONObject(i) ?: continue
+            val rid = s.optString("id").ifBlank { s.optString("rid") }.trim()
+            val name = s.optString("name").trim(); if (name.isEmpty()) continue
+            add(MusicTrack(
+                id = "kuwo:$rid", title = name,
+                artist = s.optString("artist").ifBlank { "未知歌手" },
+                album = s.optString("album"), coverURL = MusicProviderHub.secureHttps(s.optString("pic")),
+                duration = s.optDouble("duration", 0.0),
+                sourceId = "kuwo", sourceTrackId = rid,
+                qualityLabel = "酷我", entitlementName = MusicEntitlement.UNKNOWN.name,
+            ))
+        }
+    }
+}
+
+/** 备份/分享码通用解析：递归找歌单数组（青听/LX/MusicFree 备份结构兼容），返回歌单列表。 */
+internal fun parseBackupPlaylists(text: String): List<ImportedPlaylist> {
+    var raw = text.trim()
+    if (raw.isEmpty()) error("请粘贴备份内容")
+    if (!raw.startsWith("{") && !raw.startsWith("[")) {
+        // 分享码可能是 base64
+        runCatching {
+            val dec = String(android.util.Base64.decode(raw, android.util.Base64.DEFAULT), Charsets.UTF_8)
+            if (dec.trim().startsWith("{") || dec.trim().startsWith("[")) raw = dec.trim()
+        }
+    }
+    val root: Any = runCatching {
+        if (raw.startsWith("[")) org.json.JSONArray(raw) else org.json.JSONObject(raw)
+    }.getOrElse { error("备份内容不是有效 JSON") }
+    val out = mutableListOf<ImportedPlaylist>()
+    fun trackOf(o: org.json.JSONObject): MusicTrack? {
+        val title = o.optString("name").ifBlank { o.optString("title") }.ifBlank { o.optString("songName") }.trim()
+        if (title.isEmpty()) return null
+        val artist = o.optString("singer").ifBlank { o.optString("artist") }
+            .ifBlank { o.optString("artists") }.ifBlank { "未知歌手" }
+        val sid = o.optString("songmid").ifBlank { o.optString("id") }
+            .ifBlank { o.optString("mid") }.ifBlank { o.optString("rid") }
+        val src = o.optString("source").ifBlank { o.optString("platform") }.ifBlank { "import" }
+        return MusicTrack(
+            id = "$src:${sid.ifBlank { title + "|" + artist }}", title = title, artist = artist,
+            album = o.optString("album").ifBlank { o.optString("albumName") },
+            coverURL = MusicProviderHub.secureHttps(o.optString("img").ifBlank { o.optString("cover") }
+                .ifBlank { o.optString("artwork") }.ifBlank { o.optString("picUrl") }),
+            duration = o.optDouble("duration", o.optDouble("interval", 0.0)),
+            sourceId = src, sourceTrackId = sid,
+            qualityLabel = "导入", entitlementName = MusicEntitlement.UNKNOWN.name,
+        )
+    }
+    fun walk(node: Any, depth: Int) {
+        if (depth > 6 || out.size > 50) return
+        when (node) {
+            is org.json.JSONObject -> {
+                val listArr = listOf("list", "musicList", "tracks", "songs", "musiclist")
+                    .firstNotNullOfOrNull { k -> node.optJSONArray(k)?.takeIf { it.length() > 0 && it.optJSONObject(0) != null } }
+                val name = node.optString("name").ifBlank { node.optString("title") }.trim()
+                if (listArr != null && name.isNotEmpty()) {
+                    val tracks = buildList {
+                        for (i in 0 until listArr.length()) listArr.optJSONObject(i)?.let { trackOf(it) }?.let { add(it) }
+                    }
+                    if (tracks.isNotEmpty()) { out += ImportedPlaylist(name, "备份", tracks); return }
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) walk(node.opt(keys.next()) ?: continue, depth + 1)
+            }
+            is org.json.JSONArray -> for (i in 0 until node.length()) walk(node.opt(i) ?: continue, depth + 1)
+        }
+    }
+    walk(root, 0)
+    if (out.isEmpty()) error("备份里没找到歌单（请确认是青听/LX/MusicFree 备份内容）")
+    return out
+}

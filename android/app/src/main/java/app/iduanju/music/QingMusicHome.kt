@@ -135,28 +135,19 @@ fun MusicHomePage(isRootTab: Boolean = true, onBack: () -> Unit = {}) {
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Rounded.ChevronLeft, "返回", tint = CodaTheme.accent, modifier = Modifier.size(22.dp)) }
         }
-        if (!hideChrome) Row(
+        // 顶部首页/歌单/本地/我的四入口已去掉，模块上移；子页顶部返回行回首页，
+        // 歌单/本地经五入口「我的」页内入口可达，功能不丢。
+        if (!hideChrome && tab != QingTab.HOME) Row(
             Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            QingTab.entries.forEach { t ->
-                val selected = tab == t
-                Row(
-                    Modifier.clip(CircleShape)
-                        .background(if (selected) CodaTheme.accent else CodaTheme.fill)
-                        .border(0.5.dp, gradientBorderBrush(CodaTheme.divider), CircleShape)
-                        .clickable { tab = t }
-                        .padding(horizontal = 13.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(t.icon, t.label,
-                        tint = if (selected) androidx.compose.ui.graphics.Color.White else CodaTheme.accent,
-                        modifier = Modifier.size(16.dp))
-                    Text(t.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                        color = if (selected) androidx.compose.ui.graphics.Color.White else CodaTheme.fg)
-                }
-            }
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).background(CodaTheme.fill)
+                    .clickable { tab = QingTab.HOME },
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Rounded.ChevronLeft, "返回首页", tint = CodaTheme.accent, modifier = Modifier.size(22.dp)) }
+            Text(tab.label, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = CodaTheme.fg)
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
@@ -583,14 +574,14 @@ private fun QingHomeTab(
                     }
                 }
             }
-            // 五入口：下载 / MV / 排行榜 / 歌单广场 / 实验室
+            // 五入口：下载 / MV / 排行榜 / 歌单广场 / 我的（原实验室入口并入我的页）
             item("entries") {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     QingHomeEntry(Icons.Rounded.Download, "下载", Color(0xFF35C759)) { subPage = QingSubPage.DOWNLOADS }
                     QingHomeEntry(Icons.Rounded.Videocam, "MV", Color(0xFFFF4D6D)) { subPage = QingSubPage.MV }
                     QingHomeEntry(Icons.Rounded.EmojiEvents, "排行榜", Color(0xFFFF9500)) { subPage = QingSubPage.CHARTS }
                     QingHomeEntry(Icons.Rounded.QueueMusic, "歌单广场", Color(0xFF2E7CF6)) { subPage = QingSubPage.PLAZA }
-                    QingHomeEntry(Icons.Rounded.Science, "实验室", Color(0xFFAF52DE)) { subPage = QingSubPage.LAB }
+                    QingHomeEntry(Icons.Rounded.Person, "我的", Color(0xFFAF52DE)) { onGoMine() }
                 }
             }
             // 热门 MV：网易云真 MV 数据，点击进视频播放页真播
@@ -734,6 +725,11 @@ private fun QingPlaylistsTab(
     var plSort by remember { mutableIntStateOf(0) } // 0创建时间 1名称 2歌曲数
     var showNew by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
+    var showImport by remember { mutableStateOf(false) }
+    var plFilter by remember { mutableIntStateOf(0) } // 0综合 1自建 2导入 3云端
+    var deleteMode by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val favorites = remember(store.favorites, sort) {
         when (sort) {
             1 -> store.favorites.sortedBy { it.title.lowercase() }
@@ -802,48 +798,113 @@ private fun QingPlaylistsTab(
                 }
             }
             1 -> {
+                val filterLabels = listOf("综合", "自建", "导入", "云端")
+                val all = (store.playlists + store.cloudPlaylists)
+                    .filter { pl ->
+                        when (plFilter) {
+                            1 -> store.playlists.any { it.id == pl.id } && !pl.subtitle.startsWith("导入")
+                            2 -> pl.subtitle.startsWith("导入")
+                            3 -> store.cloudPlaylists.any { it.id == pl.id }
+                            else -> true
+                        }
+                    }
+                    .let { list ->
+                        when (plSort) {
+                            1 -> list.sortedBy { it.name.lowercase() }
+                            2 -> list.sortedByDescending { it.displayTrackCount }
+                            else -> list.sortedByDescending { it.createdAtMs }
+                        }
+                    }
                 item("pl_hdr") {
+                    var filterMenu by remember { mutableStateOf(false) }
+                    var sortMenu by remember { mutableStateOf(false) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        QingSection("我的歌单", "${store.playlists.size + store.cloudPlaylists.size} 个")
+                        Text("我的歌单", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = CodaTheme.fg)
                         Spacer(Modifier.weight(1f))
-                        Row(Modifier.clip(CircleShape).background(CodaTheme.fill)
-                            .clickable { newName = ""; showNew = true }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(Icons.Rounded.Add, null, tint = CodaTheme.accent, modifier = Modifier.size(15.dp))
-                            Text("新建歌单", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = CodaTheme.fg)
+                        Icon(Icons.Rounded.Delete, "删除歌单",
+                            tint = if (deleteMode) Color(0xFFE5484D) else CodaTheme.secondary,
+                            modifier = Modifier.size(22.dp).clickable { deleteMode = !deleteMode })
+                        Spacer(Modifier.width(16.dp))
+                        Box {
+                            Icon(Icons.Rounded.QueueMusic, "排序", tint = CodaTheme.secondary,
+                                modifier = Modifier.size(22.dp).clickable { sortMenu = true })
+                            DropdownMenu(sortMenu, onDismissRequest = { sortMenu = false }) {
+                                listOf("创建时间", "名称", "歌曲数").forEachIndexed { i, label ->
+                                    DropdownMenuItem(text = { Text(label) },
+                                        onClick = { plSort = i; sortMenu = false })
+                                }
+                            }
+                        }
+                        Spacer(Modifier.width(16.dp))
+                        Box {
+                            Row(Modifier.clip(CircleShape).background(CodaTheme.fill)
+                                .clickable { filterMenu = true }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text(filterLabels[plFilter], fontSize = 13.sp, color = CodaTheme.fg)
+                                Icon(Icons.Rounded.KeyboardArrowDown, null, tint = CodaTheme.secondary,
+                                    modifier = Modifier.size(16.dp))
+                            }
+                            DropdownMenu(filterMenu, onDismissRequest = { filterMenu = false }) {
+                                filterLabels.forEachIndexed { i, label ->
+                                    DropdownMenuItem(text = { Text(label) },
+                                        onClick = { plFilter = i; filterMenu = false })
+                                }
+                            }
                         }
                     }
                 }
-                item("pl_sort") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("排序", fontSize = 12.5.sp, color = CodaTheme.secondary)
-                        listOf("创建时间", "名称", "歌曲数").forEachIndexed { i, label ->
-                            Text(label, fontSize = 12.5.sp,
-                                fontWeight = if (plSort == i) FontWeight.Bold else FontWeight.Medium,
-                                color = if (plSort == i) CodaTheme.accent else CodaTheme.secondary,
-                                modifier = Modifier.clip(CircleShape).background(CodaTheme.fill)
-                                    .clickable { plSort = i }.padding(horizontal = 10.dp, vertical = 5.dp))
+                item("pl_btns") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(CodaTheme.accent)
+                            .clickable { newName = ""; showNew = true }.padding(vertical = 12.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Add, null, tint = Color.White, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("新建歌单", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                        }
+                        Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(CodaTheme.fill)
+                            .border(0.5.dp, gradientBorderBrush(CodaTheme.divider), RoundedCornerShape(12.dp))
+                            .clickable { showImport = true }.padding(vertical = 12.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Download, null, tint = CodaTheme.accent, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("导入歌单", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = CodaTheme.fg)
                         }
                     }
                 }
-                val all = (store.playlists + store.cloudPlaylists).let { list ->
-                    when (plSort) {
-                        1 -> list.sortedBy { it.name.lowercase() }
-                        2 -> list.sortedByDescending { it.displayTrackCount }
-                        else -> list.sortedByDescending { it.createdAtMs }
+                item("pl_count") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("全部歌单", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = CodaTheme.fg)
+                        Spacer(Modifier.width(8.dp))
+                        Text("共 ${all.size} 个", fontSize = 12.5.sp, color = CodaTheme.secondary)
+                        if (deleteMode && all.isNotEmpty()) {
+                            Spacer(Modifier.weight(1f))
+                            Text("清空全部", fontSize = 12.5.sp, color = Color(0xFFE5484D),
+                                modifier = Modifier.clickable { confirmClear = true })
+                        }
                     }
                 }
                 if (all.isEmpty()) item("pl_empty") {
-                    Text("暂无歌单，点「新建歌单」创建。", fontSize = 13.5.sp, color = CodaTheme.secondary,
-                        modifier = Modifier.padding(vertical = 20.dp))
+                    Column(Modifier.fillMaxWidth().padding(vertical = 36.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(Icons.Rounded.LibraryMusic, null, tint = CodaTheme.tertiary,
+                            modifier = Modifier.size(56.dp))
+                        Text("${filterLabels[plFilter]}暂无歌单", fontSize = 14.sp, color = CodaTheme.secondary)
+                        Text("导入歌单", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
+                            modifier = Modifier.clip(CircleShape).background(CodaTheme.accent)
+                                .clickable { showImport = true }
+                                .padding(horizontal = 22.dp, vertical = 9.dp))
+                    }
                 }
                 items(all, key = { it.id }) { pl ->
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CodaTheme.surface)
                             .border(0.5.dp, gradientBorderBrush(CodaTheme.divider), RoundedCornerShape(14.dp))
-                            .clickable { onOpenPlaylist(pl) }.padding(12.dp),
+                            .clickable { if (!deleteMode) onOpenPlaylist(pl) }.padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -855,10 +916,13 @@ private fun QingPlaylistsTab(
                             Text(pl.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = CodaTheme.fg,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("${pl.displayTrackCount} 首" +
+                                (if (pl.subtitle.startsWith("导入")) " · " + pl.subtitle.substringBefore(" ·") else "") +
                                 (pl.playCountText?.let { " · ▶ $it" } ?: ""),
                                 fontSize = 12.sp, color = CodaTheme.secondary)
                         }
-                        Icon(Icons.Rounded.ChevronRight, null, tint = CodaTheme.tertiary)
+                        if (deleteMode) Icon(Icons.Rounded.Delete, "删除", tint = Color(0xFFE5484D),
+                            modifier = Modifier.size(22.dp).clickable { store.deletePlaylist(pl.id) })
+                        else Icon(Icons.Rounded.ChevronRight, null, tint = CodaTheme.tertiary)
                     }
                 }
             }
@@ -904,6 +968,138 @@ private fun QingPlaylistsTab(
             dismissButton = { TextButton(onClick = { showNew = false }) { Text("取消", color = CodaTheme.secondary) } },
         )
     }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false }, containerColor = CodaTheme.surface,
+            title = { Text("清空全部歌单？", color = CodaTheme.fg, fontWeight = FontWeight.Bold) },
+            text = { Text("自建与导入歌单将被删除，云端歌单不受影响。", color = CodaTheme.secondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    store.playlists.map { it.id }.forEach { store.deletePlaylist(it) }
+                    confirmClear = false; deleteMode = false
+                }) { Text("清空", color = Color(0xFFE5484D), fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消", color = CodaTheme.secondary) } },
+        )
+    }
+    if (showImport) QingImportPlaylistDialog(
+        onDismiss = { showImport = false },
+        onImported = { imported ->
+            imported.forEach { store.importPlaylist(it.name, it.platform, it.tracks) }
+            showImport = false
+        },
+    )
+}
+
+@Composable
+private fun QingImportPlaylistDialog(
+    onDismiss: () -> Unit,
+    onImported: (List<ImportedPlaylist>) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var tab by remember { mutableIntStateOf(0) }
+    val tabs = listOf("外部平台", "分享码", "青听备份", "LX备份", "MusicFree")
+    var platform by remember { mutableStateOf("auto") }
+    val platforms = listOf(
+        "auto" to "自动识别", "netease" to "小云", "kuwo" to "小窝",
+        "qq" to "小Q", "kugou" to "小狗", "qishui" to "汽水",
+    )
+    var input by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var showGuide by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss, containerColor = CodaTheme.surface,
+        title = { Text("导入歌单", color = CodaTheme.fg, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    tabs.forEachIndexed { i, label ->
+                        Text(label, fontSize = 12.sp,
+                            fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Medium,
+                            color = if (tab == i) Color.White else CodaTheme.fg,
+                            modifier = Modifier.clip(CircleShape)
+                                .background(if (tab == i) CodaTheme.accent else CodaTheme.fill)
+                                .clickable { tab = i; error = null }
+                                .padding(horizontal = 9.dp, vertical = 6.dp))
+                    }
+                }
+                if (tab == 0) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    platforms.forEach { (key, label) ->
+                        Text(label, fontSize = 12.sp,
+                            fontWeight = if (platform == key) FontWeight.Bold else FontWeight.Medium,
+                            color = if (platform == key) CodaTheme.accent else CodaTheme.secondary,
+                            modifier = Modifier.clip(CircleShape).background(CodaTheme.fill)
+                                .clickable { platform = key }
+                                .padding(horizontal = 9.dp, vertical = 5.dp))
+                    }
+                }
+                OutlinedTextField(
+                    input, { input = it },
+                    placeholder = {
+                        Text(when (tab) {
+                            0 -> "粘贴歌单分享链接或 ID"
+                            1 -> "粘贴分享码"
+                            else -> "粘贴备份内容（JSON）"
+                        })
+                    },
+                    minLines = if (tab <= 1) 2 else 4, maxLines = 6,
+                    modifier = Modifier.fillMaxWidth().gradientFieldBorder(),
+                    colors = gradientTextFieldColors(),
+                )
+                error?.let { Text(it, fontSize = 12.5.sp, color = Color(0xFFE5484D)) }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (busy) "导入中…" else "开始导入", fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold, color = Color.White,
+                        modifier = Modifier.clip(CircleShape).background(CodaTheme.accent)
+                            .clickable(enabled = !busy) {
+                                busy = true; error = null
+                                scope.launch {
+                                    runCatching {
+                                        withContext(Dispatchers.IO) {
+                                            when (tab) {
+                                                0 -> listOf(MusicProviderHub.importExternalPlaylist(input, platform))
+                                                1 -> {
+                                                    val link = Regex("https?://\\S+").find(input)?.value ?: input
+                                                    if (parseExternalPlaylistLink(link) != null)
+                                                        listOf(MusicProviderHub.importExternalPlaylist(link, "auto"))
+                                                    else parseBackupPlaylists(input)
+                                                }
+                                                else -> parseBackupPlaylists(input)
+                                            }
+                                        }
+                                    }.onSuccess { onImported(it) }
+                                        .onFailure { error = it.message ?: "导入失败" }
+                                    busy = false
+                                }
+                            }
+                            .padding(horizontal = 20.dp, vertical = 9.dp))
+                    if (busy) CircularProgressIndicator(color = CodaTheme.accent, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.weight(1f))
+                    Text("导入教程", fontSize = 13.sp, color = CodaTheme.accent,
+                        modifier = Modifier.clickable { showGuide = true })
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = CodaTheme.secondary) } },
+    )
+    if (showGuide) AlertDialog(
+        onDismissRequest = { showGuide = false }, containerColor = CodaTheme.surface,
+        title = { Text("导入教程", color = CodaTheme.fg, fontWeight = FontWeight.Bold) },
+        text = {
+            Text(
+                "外部平台：在网易云/QQ音乐/酷狗/酷我打开歌单 → 分享 → 复制链接，粘贴到「外部平台」开始导入（小云=网易云、小窝=酷我、小Q=QQ、小狗=酷狗）。\n\n" +
+                "分享码：粘贴他人分享的歌单码或含链接的分享文本。\n\n" +
+                "青听/LX/MusicFree 备份：在对应应用导出备份，复制备份文件内容粘贴到对应页签导入。",
+                fontSize = 13.sp, color = CodaTheme.secondary,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { showGuide = false }) { Text("知道了", color = CodaTheme.accent, fontWeight = FontWeight.Bold) }
+        },
+    )
 }
 
 @Composable
