@@ -218,14 +218,24 @@ class MusicPlayerController(
                         val d = durMs / 1000.0
                         duration = d
                         val cur = currentTrack
-                        if (cur != null && cur.duration > 75.0 && d in 10.0..65.0 && d < cur.duration * 0.55 && activeEntitlement != MusicEntitlement.PREVIEW) {
+                        // Trial detection: marked previews upgrade too (the
+                        // old guard skipped them), and recommendation
+                        // metadata with no duration / trial-length duration
+                        // no longer disables the upgrade.
+                        val looksTrial = cur != null && d in 10.0..65.0 && when {
+                            cur.duration > 75.0 -> d < cur.duration * 0.55
+                            cur.duration in 20.0..40.0 -> true
+                            cur.duration <= 0.0 -> d in 15.0..45.0
+                            else -> false
+                        }
+                        if (cur != null && looksTrial) {
                             activeEntitlement = MusicEntitlement.PREVIEW
                             val secInt = kotlin.math.round(d).toInt()
                             if (!activeQualityLabel.contains("试听")) {
                                 activeQualityLabel = "$activeQualityLabel · ${secInt}s试听"
                             }
                             currentTrack = cur.copy(qualityLabel = activeQualityLabel, entitlementName = MusicEntitlement.PREVIEW.name)
-                            if (store.settings.autoFallback && previewUpgradedTrackId != cur.id && currentStreamUrl.isNotBlank()) {
+                            if (previewUpgradedTrackId != cur.id && currentStreamUrl.isNotBlank()) {
                                 previewUpgradedTrackId = cur.id
                                 val failedUrl = currentStreamUrl
                                 statusMessage = "检测到 ${secInt}s 试听片段，正在自动换源完整版…"
