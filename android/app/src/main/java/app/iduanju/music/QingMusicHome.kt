@@ -87,7 +87,9 @@ import app.iduanju.ui.components.gradientBorderBrush
 import app.iduanju.ui.components.gradientFieldBorder
 import app.iduanju.ui.components.gradientTextFieldColors
 import app.iduanju.ui.home.rootBottomInset
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
@@ -220,6 +222,9 @@ private fun QingSearchField(value: String, onChange: (String) -> Unit, onSubmit:
     }
 }
 
+/** 搜索线路 chip：青听线路 + 已安装音乐插件 + MusicFree + 洛雪，全部可切换搜索。 */
+private data class QingSearchChip(val id: String, val name: String, val subLabel: String, val bad: Boolean = false)
+
 @Composable
 private fun QingHomeTab(
     pad: androidx.compose.ui.unit.Dp, bottomPad: androidx.compose.ui.unit.Dp,
@@ -296,27 +301,93 @@ private fun QingHomeTab(
     var searchArtists by remember { mutableStateOf<List<QingSearchItem>>(emptyList()) }
     var searchLyrics by remember { mutableStateOf<List<Pair<MusicTrack, String>>>(emptyList()) }
     var searchMvs by remember { mutableStateOf<List<QingSearchItem>>(emptyList()) }
+    var searchNotice by remember { mutableStateOf<String?>(null) }
+    val searchChips = remember(sourceSig) {
+        val ia = IdjApp.instance
+        buildList {
+            qingStore.activeLines().forEach { l ->
+                add(QingSearchChip("qing:${l.id}", l.name, l.platformLabel,
+                    qingStore.statuses[l.id]?.first == QingLineStatus.BAD))
+            }
+            runCatching { ia.plugins.musicPluginsAll("search") }.getOrDefault(emptyList())
+                .forEach { add(QingSearchChip("plugin:${it.id}", it.name, "插件")) }
+            runCatching { ia.musicFreeStore.allPlugins("search") }.getOrDefault(emptyList())
+                .forEach { add(QingSearchChip("mf:${it.id}", it.name, "MusicFree")) }
+            runCatching { ia.lxMusicStore.sources }.getOrDefault(emptyList())
+                .forEach { add(QingSearchChip("lx:${it.id}", it.name, "洛雪")) }
+        }
+    }
+    suspend fun searchChip(chip: QingSearchChip, q: String, cookies: Map<MusicSourceKind, String>): List<MusicTrack> {
+        val ia = IdjApp.instance
+        return runCatching {
+            when {
+                chip.id.startsWith("qing:") -> {
+                    val line = qingStore.activeLines().firstOrNull { "qing:${it.id}" == chip.id }
+                    if (line == null) emptyList() else MusicProviderHub.searchByPlatform(line.platform, q, cookies)
+                }
+                chip.id.startsWith("plugin:") -> PluginMusic(chip.id.removePrefix("plugin:")).search(q, 30)
+                chip.id.startsWith("mf:") -> {
+                    val cfg = ia.musicFreeStore.plugin(chip.id)
+                    if (cfg == null) emptyList() else MusicFreeRuntime.search(cfg, q, 1, 30)
+                }
+                chip.id.startsWith("lx:") -> {
+                    // 洛雪脚本只解析不搜索：按其声明平台走公开搜索，播放仍走洛雪解析。
+                    val cfg = ia.lxMusicStore.sources.firstOrNull { "lx:${it.id}" == chip.id }
+                    val plat = listOf("kw", "wy", "kg", "tx", "mg", "qs")
+                        .firstOrNull { cfg?.sources?.containsKey(it) == true }
+                    if (plat == null) emptyList() else MusicProviderHub.searchByPlatform(plat, q, cookies)
+                }
+                else -> emptyList()
+            }
+        }.getOrDefault(emptyList())
+    }
     fun search() {
         val q = query.trim(); if (q.isEmpty()) return
         scope.launch {
-            searching = true; searched = true
-            val lines = qingStore.activeLines()
-            val line = lines.firstOrNull { it.id == selectedLineId } ?: lines.firstOrNull()
-            if (line != null) selectedLineId = line.id
-            // 线路选中真搜对应平台；无线路才全部音源聚合。
-            results = if (line != null) {
-                runCatching { MusicProviderHub.searchByPlatform(line.platform, q, store.cookieMap()) }
-                    .getOrDefault(emptyList())
-            } else {
-                runCatching {
-                    MusicProviderHub.searchPage(q, 1, 50, store.enabledOnlineSources, store.nasTracks, store.cookieMap())
-                }.getOrNull()?.tracks ?: emptyList()
+            searching = true; searched = true; searchNotice = null
+            val chips = searchChips
+            val line = chips.firstOrNull { it.id == selectedLineId } ?: chips.firstOrNull()
+            // 搜索接口是同步阻塞 HTTP，必须在 IO 线程：此前在主线程执行，
+            // NetworkOnMainThreadException 被 runCatching 吞掉，所有线路恒 0 首
+            // （首页榜单走 suspend+IO 所以能出内容）。各页签并行拉。
+            withContext(Dispatchers.IO) {
+                coroutineScope {
+                    val cookies = store.cookieMap()
+                    val tracksJob = async {
+                        if (line != null) {
+                            // 选中线路优先；空则其余线路并行兜底，自动切到有结果的线路并明示。
+                            val ordered = listOf(line) + chips.filter { it.id != line.id }
+                            val perLine = ordered.map { l ->
+                                async { l to searchChip(l, q, cookies) }
+                            }.map { it.await() }
+                            val hit = perLine.firstOrNull { it.second.isNotEmpty() }
+                            if (hit != null) {
+                                if (hit.first.id != line.id) {
+                                    searchNotice = "${line.name}未搜到，已自动切换${hit.first.name}"
+                                }
+                                selectedLineId = hit.first.id
+                                hit.second
+                            } else {
+                                searchNotice = "全部线路未搜到结果" +
+                                    (MusicProviderHub.lastHttpDiag?.let { "（$it）" } ?: "")
+                                emptyList()
+                            }
+                        } else {
+                            runCatching {
+                                MusicProviderHub.searchPage(q, 1, 50, store.enabledOnlineSources, store.nasTracks, cookies)
+                            }.getOrNull()?.tracks ?: emptyList()
+                        }
+                    }
+                    val plJob = async { runCatching { MusicProviderHub.searchPlaylists(q, 24) }.getOrDefault(emptyList()) }
+                    val alJob = async { runCatching { MusicProviderHub.searchAlbums(q) }.getOrDefault(emptyList()) }
+                    val arJob = async { runCatching { MusicProviderHub.searchArtists(q) }.getOrDefault(emptyList()) }
+                    val lyJob = async { runCatching { MusicProviderHub.searchLyricTracks(q) }.getOrDefault(emptyList()) }
+                    val mvJob = async { runCatching { MusicProviderHub.searchMvs(q) }.getOrDefault(emptyList()) }
+                    results = tracksJob.await()
+                    resultPlaylists = plJob.await(); searchAlbums = alJob.await()
+                    searchArtists = arJob.await(); searchLyrics = lyJob.await(); searchMvs = mvJob.await()
+                }
             }
-            resultPlaylists = runCatching { MusicProviderHub.searchPlaylists(q, 24) }.getOrDefault(emptyList())
-            searchAlbums = runCatching { MusicProviderHub.searchAlbums(q) }.getOrDefault(emptyList())
-            searchArtists = runCatching { MusicProviderHub.searchArtists(q) }.getOrDefault(emptyList())
-            searchLyrics = runCatching { MusicProviderHub.searchLyricTracks(q) }.getOrDefault(emptyList())
-            searchMvs = runCatching { MusicProviderHub.searchMvs(q) }.getOrDefault(emptyList())
             searching = false
         }
     }
@@ -326,7 +397,8 @@ private fun QingHomeTab(
         contentPadding = PaddingValues(start = pad, end = pad, top = 12.dp, bottom = bottomPad),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        item("search") {
+        // 只保留一个搜索栏：未搜索时首页搜索框，搜索后只剩青听式顶栏，不叠加。
+        if (!searched) item("search") {
             QingSearchField(query, { query = it; if (it.isBlank()) { searched = false; results = emptyList() } },
                 ::search, searching)
         }
@@ -340,8 +412,7 @@ private fun QingHomeTab(
                     searching = searching,
                     tab = searchTab,
                     onTab = { searchTab = it },
-                    lines = qingStore.activeLines(),
-                    lineStatuses = qingStore.statuses,
+                    chips = searchChips,
                     selectedLineId = selectedLineId,
                     onSelectLine = { selectedLineId = it; search() },
                     tracks = results,
@@ -352,6 +423,7 @@ private fun QingHomeTab(
                     mvs = searchMvs,
                     onPlay = onPlay,
                     onOpenPlaylist = onOpenPlaylist,
+                    notice = searchNotice,
                     onSearchKeyword = { kw -> query = kw; searchTab = 0; search() },
                 )
             }
@@ -834,8 +906,7 @@ private fun QingSearchPage(
     searching: Boolean,
     tab: Int,
     onTab: (Int) -> Unit,
-    lines: List<QingLine>,
-    lineStatuses: Map<String, Pair<QingLineStatus, String>>,
+    chips: List<QingSearchChip>,
     selectedLineId: String?,
     onSelectLine: (String) -> Unit,
     tracks: List<MusicTrack>,
@@ -846,13 +917,14 @@ private fun QingSearchPage(
     mvs: List<QingSearchItem>,
     onPlay: (MusicTrack, List<MusicTrack>) -> Unit,
     onOpenPlaylist: (MusicPlaylist) -> Unit,
+    notice: String? = null,
     onSearchKeyword: (String) -> Unit,
 ) {
     val store = IdjApp.instance.musicStore
     val focus = LocalFocusManager.current
     val tabs = listOf("单曲", "专辑", "歌手", "歌单", "歌词", "MV")
     var modeMenu by remember { mutableStateOf(false) }
-    val selectedLine = lines.firstOrNull { it.id == selectedLineId } ?: lines.firstOrNull()
+    val selectedLine = chips.firstOrNull { it.id == selectedLineId } ?: chips.firstOrNull()
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // 顶栏：返回 + 综合下拉 + 关键词 + 清除 + 搜索钮
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -926,11 +998,11 @@ private fun QingSearchPage(
                 Modifier.size(16.dp), color = CodaTheme.accent, strokeWidth = 2.dp)
         }
         // 线路 chips：选中高亮，异常红点；切换真搜对应平台
-        if (lines.isNotEmpty()) {
+        if (chips.isNotEmpty()) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(lines, key = { it.id }) { line ->
+                items(chips, key = { it.id }) { line ->
                     val selected = line.id == selectedLine?.id
-                    val bad = lineStatuses[line.id]?.first == QingLineStatus.BAD
+                    val bad = line.bad
                     Row(
                         Modifier.clip(CircleShape)
                             .background(if (selected) CodaTheme.accent else CodaTheme.fill)
@@ -962,10 +1034,13 @@ private fun QingSearchPage(
                     }
                     Text("已加载 ${tracks.size} 首", fontSize = 12.5.sp, color = CodaTheme.secondary)
                     selectedLine?.let {
-                        Text(it.platformLabel, fontSize = 12.5.sp, color = CodaTheme.tertiary)
+                        Text(it.subLabel, fontSize = 12.5.sp, color = CodaTheme.tertiary)
                     }
                 }
-                if (tracks.isEmpty() && !searching) {
+                if (notice != null && !searching) {
+                    Text(notice, fontSize = 13.sp, color = CodaTheme.accent)
+                }
+                if (tracks.isEmpty() && !searching && notice == null) {
                     Text("该线路未搜到结果，换条线路试试。", fontSize = 13.5.sp, color = CodaTheme.secondary)
                 }
                 tracks.forEachIndexed { i, t ->

@@ -365,8 +365,21 @@ internal fun MusicProviderHub.searchKuwoTracks(query: String): List<MusicTrack> 
     val url = "https://search.kuwo.cn/r.s?client=kt&all=${enc(query)}&pn=0&rn=30" +
         "&uid=794762570&ver=kwplayer_ar_9.2.2.1&vipver=1&show_copyright_off=1&newver=1" +
         "&ft=music&cluster=0&strategy=2012&encoding=utf8&rformat=json&vermerge=1&mobi=1"
-    val json = getJson(url, mapOf("User-Agent" to UA)) ?: return emptyList()
-    val list = json.optJSONArray("abslist") ?: return emptyList()
+    var json = getJson(url, mapOf("User-Agent" to UA, "Referer" to "https://www.kuwo.cn/"))
+    if (json?.optJSONArray("abslist") == null) {
+        // 备接口：web_2013 参数组（返回单引号伪 JSON，统一转双引号再解析）。
+        val alt = "https://search.kuwo.cn/r.s?all=${enc(query)}&ft=music&itemset=web_2013" +
+            "&client=kt&pn=0&rn=30&rformat=json&encoding=utf8"
+        json = runCatching {
+            val req = Request.Builder().url(alt).header("User-Agent", UA)
+                .header("Referer", "https://www.kuwo.cn/").build()
+            directClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) { lastHttpDiag = "search.kuwo.cn HTTP ${resp.code}"; null }
+                else org.json.JSONObject(resp.body?.string().orEmpty().replace('\'', '"'))
+            }
+        }.onFailure { lastHttpDiag = "search.kuwo.cn ${it.javaClass.simpleName}" }.getOrNull()
+    }
+    val list = json?.optJSONArray("abslist") ?: return emptyList()
     return buildList {
         for (i in 0 until list.length()) {
             val it = list.optJSONObject(i) ?: continue

@@ -437,26 +437,28 @@ internal fun MusicProviderHub.normalize(s: String): String =
 internal fun MusicProviderHub.getJson(url: String, headers: Map<String, String>): JSONObject? {
     val b = Request.Builder().url(url)
     headers.forEach { (k, v) -> b.header(k, v) }
+    val host = runCatching { java.net.URI(url).host }.getOrNull().orEmpty()
     return runCatching {
         client.newCall(b.build()).execute().use { resp ->
-            if (!resp.isSuccessful) return null
+            if (!resp.isSuccessful) { lastHttpDiag = "$host HTTP ${resp.code}"; return null }
             val body = resp.body?.string().orEmpty()
-            if (body.isBlank()) null else JSONObject(body)
+            if (body.isBlank()) { lastHttpDiag = "$host 空响应"; null } else JSONObject(body)
         }
-    }.getOrNull()
+    }.onFailure { lastHttpDiag = "$host ${it.javaClass.simpleName}" }.getOrNull()
 }
 
 internal fun MusicProviderHub.postJson(url: String, jsonBody: String, headers: Map<String, String>): JSONObject? {
     val b = Request.Builder().url(url)
         .post(jsonBody.toRequestBody("application/json; charset=utf-8".toMediaType()))
     headers.forEach { (k, v) -> b.header(k, v) }
+    val host = runCatching { java.net.URI(url).host }.getOrNull().orEmpty()
     return runCatching {
         client.newCall(b.build()).execute().use { resp ->
-            if (!resp.isSuccessful) return null
+            if (!resp.isSuccessful) { lastHttpDiag = "$host HTTP ${resp.code}"; return null }
             val body = resp.body?.string().orEmpty()
-            if (body.isBlank()) null else JSONObject(body)
+            if (body.isBlank()) { lastHttpDiag = "$host 空响应"; null } else JSONObject(body)
         }
-    }.getOrNull()
+    }.onFailure { lastHttpDiag = "$host ${it.javaClass.simpleName}" }.getOrNull()
 }
 
 internal fun MusicProviderHub.parseJoinedNames(arr: JSONArray?, key: String): String {

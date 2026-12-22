@@ -54,6 +54,9 @@ object MusicProviderHub {
 
     internal val client = directClient
 
+    /** 最近一次公共 HTTP 失败阶段（host+状态码/异常），搜索空结果时明示，不再静默吞。 */
+    @Volatile internal var lastHttpDiag: String? = null
+
     internal val noRedirectClient = OkHttpClient.Builder()
         .proxy(Proxy.NO_PROXY)
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -1177,7 +1180,7 @@ object MusicProviderHub {
 
 
     internal fun searchKugou(query: String): List<MusicTrack> {
-        val url = "http://mobilecdn.kugou.com/api/v3/search/song?format=json&keyword=${enc(query)}&page=1&pagesize=15&showtype=1"
+        val url = "https://mobileservice.kugou.com/api/v3/search/song?format=json&keyword=${enc(query)}&page=1&pagesize=15&showtype=1"
         val json = getJson(url, mapOf("User-Agent" to UA)) ?: return emptyList()
         val list = json.optJSONObject("data")?.optJSONArray("info") ?: return emptyList()
         return buildList {
