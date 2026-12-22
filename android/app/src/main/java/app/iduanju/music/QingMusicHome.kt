@@ -35,6 +35,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Cloud
@@ -104,8 +105,11 @@ fun MusicHomePage(isRootTab: Boolean = true, onBack: () -> Unit = {}) {
     val go = LocalNavigate.current
     val metrics = LocalLayoutMetrics.current
     val pad = if (metrics.useRail) 24.dp else 18.dp
-    val bottomPad = (if (isRootTab) rootBottomInset() else 24.dp) +
-        if (player.hasActiveSession) 74.dp else 16.dp
+    // 音乐模块无自己的底栏：右下悬浮按钮竖向展开四页，悬浮在主底栏+
+    // 迷你播放条上方；内容底部留白避开主栏/迷你条/悬浮按钮。
+    val chromeInset = if (isRootTab) rootBottomInset() +
+        (if (player.hasActiveSession) 66.dp else 0.dp) else 16.dp
+    val bottomPad = chromeInset + 16.dp
     var tab by remember { mutableStateOf(QingTab.HOME) }
     var playlistSegment by remember { mutableIntStateOf(0) }
 
@@ -130,6 +134,29 @@ fun MusicHomePage(isRootTab: Boolean = true, onBack: () -> Unit = {}) {
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Rounded.Settings, "我的", tint = CodaTheme.accent, modifier = Modifier.size(18.dp)) }
         }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            QingTab.entries.forEach { t ->
+                val selected = tab == t
+                Row(
+                    Modifier.clip(CircleShape)
+                        .background(if (selected) CodaTheme.accent else CodaTheme.fill)
+                        .border(0.5.dp, gradientBorderBrush(CodaTheme.divider), CircleShape)
+                        .clickable { tab = t }
+                        .padding(horizontal = 13.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(t.icon, t.label,
+                        tint = if (selected) androidx.compose.ui.graphics.Color.White else CodaTheme.accent,
+                        modifier = Modifier.size(16.dp))
+                    Text(t.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                        color = if (selected) androidx.compose.ui.graphics.Color.White else CodaTheme.fg)
+                }
+            }
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
                 QingTab.HOME -> QingHomeTab(pad, bottomPad,
@@ -148,28 +175,6 @@ fun MusicHomePage(isRootTab: Boolean = true, onBack: () -> Unit = {}) {
                     onOpenSettings = { go("music/settings") },
                     onGoLocal = { tab = QingTab.LOCAL },
                     onGoPlaylists = { seg -> playlistSegment = seg; tab = QingTab.PLAYLISTS })
-            }
-        }
-        // 青听式底栏：首页 / 歌单 / 本地 / 我的（迷你播放条在底栏上方全局悬浮）
-        Row(
-            Modifier.fillMaxWidth().background(CodaTheme.surface)
-                .border(0.5.dp, gradientBorderBrush(CodaTheme.divider), androidx.compose.ui.graphics.RectangleShape)
-                .padding(horizontal = pad, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceAround,
-        ) {
-            QingTab.entries.forEach { t ->
-                val selected = tab == t
-                Column(
-                    Modifier.clip(RoundedCornerShape(12.dp)).clickable { tab = t }
-                        .padding(horizontal = 18.dp, vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Icon(t.icon, null, tint = if (selected) CodaTheme.accent else CodaTheme.secondary,
-                        modifier = Modifier.size(22.dp))
-                    Text(t.label, fontSize = 11.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) CodaTheme.accent else CodaTheme.secondary)
-                }
             }
         }
     }
@@ -664,8 +669,8 @@ private fun QingMineTab(
         item("mine_source") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 QingSection("音源", "全部音源默认全选中，一起解析")
-                QingEntry(Icons.Rounded.Add, "导入音源配置",
-                    "洛雪 ${lx.sources.size} 个 · MusicFree ${mf.enabledPlugins().size} 个 · NAS ${store.nasConfigs.size} 个",
+                QingEntry(Icons.Rounded.Add, "音源管理",
+                    "青听音源优先 · 洛雪 ${lx.sources.size} 个 · MusicFree ${mf.enabledPlugins().size} 个 · NAS ${store.nasConfigs.size} 个",
                     onOpenSettings)
                 QingEntry(Icons.Rounded.Person, "账号与设置", "登录、音质、歌词、备份", onOpenSettings)
             }

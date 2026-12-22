@@ -1300,6 +1300,35 @@ object MusicProviderHub {
         for ((idx, cfg) in lxSources.withIndex()) {
             jobs += (idx * 150L) to { LXMusicRuntime.resolveFromSource(cfg, track, preferredQuality, requireEnabled = false) }
         }
+        // QingMusic lines (built-in, priority): config carries no API
+        // address, so each line delegates to the same-platform plugin or
+        // an LX script declaring that platform, in installed/routing
+        // order, direct-resolve-and-play in the fast lane.
+        val qingLines = runCatching { QingSourceStore.get(ia).activeLines() }.getOrDefault(emptyList())
+        for ((idx, line) in qingLines.withIndex()) {
+            jobs += (idx * 100L) to {
+                var res: ResolvedAudio? = null
+                val kind = line.kind
+                if (kind != null) {
+                    val rec = ia.plugins.musicPluginsAll("search")
+                        .firstOrNull { MusicSourceKind.fromPluginId(it.id) == kind && it.id != track.pluginId }
+                    if (rec != null) {
+                        val prov = PluginMusic(rec.id)
+                        val hits = runCatching { prov.search("${track.title} ${track.primaryArtistName}", 6) }
+                            .getOrDefault(emptyList())
+                        val match = bestMatch(track, hits)
+                        if (match != null) res = runCatching { prov.play(match, preferredQuality) }.getOrNull()
+                    }
+                }
+                if (res == null) {
+                    val lxCfg = lxSources.firstOrNull { it.sources.containsKey(line.platform) }
+                    if (lxCfg != null) {
+                        res = LXMusicRuntime.resolveFromSource(lxCfg, track, preferredQuality, requireEnabled = false)
+                    }
+                }
+                res?.copy(qualityLabel = "${line.name} · ${res.qualityLabel}")
+            }
+        }
         // Personal NAS match (always full).
         jobs += 0L to {
             bestMatch(track, nasTracks)?.takeIf { !it.streamURL.isNullOrBlank() }?.let { match ->
