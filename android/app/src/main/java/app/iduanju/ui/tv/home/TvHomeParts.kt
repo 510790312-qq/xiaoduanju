@@ -29,6 +29,7 @@ import app.iduanju.ui.tv.focus.LocalTvClipId
 import app.iduanju.ui.tv.focus.LocalTvRegistry
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -110,14 +111,11 @@ internal fun HomeTopBar(context: TvHomeContext, state: TvHomeState, hasHero: Boo
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvDimens.spaceMd)) {
         // PC 端同款左上角品牌标
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(
-                Modifier
-                    .size(26.dp)
-                    .background(Brush.horizontalGradient(listOf(c.accent, Color(0xFFA8DF28))), RoundedCornerShape(8.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("i", color = c.onAccent, fontSize = TvDimens.textBody, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic)
-            }
+            androidx.compose.foundation.Image(
+                painter = androidx.compose.ui.res.painterResource(app.iduanju.R.mipmap.ic_launcher),
+                contentDescription = "X短剧",
+                modifier = Modifier.size(26.dp).clip(RoundedCornerShape(8.dp)),
+            )
             Text("X短剧", color = c.text, fontSize = TvDimens.textTitle, fontWeight = FontWeight.ExtraBold)
         }
         Spacer(Modifier.width(4.dp))

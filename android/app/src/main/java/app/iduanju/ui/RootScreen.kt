@@ -185,7 +185,7 @@ fun RootScreen(initialRoute: String? = null) {
             )
         }
         val musicPlayer = app.iduanju.IdjApp.instance.musicPlayer
-        val showChromeNav = atRoot && !((route == "home" || route == "novel") && novelImmersive)
+        val showChromeNav = atRoot && !((route == "home" || route == "novel") && novelImmersive) && !app.iduanju.music.MvFullscreenState.active.value
         val navItems = remember(tabKeys, bottomTabLabels) {
             tabKeys.map<String, Pair<String, @Composable (Boolean) -> Unit>> { key ->
                 val label = app.iduanju.data.BottomTabPrefs.displayLabel(bottomTabLabels, key)
@@ -634,7 +634,7 @@ fun RootScreen(initialRoute: String? = null) {
                         )
                     }
 
-                    val showGlobalMiniBar = musicPlayer.shouldShowGlobalMiniBar && !(route == "home" && novelImmersive) && !fullMusicVisible
+                    val showGlobalMiniBar = musicPlayer.shouldShowGlobalMiniBar && !(route == "home" && novelImmersive) && !fullMusicVisible && !app.iduanju.music.MvFullscreenState.active.value
                     val miniPlayerEnter = fadeIn(tween(if (reduceMotion) Motion.REDUCED_FADE else Motion.SHORT, easing = Motion.ContinuityEase))
                     val miniPlayerExit = Motion.outgoingFade(Motion.EXPAND_FULL, reduceMotion)
                     Column(

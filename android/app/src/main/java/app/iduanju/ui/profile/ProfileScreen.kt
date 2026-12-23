@@ -237,7 +237,7 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
             ) {
                 if (!backupBusy) {
                     val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
-                    exportBackupLauncher.launch("X短剧备份-$stamp.${AppBackup.FILE_EXTENSION}")
+                    exportBackupLauncher.launch("Xduanji 备份-$stamp.${AppBackup.FILE_EXTENSION}")
                 }
             }
             RowDivider()

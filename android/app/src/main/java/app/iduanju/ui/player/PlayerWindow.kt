@@ -48,7 +48,12 @@ internal fun defaultAppOrientation(smallestScreenWidthDp: Int): Int =
 internal fun defaultAppOrientation(activity: Activity?): Int =
     defaultAppOrientation(activity?.resources?.configuration?.smallestScreenWidthDp ?: 0)
 
-internal fun isPlayerWindowActive(): Boolean = windowOwner != null
+internal fun isPlayerWindowActive(): Boolean = windowOwner != null || externalWindowOwners > 0
+
+// MV 等非主播放器视频页占窗口计数：占住期间 MainActivity 不把方向拉回默认竖屏。
+private var externalWindowOwners = 0
+internal fun claimExternalPlayerWindow() { externalWindowOwners++ }
+internal fun releaseExternalPlayerWindow() { if (externalWindowOwners > 0) externalWindowOwners-- }
 
 /**
  * Pure orientation resolver for player playback:
