@@ -53,6 +53,12 @@ import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
@@ -1531,11 +1537,16 @@ private fun CodaMoreMenuButton(
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             listOf(
-                "download" to "下载", "desktop" to "桌面歌词", "timer" to "定时",
-                "comments" to "评论", "addPlaylist" to "加入歌单", "settings" to "播放器设置",
-            ).forEach { (act, label) ->
+                Triple("download", "下载", Icons.Rounded.Download),
+                Triple("desktop", "桌面歌词", Icons.Rounded.Subtitles),
+                Triple("timer", "定时", Icons.Rounded.Timer),
+                Triple("comments", "评论", Icons.Rounded.ChatBubbleOutline),
+                Triple("addPlaylist", "加入歌单", Icons.Rounded.PlaylistAdd),
+                Triple("settings", "播放器设置", Icons.Rounded.Settings),
+            ).forEach { (act, label, icon) ->
                 DropdownMenuItem(
                     text = { Text(label) },
+                    leadingIcon = { Icon(icon, null, Modifier.size(18.dp)) },
                     onClick = { expanded = false; onMenuAction(act) },
                 )
             }
