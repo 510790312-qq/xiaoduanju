@@ -28,10 +28,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -130,15 +129,8 @@ private fun MineWorkbenchHeader(subTab: Int, pluginCount: Int, onSelect: (Int) -
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(TvDimens.spaceMd),
     ) {
-        // 品牌标识
-        Box(
-            Modifier
-                .size(28.dp)
-                .background(Brush.horizontalGradient(listOf(c.accent, Color(0xFFA8DF28))), RoundedCornerShape(8.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text("i", color = c.onAccent, fontSize = TvDimens.textBody, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic)
-        }
+        // 品牌标识：软件 logo（不用旧渐变「i」）
+        app.iduanju.ui.components.AppLogoImage(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)))
 
         // PC 端同款顶部分段胶囊 Tab
         TvChipRow(Modifier.weight(1f)) {
@@ -464,7 +456,7 @@ private fun SyncBackupCard(actions: MineActions, backup: MineBackupActions) {
         TvGroupHeader("多端同步与数据迁移")
         TvListGroup(Modifier.fillMaxWidth()) {
             TvListRow("mine:row:webdav", "WebDAV 多端同步", actions.onWebdav, icon = TvIcon.CloudUpload, subtitle = "iOS / Android / PC 双向合并进度、收藏与已装插件", trailing = { TextTrailing(IdjApp.instance.webdav.statusBadge ?: "未配置") })
-            TvListRow("mine:row:export", "导出完整备份（.idjbackup）", backup.export, icon = TvIcon.File, subtitle = "打包观看进度、收藏与删除记录")
+            TvListRow("mine:row:export", "导出完整备份（.xdjbackup）", backup.export, icon = TvIcon.File, subtitle = "打包观看进度、收藏与删除记录")
             TvListRow("mine:row:restore", "从备份文件恢复", backup.restore, icon = TvIcon.Restore, subtitle = "智能合并导入，不覆盖本机更新的观看进度")
         }
     }

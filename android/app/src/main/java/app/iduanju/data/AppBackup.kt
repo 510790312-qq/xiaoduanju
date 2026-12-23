@@ -57,7 +57,7 @@ import java.util.zip.Inflater
 
 
 /**
- * Full-fidelity local backup & smart-merge restore (`.idjbackup`).
+ * Full-fidelity local backup & smart-merge restore (`.xdjbackup`, legacy `.idjbackup` import compatible).
  *
  * Binary framing (`IDJB\x01` + raw deflate RFC 1951) and JSON schema are 100% compatible with iOS `AppBackup.swift`,
  * including the `portable` cross-platform payload so iOS <-> Android WebDAV sync merges watch progress, favorites,
@@ -65,7 +65,8 @@ import java.util.zip.Inflater
  * Legacy backups may still carry tgChannels / stv.tg.* keys: restore ignores them (module removed).
  */
 object AppBackup {
-    const val FILE_EXTENSION = "idjbackup"
+    const val FILE_EXTENSION = "xdjbackup"
+    const val LEGACY_FILE_EXTENSION = "idjbackup"
     const val MAGIC_STRING = "idjbackup-v1"
     private val BINARY_HEADER = byteArrayOf(0x49, 0x44, 0x4A, 0x42, 0x01) // "IDJB" + v1
 
@@ -173,10 +174,10 @@ object AppBackup {
     }
 
     internal fun parseArchive(rawData: ByteArray): JSONObject {
-        if (!isBackupData(rawData)) throw BackupException("不是有效的 X短剧 备份文件（.idjbackup）")
+        if (!isBackupData(rawData)) throw BackupException("不是有效的 X短剧 备份文件（.xdjbackup）")
         val obj = runCatching { JSONObject(String(decodeArchive(rawData), Charsets.UTF_8)) }.getOrNull()
             ?: throw BackupException("备份文件已损坏或版本不受支持")
-        if (obj.optString("magic") != MAGIC_STRING) throw BackupException("不是有效的 X短剧 备份文件（.idjbackup）")
+        if (obj.optString("magic") != MAGIC_STRING) throw BackupException("不是有效的 X短剧 备份文件（.xdjbackup）")
         return obj
     }
 

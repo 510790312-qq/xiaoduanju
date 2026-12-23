@@ -88,7 +88,7 @@ internal fun rememberMineBackupActions(): MineBackupActions {
         }
     }
     return MineBackupActions(
-        export = { launchPicker { export.launch("Xduanji 备份-${System.currentTimeMillis()}.idjbackup") } },
+        export = { launchPicker { export.launch("Xduanji 备份-${System.currentTimeMillis()}.${app.iduanju.data.AppBackup.FILE_EXTENSION}") } },
         restore = { launchPicker { restore.launch(arrayOf("*/*")) } },
     )
 }

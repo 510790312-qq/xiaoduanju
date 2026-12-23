@@ -231,7 +231,7 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
             ) { go("webdav") }
             RowDivider()
             LinkRow(
-                if (backupBusy) "正在处理备份…" else "导出完整备份（.idjbackup）",
+                if (backupBusy) "正在处理备份…" else "导出完整备份（.xdjbackup）",
                 ProfileIcons.backup,
                 sub = "无损打包插件、采集站、TVBox、进度、收藏与书源",
             ) {
