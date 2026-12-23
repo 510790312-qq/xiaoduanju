@@ -358,7 +358,7 @@ internal fun MusicProviderHub.resolvePublicQQCross(
 
 data class QingSearchItem(
     val id: String, val title: String, val subtitle: String,
-    val coverURL: String = "", val extra: String = "",
+    val coverURL: String = "", val extra: String = "", val playCount: String = "",
 )
 
 internal fun MusicProviderHub.searchKuwoTracks(query: String): List<MusicTrack> {
@@ -582,6 +582,13 @@ internal fun MusicProviderHub.searchLyricTracks(query: String): List<Pair<MusicT
     }
 }
 
+internal fun formatMvPlayCount(count: Long): String = when {
+    count >= 100_000_000L -> "%.1f亿".format(count / 100_000_000.0)
+    count >= 10_000L -> "${count / 10_000L}万"
+    count > 0L -> "$count"
+    else -> ""
+}
+
 internal fun MusicProviderHub.searchMvs(query: String): List<QingSearchItem> {
     val arr = netEaseCloudSearch(query, 1004)?.optJSONArray("mvs") ?: return emptyList()
     return buildList {
@@ -594,6 +601,7 @@ internal fun MusicProviderHub.searchMvs(query: String): List<QingSearchItem> {
                 subtitle = m.optString("artistName"),
                 coverURL = secureHttps(m.optString("cover")),
                 extra = if (dur > 0) "%d:%02d".format((dur / 60).toInt(), (dur % 60).toInt()) else "",
+                playCount = formatMvPlayCount(m.optLong("playCount", 0L)),
             ))
         }
     }
@@ -644,6 +652,16 @@ internal fun parseExternalPlaylistLink(input: String): Pair<String, String>? {
         s.contains("kuwo.cn") ->
             (find("""playlist_detail/(\d+)""") ?: find("""[?&]pid=(\d+)""") ?: find("""[?&]id=(\d+)"""))
                 ?.let { "kuwo" to it }
+        s.contains("qishui.douyin.com") || s.contains("music.douyin.com") ||
+            s.contains("luna.douyin.com") || s.contains("汽水") -> {
+            val url = Regex("""https?://[^\s，。；;、）)】》"'<>]+""").find(s)?.value?.trimEnd('.', ',')
+            val pid = find("""playlist_id=(\d{5,})""") ?: find("""playlist/(\d{5,})""")
+            when {
+                pid != null -> "qishui" to pid
+                url != null && (url.contains("douyin.com")) -> "qishui" to url
+                else -> null
+            }
+        }
         s.all { it.isDigit() } && s.length >= 5 -> "netease" to s
         else -> null
     }
@@ -656,14 +674,13 @@ internal fun MusicProviderHub.importExternalPlaylist(input: String, platformHint
     val parsed = parseExternalPlaylistLink(input)
     val platform: String
     val id: String
-    if (platformHint != "auto" && platformHint != "qishui") {
+    if (platformHint != "auto") {
         platform = platformHint
         id = parsed?.second ?: input.trim().takeIf { it.isNotEmpty() }
             ?: error("请粘贴歌单链接或 ID")
     } else if (parsed != null) {
         platform = parsed.first; id = parsed.second
-    } else error("无法识别歌单链接，请粘贴网易云/QQ/酷狗/酷我歌单分享链接")
-    if (platform == "qishui") error("汽水歌单暂不支持链接导入，请用分享码或备份导入")
+    } else error("无法识别歌单链接，请粘贴网易云/QQ/酷狗/酷我/汽水歌单分享链接")
     val (label, tracks, name) = when (platform) {
         "netease" -> {
             val t = runCatching { fetchNetEasePlaylistTracks(id, null) }.getOrDefault(emptyList())
@@ -682,10 +699,71 @@ internal fun MusicProviderHub.importExternalPlaylist(input: String, platformHint
         "qq" -> Triple("QQ音乐", runCatching { fetchQQPlaylistTracks(id, null) }.getOrDefault(emptyList()), "QQ音乐导入歌单")
         "kugou" -> Triple("酷狗", runCatching { fetchKugouPlaylistTracks(id, null) }.getOrDefault(emptyList()), "酷狗导入歌单")
         "kuwo" -> Triple("酷我", runCatching { fetchKuwoPlaylistTracks(id) }.getOrDefault(emptyList()), "酷我导入歌单")
+        "qishui" -> fetchQishuiPlaylistImport(id)
         else -> error("不支持的平台：$platform")
     }
     if (tracks.isEmpty()) error("$label 歌单拉取为空（链接可能失效或歌单不公开）")
     return ImportedPlaylist(name, label, tracks)
+}
+
+/** 汽水分享短链解析：跟随跳转/落地页找 playlist_id，再拉歌单详情。失败抛带阶段异常。 */
+internal fun MusicProviderHub.resolveQishuiPlaylistId(input: String): String {
+    val raw = input.trim()
+    if (raw.all { it.isDigit() } && raw.length >= 5) return raw
+    fun findId(text: String): String? =
+        Regex("""playlist_id[=:"'\s]+(\d{5,})""").find(text)?.groupValues?.getOrNull(1)
+            ?: Regex("""playlist/(\d{5,})""").find(text)?.groupValues?.getOrNull(1)
+            ?: Regex("""[?&]id=(\d{5,})""").find(text)?.groupValues?.getOrNull(1)
+    findId(raw)?.let { return it }
+    var url = Regex("""https?://[^\s，。；;、）)】》"'<>]+""").find(raw)?.value
+        ?: error("汽水导入：分享文本里没找到链接，请粘贴完整分享内容")
+    repeat(8) {
+        val req = okhttp3.Request.Builder().url(url)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36")
+            .build()
+        val (code, location, body) = runCatching {
+            noRedirectClient.newCall(req).execute().use { resp ->
+                Triple(resp.code, resp.header("Location"), resp.body?.string().orEmpty())
+            }
+        }.getOrElse { e -> error("汽水短链解析失败（${e.javaClass.simpleName}），检查网络后重试") }
+        findId(url)?.let { return it }
+        if (code in 300..399 && !location.isNullOrBlank()) {
+            findId(location)?.let { return it }
+            url = java.net.URI(url).resolve(location).toString()
+            return@repeat
+        }
+        if (code !in 200..299) error("汽水短链解析失败（HTTP $code），链接可能已失效")
+        findId(body)?.let { return it }
+        // 落地页 JSON 里 playlist 对象 id
+        Regex(""""playlist"\s*:\s*\{[^}]{0,400}?"id"\s*:\s*"?(\d{5,})""")
+            .find(body)?.groupValues?.getOrNull(1)?.let { return it }
+        error("汽水短链已打开但没找到歌单编号，可能不是歌单分享或需登录查看")
+    }
+    error("汽水短链跳转次数过多，链接可能已失效")
+}
+
+internal fun MusicProviderHub.fetchQishuiPlaylistImport(input: String): Triple<String, List<MusicTrack>, String> {
+    val pid = resolveQishuiPlaylistId(input)
+    val detail = postJson(
+        "https://beta-luna.douyin.com/luna/playlist/detail",
+        org.json.JSONObject().apply { put("playlist_id", pid); put("count", 200) }.toString(),
+        mapOf("User-Agent" to "Luna/19.1.0 Android"),
+    ) ?: error("汽水歌单拉取失败（${lastHttpDiag ?: "接口无响应"}），歌单可能不公开")
+    val mres = detail.optJSONArray("media_resources")
+        ?: detail.optJSONObject("playlist")?.optJSONArray("media_resources")
+    val tracks = buildList {
+        if (mres != null) for (k in 0 until mres.length()) {
+            val item = mres.optJSONObject(k) ?: continue
+            val ent = item.optJSONObject("entity")
+            val tr = ent?.optJSONObject("track_wrapper")?.optJSONObject("track")
+                ?: ent?.optJSONObject("track") ?: item.optJSONObject("track") ?: continue
+            parseQishuiTrack(tr)?.let(::add)
+        }
+    }
+    val name = detail.optJSONObject("playlist")?.optString("title")?.takeIf { it.isNotBlank() }
+        ?: detail.optString("title").takeIf { it.isNotBlank() }
+        ?: "汽水导入歌单"
+    return Triple("汽水", tracks, name)
 }
 
 internal fun MusicProviderHub.fetchKuwoPlaylistTracks(pid: String): List<MusicTrack> {

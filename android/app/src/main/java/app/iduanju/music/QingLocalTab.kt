@@ -79,6 +79,23 @@ import java.util.concurrent.TimeUnit
 internal fun musicDownloadDir(ctx: Context): File =
     File(ctx.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: ctx.filesDir, "Xduanju").apply { mkdirs() }
 
+/** X短剧歌单备份默认地址：应用外部目录 backup/歌单备份.json（免权限可读），兼容公共 Download/X短剧/歌单备份.json。 */
+internal fun xduanjuPlaylistBackupFile(ctx: Context): File =
+    File(File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "backup").apply { mkdirs() }, "歌单备份.json")
+
+internal fun readDefaultPlaylistBackup(ctx: Context): String {
+    val primary = xduanjuPlaylistBackupFile(ctx)
+    val candidates = listOf(
+        primary,
+        File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "X短剧/歌单备份.json"),
+        File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Xduanju/歌单备份.json"),
+    )
+    val found = candidates.firstOrNull { it.isFile && it.length() > 0 }
+        ?: error("默认备份地址没有文件：${primary.absolutePath}，请把备份文件放这里，或粘贴备份内容导入")
+    return runCatching { found.readText(Charsets.UTF_8) }
+        .getOrElse { error("读取默认备份失败（${found.name}）：${it.message ?: it.javaClass.simpleName}") }
+}
+
 private val AUDIO_EXTS = setOf("mp3", "flac", "m4a", "aac", "ogg", "opus", "wav", "ape", "wma", "aiff")
 
 private fun localTrack(id: String, title: String, artist: String, album: String, durationSec: Double, uri: String, label: String) =

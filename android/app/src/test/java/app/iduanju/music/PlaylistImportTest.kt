@@ -17,6 +17,12 @@ class PlaylistImportTest {
             parseExternalPlaylistLink("https://www.kugou.com/songlist/gcid_abc/?global_collection_id=abc_123"))
         assertEquals("kuwo" to "555", parseExternalPlaylistLink("https://www.kuwo.cn/playlist_detail/555"))
     }
+    @Test fun qishuiShareTextAndShortLink() {
+        assertEquals("qishui" to "https://qishui.douyin.com/s/abc123/",
+            parseExternalPlaylistLink("我在汽水音乐发现一个歌单，快来听 https://qishui.douyin.com/s/abc123/ 复制打开"))
+        assertEquals("qishui" to "123456789",
+            parseExternalPlaylistLink("https://music.douyin.com/qishui/share/playlist?playlist_id=123456789"))
+    }
     @Test fun bareIdAndGarbage() {
         assertEquals("netease" to "12345678", parseExternalPlaylistLink("12345678"))
         assertNull(parseExternalPlaylistLink("hello"))

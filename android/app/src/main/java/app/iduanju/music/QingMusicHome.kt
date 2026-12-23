@@ -175,7 +175,7 @@ fun MusicHomePage(isRootTab: Boolean = true, onBack: () -> Unit = {}) {
 }
 
 @Composable
-private fun QingSearchField(value: String, onChange: (String) -> Unit, onSubmit: () -> Unit, searching: Boolean) {
+private fun QingSearchField(value: String, onChange: (String) -> Unit, onSubmit: () -> Unit, searching: Boolean, placeholder: String = "搜索想听的音乐~") {
     val focus = LocalFocusManager.current
     Row(
         Modifier.fillMaxWidth().height(42.dp).clip(CircleShape).background(CodaTheme.fill)
@@ -186,7 +186,7 @@ private fun QingSearchField(value: String, onChange: (String) -> Unit, onSubmit:
     ) {
         Icon(Icons.Rounded.Search, null, tint = CodaTheme.secondary, modifier = Modifier.size(18.dp))
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (value.isEmpty()) Text("搜索想听的音乐~", fontSize = 14.sp, color = CodaTheme.tertiary)
+            if (value.isEmpty()) Text(placeholder, fontSize = 14.sp, color = CodaTheme.tertiary)
             BasicTextField(
                 value, onChange, singleLine = true,
                 textStyle = TextStyle(color = CodaTheme.fg, fontSize = 14.5.sp),
@@ -998,6 +998,8 @@ private fun QingImportPlaylistDialog(
     onImported: (List<ImportedPlaylist>) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     var tab by remember { mutableIntStateOf(0) }
     val tabs = listOf("外部平台", "分享码", "青听备份", "LX备份", "MusicFree")
     var platform by remember { mutableStateOf("auto") }
@@ -1035,6 +1037,8 @@ private fun QingImportPlaylistDialog(
                                 .padding(horizontal = 9.dp, vertical = 5.dp))
                     }
                 }
+                if (tab >= 2) Text("留空点开始导入 = 读默认备份地址", fontSize = 11.5.sp,
+                    color = CodaTheme.tertiary)
                 OutlinedTextField(
                     input, { input = it },
                     placeholder = {
@@ -1050,7 +1054,17 @@ private fun QingImportPlaylistDialog(
                 )
                 error?.let { Text(it, fontSize = 12.5.sp, color = Color(0xFFE5484D)) }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (busy) "导入中…" else "开始导入", fontSize = 13.5.sp,
+                    Text("粘贴内容", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold,
+                        color = CodaTheme.accent,
+                        modifier = Modifier.clip(CircleShape)
+                            .border(1.dp, CodaTheme.accent, CircleShape)
+                            .clickable {
+                                val pasted = clipboard.getText()?.text.orEmpty()
+                                if (pasted.isNotBlank()) { input = pasted; error = null }
+                                else error = "剪贴板是空的，先复制歌单链接/分享码/备份内容"
+                            }
+                            .padding(horizontal = 16.dp, vertical = 9.dp))
+                    Text(if (busy) "导入中…" else "✦ 开始导入", fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold, color = Color.White,
                         modifier = Modifier.clip(CircleShape).background(CodaTheme.accent)
                             .clickable(enabled = !busy) {
@@ -1066,7 +1080,8 @@ private fun QingImportPlaylistDialog(
                                                         listOf(MusicProviderHub.importExternalPlaylist(link, "auto"))
                                                     else parseBackupPlaylists(input)
                                                 }
-                                                else -> parseBackupPlaylists(input)
+                                                else -> parseBackupPlaylists(
+                                                    input.ifBlank { readDefaultPlaylistBackup(ctx) })
                                             }
                                         }
                                     }.onSuccess { onImported(it) }
@@ -1092,7 +1107,9 @@ private fun QingImportPlaylistDialog(
             Text(
                 "外部平台：在网易云/QQ音乐/酷狗/酷我打开歌单 → 分享 → 复制链接，粘贴到「外部平台」开始导入（小云=网易云、小窝=酷我、小Q=QQ、小狗=酷狗）。\n\n" +
                 "分享码：粘贴他人分享的歌单码或含链接的分享文本。\n\n" +
-                "青听/LX/MusicFree 备份：在对应应用导出备份，复制备份文件内容粘贴到对应页签导入。",
+                "备份导入：X短剧默认备份地址是 ${xduanjuPlaylistBackupFile(ctx).absolutePath}，" +
+                "把青听/LX/MusicFree 导出的备份文件改名为「歌单备份.json」放进该目录，" +
+                "在对应备份页签留空直接点「开始导入」即可读取；也可以粘贴备份内容导入。",
                 fontSize = 13.sp, color = CodaTheme.secondary,
             )
         },
@@ -1477,6 +1494,9 @@ private fun QingSubPageView(
     var mvs by remember { mutableStateOf<List<QingSearchItem>>(emptyList()) }
     var mvLoading by remember { mutableStateOf(false) }
     var mvNotice by remember { mutableStateOf<String?>(null) }
+    var mvQuery by remember { mutableStateOf("") }
+    var mvSearched by remember { mutableStateOf(false) }
+    var mvHot by remember { mutableStateOf<List<QingSearchItem>>(emptyList()) }
     var playingMv by remember { mutableStateOf<QingSearchItem?>(null) }
     playingMv?.let { mv -> QingMvPlayerPage(mv) { playingMv = null }; return }
     if (sub == QingSubPage.DOWNLOADS) {
@@ -1495,6 +1515,7 @@ private fun QingSubPageView(
                         runCatching { MusicProviderHub.searchMvs(kw) }.getOrDefault(emptyList())
                     }.distinctBy { it.id }
                 }
+                mvHot = mvs
                 mvLoading = false
                 if (mvs.isEmpty()) mvNotice = "MV 数据暂时没拉到，检查网络后返回重试"
             }
@@ -1531,6 +1552,28 @@ private fun QingSubPageView(
                 }
             }
             QingSubPage.MV -> {
+                item("mv_search") {
+                    QingSearchField(mvQuery, { q ->
+                        mvQuery = q
+                        if (q.isEmpty() && mvSearched) { mvSearched = false; mvNotice = null; mvs = mvHot }
+                    }, onSubmit = {
+                        val q = mvQuery.trim()
+                        if (q.isNotEmpty()) {
+                            mvLoading = true; mvNotice = null
+                            scope.launch {
+                                val found = withContext(Dispatchers.IO) {
+                                    runCatching { MusicProviderHub.searchMvs(q) }.getOrDefault(emptyList())
+                                }
+                                mvs = found; mvSearched = true; mvLoading = false
+                                if (found.isEmpty()) mvNotice = "未搜到「$q」的 MV，换个关键词试试"
+                            }
+                        }
+                    }, searching = mvLoading, placeholder = "搜索 MV~")
+                }
+                item("mv_title") {
+                    Text(if (mvSearched) "搜索结果" else "热门 MV", fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold, color = CodaTheme.fg)
+                }
                 if (mvLoading) item("mv_loading") {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CircularProgressIndicator(Modifier.size(16.dp), color = CodaTheme.accent, strokeWidth = 2.dp)
@@ -1541,33 +1584,8 @@ private fun QingSubPageView(
                     Text(n, fontSize = 12.5.sp, color = CodaTheme.secondary)
                 } }
                 if (mvs.isNotEmpty()) {
-                    items(mvs, key = { it.id }) { mv ->
-                        Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(CodaTheme.surface)
-                                .border(0.5.dp, gradientBorderBrush(CodaTheme.divider), RoundedCornerShape(12.dp))
-                                .clickable { playingMv = mv }.padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Box(Modifier.width(112.dp).aspectRatio(16f / 9f)
-                                .clip(RoundedCornerShape(8.dp)).background(CodaTheme.fill)) {
-                                YMCoverImage(mv.coverURL, Modifier.fillMaxSize(), corner = 8.dp)
-                                Box(Modifier.align(Alignment.Center).size(30.dp).clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                }
-                                if (mv.extra.isNotBlank()) Text(mv.extra, fontSize = 10.sp, color = Color.White,
-                                    modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp)
-                                        .clip(RoundedCornerShape(5.dp)).background(Color.Black.copy(alpha = 0.55f))
-                                        .padding(horizontal = 5.dp, vertical = 1.dp))
-                            }
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(mv.title, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = CodaTheme.fg,
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(mv.subtitle, fontSize = 12.sp, color = CodaTheme.secondary,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
+                    item("mv_waterfall") {
+                        QingMvList(mvs, "", onOpen = { playingMv = it })
                     }
                 }
             }

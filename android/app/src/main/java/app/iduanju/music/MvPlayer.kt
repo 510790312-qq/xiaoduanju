@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +24,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Pause
@@ -75,22 +80,26 @@ private fun fmtMs(ms: Long): String {
 
 /** MV 真视频播放页：网易云直链 + ExoPlayer，进度/暂停/清晰度/横屏全屏，失败明示阶段。 */
 @Composable
-internal fun QingMvPlayerPage(mv: QingSearchItem, onBack: () -> Unit) {
+internal fun QingMvPlayerPage(mv: QingSearchItem, localUrl: String? = null, onBack: () -> Unit) {
     val ctx = LocalContext.current
-    var urls by remember(mv.id) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    var qualityIdx by remember(mv.id) { mutableStateOf(0) }
-    var error by remember(mv.id) { mutableStateOf<String?>(null) }
-    var loading by remember(mv.id) { mutableStateOf(true) }
-    var playing by remember(mv.id) { mutableStateOf(false) }
-    var position by remember(mv.id) { mutableLongStateOf(0L) }
-    var duration by remember(mv.id) { mutableLongStateOf(0L) }
-    var buffering by remember(mv.id) { mutableStateOf(false) }
-    var landscape by remember(mv.id) { mutableStateOf(false) }
-    var scrubbing by remember(mv.id) { mutableStateOf<Float?>(null) }
-    var firstFrame by remember(mv.id) { mutableStateOf(false) }
+    var current by remember(mv.id) { mutableStateOf(mv) }
+    var local by remember(mv.id) { mutableStateOf(localUrl) }
+    var recommendations by remember(mv.id) { mutableStateOf<List<QingSearchItem>>(emptyList()) }
+    var urls by remember(current.id) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var qualityIdx by remember(current.id) { mutableStateOf(0) }
+    var error by remember(current.id) { mutableStateOf<String?>(null) }
+    var loading by remember(current.id) { mutableStateOf(true) }
+    var playing by remember(current.id) { mutableStateOf(false) }
+    var position by remember(current.id) { mutableLongStateOf(0L) }
+    var duration by remember(current.id) { mutableLongStateOf(0L) }
+    var buffering by remember(current.id) { mutableStateOf(false) }
+    var landscape by remember(current.id) { mutableStateOf(false) }
+    var scrubbing by remember(current.id) { mutableStateOf<Float?>(null) }
+    var firstFrame by remember(current.id) { mutableStateOf(false) }
+    var downloadNotice by remember(current.id) { mutableStateOf<String?>(null) }
 
-    val player = remember(mv.id) { ExoPlayer.Builder(ctx).build() }
-    DisposableEffect(mv.id) {
+    val player = remember(current.id) { ExoPlayer.Builder(ctx).build() }
+    DisposableEffect(current.id) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
             override fun onPlaybackStateChanged(state: Int) {
@@ -110,9 +119,10 @@ internal fun QingMvPlayerPage(mv: QingSearchItem, onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(mv.id) {
+    LaunchedEffect(current.id) {
+        if (local != null) { urls = listOf("本地" to local!!); loading = false; return@LaunchedEffect }
         loading = true; error = null
-        runCatching { withContext(Dispatchers.IO) { MusicProviderHub.resolveMvUrls(mv.id) } }
+        runCatching { withContext(Dispatchers.IO) { MusicProviderHub.resolveMvUrls(current.id) } }
             .onSuccess { urls = it }
             .onFailure { error = it.message ?: "MV 解析失败" }
         loading = false
@@ -126,7 +136,7 @@ internal fun QingMvPlayerPage(mv: QingSearchItem, onBack: () -> Unit) {
         if (pos > 0) player.seekTo(pos)
         player.playWhenReady = true
     }
-    LaunchedEffect(mv.id) {
+    LaunchedEffect(current.id) {
         while (true) {
             if (scrubbing == null) position = player.currentPosition.coerceAtLeast(0)
             if (player.duration > 0) duration = player.duration
@@ -144,6 +154,14 @@ internal fun QingMvPlayerPage(mv: QingSearchItem, onBack: () -> Unit) {
         }
     }
 
+    LaunchedEffect(current.id) {
+        recommendations = withContext(Dispatchers.IO) {
+            val kw = listOf(current.subtitle, "热门").filter { it.isNotBlank() }.distinct()
+            kw.flatMap { k -> runCatching { MusicProviderHub.searchMvs(k) }.getOrDefault(emptyList()) }
+                .distinctBy { it.id }.filter { it.id != current.id }.take(20)
+        }
+    }
+
     Column(Modifier.fillMaxSize().background(Color.Black)) {
         if (!landscape) Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
@@ -153,11 +171,20 @@ internal fun QingMvPlayerPage(mv: QingSearchItem, onBack: () -> Unit) {
                 modifier = Modifier.size(26.dp).clickable(onClick = onBack))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(mv.title, color = Color.White, fontSize = 16.sp,
+                Text(current.title, color = Color.White, fontSize = 16.sp,
                     fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(mv.subtitle, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp,
+                Text(current.subtitle, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (local == null) Icon(
+                Icons.Rounded.Download, "下载 MV", tint = Color.White,
+                modifier = Modifier.size(26.dp).clickable {
+                    val cur = urls.getOrNull(qualityIdx)
+                    downloadNotice = if (cur == null) "直链还没解析好，稍后再点下载"
+                    else MusicDownloadManager.enqueueMv(ctx, current, cur.first, cur.second) +
+                        "，在下载管理看进度"
+                },
+            )
         }
         Box(
             Modifier.fillMaxWidth()
@@ -217,6 +244,10 @@ internal fun QingMvPlayerPage(mv: QingSearchItem, onBack: () -> Unit) {
                     .clickable(onClick = onBack),
             )
         }
+        downloadNotice?.let { n ->
+            Text(n, color = Color(0xFF6FBFB8), fontSize = 12.5.sp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
+        }
         if (urls.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -269,57 +300,122 @@ internal fun QingMvPlayerPage(mv: QingSearchItem, onBack: () -> Unit) {
                         color = if (selected) Color.Black else Color.White,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                         modifier = Modifier.clip(RoundedCornerShape(50))
-                            .background(if (selected) Color(0xFF6FBFB8) else Color.White.copy(alpha = 0.14f))
+                            .background(if (selected) CodaTheme.accent else Color.White.copy(alpha = 0.14f))
                             .clickable { if (i != qualityIdx) { error = null; qualityIdx = i } }
                             .padding(horizontal = 12.dp, vertical = 5.dp),
                     )
                 }
             }
         }
+        if (!landscape && recommendations.isNotEmpty()) Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("相关推荐", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            QingMvList(recommendations, "") { next ->
+                local = null; error = null; qualityIdx = 0; downloadNotice = null
+                current = next
+            }
+            Spacer(Modifier.height(24.dp))
+        }
     }
 }
 
-/** 青听式 MV 列表：封面/标题/歌手/时长，点击进视频播放页。 */
+/** 青听式 MV 双列瀑布流：两列交错排布，封面 16:9 + 时长 + 标题/歌手，点击进视频播放页。 */
 @Composable
 internal fun QingMvList(mvs: List<QingSearchItem>, emptyText: String, onOpen: (QingSearchItem) -> Unit) {
     if (mvs.isEmpty()) {
         Text(emptyText, fontSize = 13.5.sp, color = CodaTheme.secondary)
         return
     }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        mvs.forEach { mv ->
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(CodaTheme.surface)
-                    .clickable { onOpen(mv) }.padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+    val ctx = LocalContext.current
+    var favorites by remember {
+        mutableStateOf(
+            ctx.getSharedPreferences("qing_mv", Context.MODE_PRIVATE)
+                .getStringSet("favorites", emptySet())?.toSet() ?: emptySet()
+        )
+    }
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        for (col in 0..1) {
+            Column(
+                Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(
-                    Modifier.width(112.dp).aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(8.dp)).background(CodaTheme.fill),
-                ) {
-                    YMCoverImage(mv.coverURL, Modifier.fillMaxSize(), corner = 8.dp)
-                    Box(
-                        Modifier.align(Alignment.Center).size(30.dp).clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.45f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    }
-                    if (mv.extra.isNotBlank()) Text(
-                        mv.extra, fontSize = 10.sp, color = Color.White,
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp)
-                            .clip(RoundedCornerShape(5.dp)).background(Color.Black.copy(alpha = 0.55f))
-                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                    )
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(mv.title, fontSize = 14.5.sp, fontWeight = FontWeight.Medium,
-                        color = CodaTheme.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(mv.subtitle, fontSize = 12.sp, color = CodaTheme.secondary,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                mvs.filterIndexed { i, _ -> i % 2 == col }.forEach { mv ->
+                    QingMvCard(mv, mv.id in favorites, onToggleFavorite = {
+                        val next = if (mv.id in favorites) favorites - mv.id else favorites + mv.id
+                        favorites = next
+                        ctx.getSharedPreferences("qing_mv", Context.MODE_PRIVATE)
+                            .edit().putStringSet("favorites", next).apply()
+                    }) { onOpen(mv) }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun QingMvCard(mv: QingSearchItem, favorite: Boolean, onToggleFavorite: () -> Unit, onClick: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(CodaTheme.surface)
+            .clickable(onClick = onClick).padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(8.dp)).background(CodaTheme.fill),
+        ) {
+            YMCoverImage(mv.coverURL, Modifier.fillMaxSize(), corner = 8.dp)
+            Box(
+                Modifier.align(Alignment.Center).size(34.dp).clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.45f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+            if (mv.extra.isNotBlank()) Text(
+                mv.extra, fontSize = 10.sp, color = Color.White,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp)
+                    .clip(RoundedCornerShape(5.dp)).background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+            )
+            Text(
+                "HOT", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                modifier = Modifier.align(Alignment.TopStart).padding(5.dp)
+                    .clip(RoundedCornerShape(50)).background(Color(0xFFFF4D6D))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(4.dp).size(28.dp).clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.35f)).clickable(onClick = onToggleFavorite),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    if (favorite) "取消收藏" else "收藏",
+                    tint = if (favorite) Color(0xFFFF4D6D) else Color.White,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            if (mv.playCount.isNotBlank()) Row(
+                Modifier.align(Alignment.BottomStart).padding(5.dp)
+                    .clip(RoundedCornerShape(5.dp)).background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(10.dp))
+                Text(mv.playCount, fontSize = 10.sp, color = Color.White)
+            }
+        }
+        Text(mv.title, fontSize = 13.5.sp, fontWeight = FontWeight.Medium,
+            color = CodaTheme.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (mv.subtitle.isNotBlank()) Text(mv.subtitle, fontSize = 11.5.sp, color = CodaTheme.secondary,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

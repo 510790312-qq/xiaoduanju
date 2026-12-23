@@ -209,6 +209,28 @@ object MusicDownloadManager {
         return "已加入下载队列"
     }
 
+    /** MV 入队：当前清晰度直链，文件名带清晰度，成功后在下载管理点开本地视频播放。 */
+    fun enqueueMv(ctx: Context, mv: QingSearchItem, qualityLabel: String, url: String): String {
+        init(ctx)
+        val ext = url.substringBefore('?').substringAfterLast('.', "mp4").lowercase()
+            .takeIf { it in setOf("mp4", "mkv", "webm", "mov") } ?: "mp4"
+        val safe = "${mv.subtitle} - ${mv.title} [${qualityLabel}p MV]"
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        val fileName = "$safe.$ext"
+        val existing = _tasks.value.firstOrNull {
+            it.fileName == fileName && it.state != MusicDownloadState.FAILED
+        }
+        if (existing != null) return if (existing.state == MusicDownloadState.SUCCESS)
+            "该清晰度已下载，在下载管理「成功」里点开播放" else "已在下载队列中"
+        val task = MusicDownloadTask(
+            id = "mvdl${System.currentTimeMillis()}", title = "${mv.title} (${qualityLabel}p MV)",
+            artist = mv.subtitle, coverURL = mv.coverURL, url = url, fileName = fileName,
+        )
+        _tasks.value = listOf(task) + _tasks.value
+        persist(); pump()
+        return "已加入下载队列（${qualityLabel}p）"
+    }
+
     fun retry(id: String) {
         update(id) { it.copy(state = MusicDownloadState.QUEUED, progress = 0f, error = "") }
         pump()
@@ -318,6 +340,10 @@ internal fun QingDownloadManagerView(
     LaunchedEffect(Unit) { MusicDownloadManager.init(ctx) }
     val tasks by MusicDownloadManager.tasks.collectAsState()
     var tab by remember { mutableIntStateOf(0) }
+    var playingLocalMv by remember { mutableStateOf<Pair<QingSearchItem, String>?>(null) }
+    playingLocalMv?.let { (mv, localUrl) ->
+        QingMvPlayerPage(mv, localUrl = localUrl) { playingLocalMv = null }; return
+    }
     var confirmClear by remember { mutableStateOf(false) }
     val counts = downloadTabCounts(tasks)
     val shown = filterDownloadTasks(tasks, tab)
@@ -381,9 +407,17 @@ internal fun QingDownloadManagerView(
             DownloadTaskRow(task,
                 onPlay = {
                     val dir = musicDownloadDir(ctx)
+                    val ext = task.fileName.substringAfterLast('.', "").lowercase()
+                    if (ext in setOf("mp4", "mkv", "webm", "mov")) {
+                        playingLocalMv = QingSearchItem(
+                            id = "localmv:${task.id}", title = task.title,
+                            subtitle = task.artist, coverURL = task.coverURL,
+                        ) to "file://${java.io.File(dir, task.fileName).absolutePath}"
+                    } else {
                     val ok = tasks.filter { it.state == MusicDownloadState.SUCCESS }
                         .map { it.toTrack(dir) }
                     onPlay(task.toTrack(dir), ok.ifEmpty { listOf(task.toTrack(dir)) })
+                    }
                 },
                 onRetry = { MusicDownloadManager.retry(task.id) },
                 onDelete = { MusicDownloadManager.delete(task.id) },
