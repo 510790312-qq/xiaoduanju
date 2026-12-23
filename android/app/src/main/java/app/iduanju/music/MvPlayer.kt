@@ -394,11 +394,8 @@ internal fun QingMvPlayerPage(mv: QingSearchItem, localUrl: String? = null, onBa
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    androidx.compose.foundation.Image(
-                        painter = androidx.compose.ui.res.painterResource(app.iduanju.R.mipmap.ic_launcher),
-                        contentDescription = "X短剧",
-                        modifier = Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)),
-                    )
+                    app.iduanju.ui.components.AppLogoImage(
+                        Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)))
                     Text("X短剧", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
                     Spacer(Modifier.width(6.dp))
                     urls.getOrNull(qualityIdx)?.let { (label, _) ->

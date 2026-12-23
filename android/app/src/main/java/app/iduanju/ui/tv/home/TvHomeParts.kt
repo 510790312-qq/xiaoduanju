@@ -111,11 +111,8 @@ internal fun HomeTopBar(context: TvHomeContext, state: TvHomeState, hasHero: Boo
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvDimens.spaceMd)) {
         // PC 端同款左上角品牌标
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            androidx.compose.foundation.Image(
-                painter = androidx.compose.ui.res.painterResource(app.iduanju.R.mipmap.ic_launcher),
-                contentDescription = "X短剧",
-                modifier = Modifier.size(26.dp).clip(RoundedCornerShape(8.dp)),
-            )
+            app.iduanju.ui.components.AppLogoImage(
+                Modifier.size(26.dp).clip(RoundedCornerShape(8.dp)))
             Text("X短剧", color = c.text, fontSize = TvDimens.textTitle, fontWeight = FontWeight.ExtraBold)
         }
         Spacer(Modifier.width(4.dp))
