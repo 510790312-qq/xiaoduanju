@@ -25,6 +25,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1244,10 +1245,10 @@ fun CodaCoverFlowStage(
     }
 }
 
-// ==================== Coda System Media Volume Capsule Bar (Real Android AudioManager Sync) ====================
+// ==================== 右侧音量图标 + 竖向滑杆（上拉加、下拉减） ====================
 
 @Composable
-fun CodaSystemVolumeBar(modifier: Modifier = Modifier) {
+fun CodaVolumeSideControl(modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val am = remember(ctx) { ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
     val maxVol = remember(am) { (am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1) }
@@ -1258,8 +1259,9 @@ fun CodaSystemVolumeBar(modifier: Modifier = Modifier) {
     }
 
     var volume by remember { mutableFloatStateOf(readVolume()) }
+    var expanded by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
-    var barWidthPx by remember { mutableIntStateOf(1) }
+    var trackHeightPx by remember { mutableIntStateOf(1) }
 
     DisposableEffect(ctx) {
         val receiver = object : BroadcastReceiver() {
@@ -1276,9 +1278,7 @@ fun CodaSystemVolumeBar(modifier: Modifier = Modifier) {
                 ctx.registerReceiver(receiver, filter)
             }
         }
-        onDispose {
-            runCatching { ctx.unregisterReceiver(receiver) }
-        }
+        onDispose { runCatching { ctx.unregisterReceiver(receiver) } }
     }
 
     fun applyVolume(frac: Float) {
@@ -1288,70 +1288,99 @@ fun CodaSystemVolumeBar(modifier: Modifier = Modifier) {
         runCatching { am?.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0) }
     }
 
-    val railHeight by animateFloatAsState(targetValue = if (dragging) 9f else 6f, animationSpec = tween(140), label = "volH")
-
-    Row(
-        modifier = modifier.fillMaxWidth().height(24.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(
-            imageVector = if (volume <= 0.01f) Icons.AutoMirrored.Rounded.VolumeMute else Icons.AutoMirrored.Rounded.VolumeDown,
-            contentDescription = "减小音量",
-            tint = Color.White.copy(alpha = 0.62f),
-            modifier = Modifier
-                .size(16.dp)
-                .clickable { applyVolume((volume - 1f / maxVol).coerceAtLeast(0f)) },
-        )
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .height(22.dp)
-                .onSizeChanged { if (it.width > 0) barWidthPx = it.width }
-                .pointerInput(maxVol) {
-                    detectTapGestures { offset ->
-                        applyVolume(offset.x / barWidthPx.toFloat())
+        if (expanded) {
+            Column(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .padding(vertical = 14.dp, horizontal = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = "增大音量",
+                    tint = Color.White.copy(alpha = 0.75f),
+                    modifier = Modifier.size(16.dp).clickable { applyVolume(volume + 1f / maxVol) },
+                )
+                Box(
+                    modifier = Modifier
+                        .width(28.dp)
+                        .height(170.dp)
+                        .onSizeChanged { if (it.height > 0) trackHeightPx = it.height }
+                        .pointerInput(maxVol) {
+                            detectTapGestures { offset ->
+                                applyVolume(1f - offset.y / trackHeightPx.toFloat())
+                            }
+                        }
+                        .pointerInput(maxVol) {
+                            detectVerticalDragGestures(
+                                onDragStart = { offset ->
+                                    dragging = true
+                                    applyVolume(1f - offset.y / trackHeightPx.toFloat())
+                                },
+                                onVerticalDrag = { change, _ ->
+                                    change.consume()
+                                    applyVolume(1f - change.position.y / trackHeightPx.toFloat())
+                                },
+                                onDragEnd = { dragging = false },
+                                onDragCancel = { dragging = false },
+                            )
+                        },
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    Box(
+                        Modifier
+                            .width(if (dragging) 9.dp else 6.dp)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.22f)),
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .fillMaxHeight(volume.coerceIn(0f, 1f))
+                                .align(Alignment.BottomCenter)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = if (dragging) 1f else 0.9f)),
+                        )
                     }
                 }
-                .pointerInput(maxVol) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
-                            dragging = true
-                            applyVolume(offset.x / barWidthPx.toFloat())
-                        },
-                        onHorizontalDrag = { change, _ ->
-                            change.consume()
-                            applyVolume(change.position.x / barWidthPx.toFloat())
-                        },
-                        onDragEnd = { dragging = false },
-                        onDragCancel = { dragging = false },
-                    )
-                },
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(railHeight.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.22f)),
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth(volume.coerceIn(0f, 1f))
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = if (dragging) 1f else 0.88f)),
+                Icon(
+                    imageVector = if (volume <= 0.01f) Icons.AutoMirrored.Rounded.VolumeMute else Icons.AutoMirrored.Rounded.VolumeDown,
+                    contentDescription = "减小音量",
+                    tint = Color.White.copy(alpha = 0.75f),
+                    modifier = Modifier.size(16.dp).clickable { applyVolume(volume - 1f / maxVol) },
                 )
+                Text("${(volume * 100).roundToInt()}%", color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp)
             }
         }
-        Icon(
-            imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-            contentDescription = "增大音量",
-            tint = Color.White.copy(alpha = 0.62f),
+        Box(
             modifier = Modifier
-                .size(16.dp)
-                .clickable { applyVolume((volume + 1f / maxVol).coerceAtMost(1f)) },
-        )
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = if (expanded) 0.28f else 0.14f))
+                .clickable {
+                    if (!expanded) volume = readVolume()
+                    expanded = !expanded
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = when {
+                    volume <= 0.01f -> Icons.AutoMirrored.Rounded.VolumeMute
+                    volume < 0.5f -> Icons.AutoMirrored.Rounded.VolumeDown
+                    else -> Icons.AutoMirrored.Rounded.VolumeUp
+                },
+                contentDescription = "音量",
+                tint = Color.White.copy(alpha = 0.9f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }

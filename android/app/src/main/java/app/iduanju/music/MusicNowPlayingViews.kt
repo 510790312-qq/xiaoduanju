@@ -930,6 +930,21 @@ fun MusicNowPlayingOverlay(
                                             modifier = Modifier.size(22.dp),
                                         )
                                     }
+                                    IconButton(
+                                        onClick = {
+                                            portraitPanel = if (portraitPanel == NowPlayingPortraitPanel.QUEUE) {
+                                                NowPlayingPortraitPanel.ARTWORK
+                                            } else NowPlayingPortraitPanel.QUEUE
+                                        },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
+                                            contentDescription = "当前播放列表",
+                                            tint = if (portraitPanel == NowPlayingPortraitPanel.QUEUE) CodaTheme.accent else Color.White.copy(alpha = 0.84f),
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    }
                                     CodaMoreMenuButton(
                                         track = track,
                                         sleepRemainingSec = player.sleepRemainingSec,
@@ -983,6 +998,7 @@ fun MusicNowPlayingOverlay(
                                             onToggleRoma = { showRoma = !showRoma },
                                             onCloseToCover = { portraitPanel = NowPlayingPortraitPanel.ARTWORK },
                                             onSeek = { player.seekTo(it) }, lyricMode = remember(prefsTick) { MusicPlayerPrefs.lyricMode(ctx) }, fontScale = remember(prefsTick) { MusicPlayerPrefs.lyricFontScale(ctx) }, positionSec = player.currentTime,
+                                            onOpenQueue = { portraitPanel = NowPlayingPortraitPanel.QUEUE },
                                         )
                                     }
                                     NowPlayingPortraitPanel.QUEUE -> {
@@ -992,6 +1008,10 @@ fun MusicNowPlayingOverlay(
                                         )
                                     }
                                 }
+                                // 右侧音量图标：点击弹出竖向滑杆（上拉加、下拉减）
+                                CodaVolumeSideControl(
+                                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 10.dp),
+                                )
                             }
 
                             // Bottom Control Cluster (1:1 Coda vertical rhythm)
@@ -1014,6 +1034,12 @@ fun MusicNowPlayingOverlay(
                                             onOpenEffects = { showEffects = true },
                                             onOpenSleep = { showSleep = true }, onMenuAction = { playerMenuAction = it },
                                             sleepRemainingSec = player.sleepRemainingSec,
+                                            onOpenQueue = {
+                                                portraitPanel = if (portraitPanel == NowPlayingPortraitPanel.QUEUE) {
+                                                    NowPlayingPortraitPanel.ARTWORK
+                                                } else NowPlayingPortraitPanel.QUEUE
+                                            },
+                                            queueActive = portraitPanel == NowPlayingPortraitPanel.QUEUE,
                                         )
                                         player.statusMessage?.let { msg ->
                                             Text(msg, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1031,60 +1057,6 @@ fun MusicNowPlayingOverlay(
                                     playIconDp = if (isShort) 36.dp else 42.dp,
                                     skipIconDp = if (isShort) 26.dp else 30.dp,
                                 )
-
-                                // System Media Volume Capsule Bar
-                                CodaSystemVolumeBar()
-
-                                // Fixed-44dp Bottom Utility Bar (Output Route / Lyrics / EQ / Switch Source / Queue)
-                                val route = player.audioRoute.info
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().height(44.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    CodaPortraitUtilityBtn(
-                                        icon = routeIcon(route.deviceKind),
-                                        label = route.deviceName,
-                                        active = route.isWiredOrDAC,
-                                        onClick = { showSignal = true },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    CodaPortraitUtilityBtn(
-                                        icon = Icons.Rounded.FormatQuote,
-                                        label = "歌词",
-                                        active = portraitPanel == NowPlayingPortraitPanel.LYRICS,
-                                        onClick = {
-                                            portraitPanel = if (portraitPanel == NowPlayingPortraitPanel.LYRICS) {
-                                                NowPlayingPortraitPanel.ARTWORK
-                                            } else NowPlayingPortraitPanel.LYRICS
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    CodaPortraitUtilityBtn(
-                                        icon = Icons.Rounded.Tune,
-                                        label = "音效",
-                                        active = player.fxStore.settings.on,
-                                        onClick = { showEffects = true },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    CodaPortraitUtilityBtn(
-                                        icon = Icons.Rounded.Radio,
-                                        label = "目录",
-                                        active = false,
-                                        onClick = { showAlts = true; loadAlternatives(track) },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    CodaPortraitUtilityBtn(
-                                        icon = Icons.AutoMirrored.Rounded.FormatListBulleted,
-                                        label = "队列",
-                                        active = portraitPanel == NowPlayingPortraitPanel.QUEUE,
-                                        onClick = {
-                                            portraitPanel = if (portraitPanel == NowPlayingPortraitPanel.QUEUE) {
-                                                NowPlayingPortraitPanel.ARTWORK
-                                            } else NowPlayingPortraitPanel.QUEUE
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
                             }
                         }
                     }
@@ -1439,6 +1411,8 @@ private fun CodaTrackInfoRow(
     onOpenSleep: () -> Unit,
     sleepRemainingSec: Int?,
     onMenuAction: (String) -> Unit = {},
+    onOpenQueue: (() -> Unit)? = null,
+    queueActive: Boolean = false,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1497,6 +1471,16 @@ private fun CodaTrackInfoRow(
                 modifier = Modifier.size(22.dp),
             )
         }
+        if (onOpenQueue != null) {
+            IconButton(onClick = onOpenQueue, modifier = Modifier.size(38.dp)) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
+                    contentDescription = "当前播放列表",
+                    tint = if (queueActive) CodaTheme.accent else Color.White.copy(alpha = 0.84f),
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
         CodaMoreMenuButton(
             track = track,
             sleepRemainingSec = sleepRemainingSec,
@@ -1539,10 +1523,8 @@ private fun CodaMoreMenuButton(
             listOf(
                 Triple("download", "下载", Icons.Rounded.Download),
                 Triple("desktop", "桌面歌词", Icons.Rounded.Subtitles),
-                Triple("timer", "定时", Icons.Rounded.Timer),
                 Triple("comments", "评论", Icons.Rounded.ChatBubbleOutline),
                 Triple("addPlaylist", "加入歌单", Icons.Rounded.PlaylistAdd),
-                Triple("settings", "播放器设置", Icons.Rounded.Settings),
             ).forEach { (act, label, icon) ->
                 DropdownMenuItem(
                     text = { Text(label) },
@@ -1551,6 +1533,18 @@ private fun CodaMoreMenuButton(
                 )
             }
             HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text("查看歌手：${track.primaryArtistName}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                leadingIcon = { Icon(Icons.Rounded.Person, null, Modifier.size(18.dp)) },
+                onClick = { expanded = false; onOpenArtist() },
+            )
+            if (track.album.isNotBlank()) {
+                DropdownMenuItem(
+                    text = { Text("查看专辑：${track.album}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    leadingIcon = { Icon(Icons.Rounded.Album, null, Modifier.size(18.dp)) },
+                    onClick = { expanded = false; onOpenAlbum() },
+                )
+            }
             DropdownMenuItem(
                 text = { Text("音质与信号链路") },
                 leadingIcon = { Icon(Icons.Rounded.GraphicEq, null, Modifier.size(18.dp)) },
@@ -1575,19 +1569,11 @@ private fun CodaMoreMenuButton(
                 leadingIcon = { Icon(Icons.Rounded.Bedtime, null, Modifier.size(18.dp)) },
                 onClick = { expanded = false; onOpenSleep() },
             )
-            HorizontalDivider()
             DropdownMenuItem(
-                text = { Text("查看歌手：${track.primaryArtistName}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                leadingIcon = { Icon(Icons.Rounded.Person, null, Modifier.size(18.dp)) },
-                onClick = { expanded = false; onOpenArtist() },
+                text = { Text("播放器设置") },
+                leadingIcon = { Icon(Icons.Rounded.Settings, null, Modifier.size(18.dp)) },
+                onClick = { expanded = false; onMenuAction("settings") },
             )
-            if (track.album.isNotBlank()) {
-                DropdownMenuItem(
-                    text = { Text("查看专辑：${track.album}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    leadingIcon = { Icon(Icons.Rounded.Album, null, Modifier.size(18.dp)) },
-                    onClick = { expanded = false; onOpenAlbum() },
-                )
-            }
         }
     }
 }
@@ -2055,6 +2041,7 @@ private fun CodaLyricsStage(
     lyricMode: String = "word",
     fontScale: Float = 1f,
     positionSec: Double = 0.0,
+    onOpenQueue: (() -> Unit)? = null,
 ) {
     val listState = rememberLazyListState()
     var viewportHeightPx by remember { mutableIntStateOf(0) }
@@ -2216,6 +2203,23 @@ private fun CodaLyricsStage(
                 }
             }
             Spacer(Modifier.weight(1f))
+            if (onOpenQueue != null) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 32.dp, height = 28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .clickable(onClick = onOpenQueue),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
+                        contentDescription = "当前播放列表",
+                        tint = Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
             Box(
                 modifier = Modifier
                     .size(width = 32.dp, height = 28.dp)
