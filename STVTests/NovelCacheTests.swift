@@ -287,4 +287,68 @@ import XCTest
         NovelPrefs.shared.reloadFromDefaults()
         XCTAssertFalse(NovelPrefs.shared.tapBothNext)
     }
+
+    func testMediaSourceShelfContinueRoutesToMediaPlayerOrDetailInsteadOfTextReader() throws {
+        let store = NovelStore.shared
+        var audioSource = LegadoSource(bookSourceUrl: "https://audio.test/" + UUID().uuidString, bookSourceName: "听书源", searchUrl: "/s")
+        audioSource.bookSourceType = 1
+        var videoSource = LegadoSource(bookSourceUrl: "https://video.test/" + UUID().uuidString, bookSourceName: "视频源", searchUrl: "/s")
+        videoSource.bookSourceType = 4
+        let textSource = LegadoSource(bookSourceUrl: "https://text.test/" + UUID().uuidString, bookSourceName: "文本源", searchUrl: "/s")
+        LegadoSourceStore.shared.add([audioSource, videoSource, textSource])
+
+        let audioToc = [LegadoChapter(title: "第1集", url: audioSource.id + "/1"), LegadoChapter(title: "第2集", url: audioSource.id + "/2")]
+        let videoToc = [LegadoChapter(title: "第1话", url: videoSource.id + "/1")]
+        let textToc = [LegadoChapter(title: "第一章", url: textSource.id + "/1")]
+
+        let audioItem = LegadoSearchItem(name: "有声小说", author: "主播", kind: "", intro: "", cover: "", latest: "", bookURL: audioSource.id + "/b1", sourceURL: audioSource.id, sourceName: audioSource.bookSourceName)
+        let videoItem = LegadoSearchItem(name: "视频番剧", author: "UP", kind: "", intro: "", cover: "", latest: "", bookURL: videoSource.id + "/b2", sourceURL: videoSource.id, sourceName: videoSource.bookSourceName)
+        let textItem = LegadoSearchItem(name: "文字小说", author: "作者", kind: "", intro: "", cover: "", latest: "", bookURL: textSource.id + "/b3", sourceURL: textSource.id, sourceName: textSource.bookSourceName)
+
+        let audioBook = store.addWeb(audioItem, info: nil, toc: audioToc)
+        let videoBook = store.addWeb(videoItem, info: nil, toc: videoToc)
+        let textBook = store.addWeb(textItem, info: nil, toc: textToc)
+        defer {
+            store.remove(audioBook)
+            store.remove(videoBook)
+            store.remove(textBook)
+            LegadoSourceStore.shared.remove([audioSource.id, videoSource.id, textSource.id])
+        }
+
+        XCTAssertEqual(audioBook.bookSourceType, 1)
+        XCTAssertEqual(videoBook.bookSourceType, 4)
+        XCTAssertTrue(audioBook.isMediaSource)
+        XCTAssertTrue(videoBook.isMediaSource)
+        XCTAssertFalse(textBook.isMediaSource)
+
+        XCTAssertEqual(audioBook.continueTarget, .media(audioSource))
+        XCTAssertEqual(videoBook.continueTarget, .media(videoSource))
+        XCTAssertEqual(textBook.continueTarget, .reader)
+        XCTAssertEqual(audioBook.legadoChapters.map(\.url), [audioSource.id + "/1", audioSource.id + "/2"])
+
+        // Legacy shelf entries created before `bookSourceType` existed still resolve from `LegadoSourceStore`.
+        var legacyAudioBook = audioBook
+        legacyAudioBook.bookSourceType = nil
+        XCTAssertTrue(legacyAudioBook.isMediaSource)
+        XCTAssertEqual(legacyAudioBook.resolvedBookSourceType, 1)
+        XCTAssertEqual(legacyAudioBook.continueTarget, .media(audioSource))
+
+        // Empty TOC or removed source falls back to detail view instead of opening text reader.
+        var emptyAudioBook = audioBook
+        emptyAudioBook.chapters = []
+        XCTAssertEqual(emptyAudioBook.continueTarget, .detail)
+
+        LegadoSourceStore.shared.remove([audioSource.id])
+        XCTAssertTrue(audioBook.isMediaSource)
+        XCTAssertEqual(audioBook.continueTarget, .detail)
+
+        // Codable backward compatibility: legacy JSON without `bookSourceType` decodes cleanly.
+        let encoded = try JSONEncoder().encode(audioBook)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        json.removeValue(forKey: "bookSourceType")
+        let legacyData = try JSONSerialization.data(withJSONObject: json)
+        let decoded = try JSONDecoder().decode(NovelBook.self, from: legacyData)
+        XCTAssertNil(decoded.bookSourceType)
+        XCTAssertEqual(decoded.id, audioBook.id)
+    }
 }
