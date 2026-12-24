@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 @testable import STV
 
 @MainActor final class NovelCacheTests: XCTestCase {
@@ -350,5 +351,118 @@ import XCTest
         let decoded = try JSONDecoder().decode(NovelBook.self, from: legacyData)
         XCTAssertNil(decoded.bookSourceType)
         XCTAssertEqual(decoded.id, audioBook.id)
+    }
+
+    private func exerciseScrollReader(book: NovelBook) async throws -> (initialHeight: CGFloat, maxHeight: CGFloat, reachedChapter: Int) {
+        let host = UIHostingController(rootView: NovelReaderView(book: book))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(300))
+
+        func findScrollView(in v: UIView) -> UIScrollView? {
+            if let sv = v as? UIScrollView, !(v is UITextView) { return sv }
+            for sub in v.subviews { if let found = findScrollView(in: sub) { return found } }
+            return nil
+        }
+        let sv = try XCTUnwrap(findScrollView(in: host.view))
+        let h0 = sv.contentSize.height
+        var maxObservedHeight = h0
+        var y: CGFloat = 0
+        for _ in 0..<25 {
+            let maxY = max(0, sv.contentSize.height - sv.bounds.height)
+            y = min(maxY, y + 400)
+            sv.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(80))
+            maxObservedHeight = max(maxObservedHeight, sv.contentSize.height)
+            if y >= maxY && (NovelStore.shared.progress[book.id]?.chapter ?? 0) >= 2 && maxObservedHeight > h0 * 1.5 { break }
+        }
+        return (h0, maxObservedHeight, NovelStore.shared.progress[book.id]?.chapter ?? 0)
+    }
+
+    func testScrollModeWebBookAdvancesAcrossChapterBoundaries() async throws {
+        let oldTurn = NovelPrefs.shared.turn
+        NovelPrefs.shared.turn = .scroll
+        defer { NovelPrefs.shared.turn = oldTurn }
+
+        let store = NovelStore.shared
+        let source = LegadoSource(bookSourceUrl: "https://scroll.test/" + UUID().uuidString, bookSourceName: "滚动源", searchUrl: "/s", ruleContent: ["content": "id.content@text"])
+        LegadoSourceStore.shared.add([source])
+        let toc = (0..<5).map { LegadoChapter(title: "第\($0 + 1)章", url: source.id + "/\($0)") }
+        let item = LegadoSearchItem(name: "滚动测试书", author: "QA", kind: "", intro: "", cover: "", latest: "", bookURL: source.id + "/book", sourceURL: source.id, sourceName: source.bookSourceName)
+        let book = store.addWeb(item, info: nil, toc: toc)
+        defer {
+            LegadoHTTP.transport = nil
+            store.remove(book)
+            LegadoSourceStore.shared.remove([source.id])
+        }
+        LegadoHTTP.transport = { req in
+            let idx = req.url?.lastPathComponent ?? "0"
+            let body = "第\(idx)章标题\n" + String(repeating: "这是滚动模式下第\(idx)章的长正文段落，用来撑开多屏高度以测试章末滚动。\n", count: 40)
+            return (Data("<div id='content'>\(body)</div>".utf8), HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        for i in 0..<5 {
+            try store.cache(book, i, "第\(i + 1)章\n" + String(repeating: "这是滚动模式下第\(i + 1)章的长正文段落，用来撑开多屏高度以测试章末滚动。\n", count: 40))
+        }
+
+        let res = try await exerciseScrollReader(book: book)
+        XCTAssertGreaterThan(res.initialHeight, 1200)
+        XCTAssertGreaterThan(res.maxHeight, res.initialHeight * 1.5, "scroll contentSize did not expand to subsequent chapters")
+        XCTAssertGreaterThanOrEqual(res.reachedChapter, 2)
+    }
+
+    func testScrollModeWebBookLoadsAndResizesUncachedNextChapterOnApproach() async throws {
+        let oldTurn = NovelPrefs.shared.turn
+        NovelPrefs.shared.turn = .scroll
+        defer { NovelPrefs.shared.turn = oldTurn }
+
+        let store = NovelStore.shared
+        let source = LegadoSource(bookSourceUrl: "https://scroll-async.test/" + UUID().uuidString, bookSourceName: "异步滚动源", searchUrl: "/s", ruleContent: ["content": "id.content@text"])
+        LegadoSourceStore.shared.add([source])
+        let toc = (0..<5).map { LegadoChapter(title: "第\($0 + 1)章", url: source.id + "/\($0)") }
+        let item = LegadoSearchItem(name: "异步滚动测试书", author: "QA", kind: "", intro: "", cover: "", latest: "", bookURL: source.id + "/book", sourceURL: source.id, sourceName: source.bookSourceName)
+        let book = store.addWeb(item, info: nil, toc: toc)
+        defer {
+            LegadoHTTP.transport = nil
+            store.remove(book)
+            LegadoSourceStore.shared.remove([source.id])
+        }
+        try store.cache(book, 0, "第1章\n" + String(repeating: "这是首章已缓存长正文段落，用于验证逼近章末时提前预取并扩展后续章节。\n", count: 40))
+        LegadoHTTP.transport = { req in
+            let idx = Int(req.url?.lastPathComponent ?? "0") ?? 0
+            let body = "第\(idx + 1)章\n" + String(repeating: "这是异步加载的第\(idx + 1)章长正文段落，加载完成后必须撑开滚动视图高度。\n", count: 40)
+            return (Data("<div id='content'>\(body)</div>".utf8), HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+
+        let res = try await exerciseScrollReader(book: book)
+        XCTAssertGreaterThan(res.maxHeight, res.initialHeight * 1.5, "async web chapters did not resize scroll contentSize")
+        XCTAssertGreaterThanOrEqual(res.reachedChapter, 2)
+    }
+
+    func testScrollModeTxtBookAdvancesAcrossChapterBoundaries() async throws {
+        let oldTurn = NovelPrefs.shared.turn
+        NovelPrefs.shared.turn = .scroll
+        defer { NovelPrefs.shared.turn = oldTurn }
+
+        let store = NovelStore.shared
+        var fullText = ""
+        var chapters: [NovelChapter] = []
+        for i in 0..<5 {
+            let start = (fullText as NSString).length
+            let body = "第\(i + 1)章\n" + String(repeating: "这是滚动模式下第\(i + 1)章的长正文段落，用来撑开多屏高度以测试章末滚动。\n", count: 40)
+            fullText += body
+            let end = (fullText as NSString).length
+            chapters.append(NovelChapter(title: "第\(i + 1)章", start: start, end: end))
+        }
+        let parsed = NovelParsed(title: "TXT滚动测试书", author: "QA", text: fullText, chapters: chapters, cover: nil)
+        let book = try store.add(parsed, format: "txt")
+        defer { store.remove(book) }
+
+        let res = try await exerciseScrollReader(book: book)
+        XCTAssertGreaterThan(res.maxHeight, res.initialHeight * 1.5, "TXT scroll contentSize did not expand to subsequent chapters")
+        XCTAssertGreaterThanOrEqual(res.reachedChapter, 2)
     }
 }
