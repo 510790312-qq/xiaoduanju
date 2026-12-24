@@ -621,10 +621,13 @@ impl LibraryStore {
         let mut out: Vec<LivePlaylistSource> = Vec::with_capacity(self.state.live_sources.len());
         let mut changed = false;
         for src in self.state.live_sources.drain(..) {
-            if let Some(kept) = out
-                .iter_mut()
-                .find(|l| l.id == src.id || (src.url.is_some() && l.url == src.url))
-            {
+            // Same address under a different name is a distinct
+            // entry the config listed on purpose; only an exact
+            // name+address repeat (or the same id) merges.
+            if let Some(kept) = out.iter_mut().find(|l| {
+                l.id == src.id
+                    || (src.url.is_some() && l.url == src.url && l.name == src.name)
+            }) {
                 // Shared live list: merge config ownership (and channels
                 // the kept copy never loaded) instead of dropping it.
                 for id in src.tvbox_config_ids {
@@ -1469,7 +1472,10 @@ impl LibraryStore {
                 for item in arr {
                     if let Ok(src) = serde_json::from_value::<LivePlaylistSource>(item.clone()) {
                         if let Some(kept) = self.state.live_sources.iter_mut().find(|l| {
-                            l.id == src.id || (src.url.is_some() && l.url == src.url)
+                            l.id == src.id
+                                || (src.url.is_some()
+                                    && l.url == src.url
+                                    && l.name == src.name)
                         }) {
                             for id in src.tvbox_config_ids {
                                 if !kept.tvbox_config_ids.contains(&id) {
@@ -1742,6 +1748,27 @@ mod tvbox_ownership_tests {
         assert_eq!((removed_sites, removed_lives), (1, 1));
         assert_eq!(s.state.maccms_sites.len(), 3);
         assert!(s.state.live_sources.is_empty());
+    }
+
+    #[test]
+    fn dedup_live_sources_keeps_same_address_different_names() {
+        let mut s = store();
+        let mut a = live("live_a", &["cfg_a"]);
+        a.name = "直播甲".into();
+        a.url = Some("https://live.example.com/list.m3u".into());
+        let mut b = live("live_b", &["cfg_a"]);
+        b.name = "直播乙".into();
+        b.url = a.url.clone();
+        // Exact name+address repeat under another config merges
+        // ownership into the kept copy instead of stacking.
+        let mut dup = live("live_dup", &["cfg_b"]);
+        dup.name = "直播甲".into();
+        dup.url = a.url.clone();
+        s.state.live_sources = vec![a, b, dup];
+        assert!(s.dedup_live_sources());
+        assert_eq!(s.state.live_sources.len(), 2);
+        assert_eq!(s.state.live_sources[0].tvbox_config_ids, ["cfg_a", "cfg_b"]);
+        assert_eq!(s.state.live_sources[1].name, "直播乙");
     }
 
     #[test]

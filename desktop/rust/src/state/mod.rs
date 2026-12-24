@@ -2207,7 +2207,7 @@ impl CoreEngine {
     }
 
     /// Registers one config's sites + live lists under `config_id`
-    /// ownership (dedup by site key/API and live URL), then prunes
+    /// ownership (dedup by site key/API and live name+URL), then prunes
     /// entries this config owned before but no longer contains, so a
     /// refresh reflects the config's current content exactly.
     async fn register_tvbox_entries(
@@ -2221,7 +2221,9 @@ impl CoreEngine {
         let mut added_sites = 0usize;
         let mut keep_site_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut keep_live_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let existing_live_urls: std::collections::HashSet<String> = {
+        // Live identity is (name, address): the same playlist
+        // address under a different name is a distinct entry.
+        let existing_live_pairs: std::collections::HashSet<(String, String)> = {
             let mut s = self.store.write();
             let mut changed = false;
             for mut site in sites {
@@ -2281,14 +2283,17 @@ impl CoreEngine {
                 }
             }
             // Existing live lists in this config gain ownership now;
-            // only genuinely new URLs go through the pending fetch.
-            let live_url_set: std::collections::HashSet<&str> =
-                live_urls.iter().map(|(_, u)| u.as_str()).collect();
+            // only genuinely new name+address pairs go through the
+            // pending fetch.
+            let live_pair_set: std::collections::HashSet<(&str, &str)> = live_urls
+                .iter()
+                .map(|(n, u)| (n.as_str(), u.as_str()))
+                .collect();
             for src in &mut s.state.live_sources {
                 if src
                     .url
                     .as_deref()
-                    .is_some_and(|u| live_url_set.contains(u))
+                    .is_some_and(|u| live_pair_set.contains(&(src.name.as_str(), u)))
                 {
                     keep_live_ids.insert(src.id.clone());
                     if !src.tvbox_config_ids.iter().any(|id| id == config_id) {
@@ -2303,13 +2308,13 @@ impl CoreEngine {
             s.state
                 .live_sources
                 .iter()
-                .filter_map(|x| x.url.clone())
+                .filter_map(|x| x.url.clone().map(|u| (x.name.clone(), u)))
                 .collect()
         };
 
         let pending: Vec<(String, String)> = live_urls
             .into_iter()
-            .filter(|(_, u)| !existing_live_urls.contains(u))
+            .filter(|(n, u)| !existing_live_pairs.contains(&(n.clone(), u.clone())))
             .take(200)
             .collect();
 
@@ -2330,7 +2335,7 @@ impl CoreEngine {
         {
             let mut s = self.store.write();
             for (lname, lurl) in pending {
-                let chs = eager_loaded.remove(&lurl).unwrap_or_default();
+                let chs = eager_loaded.get(&lurl).cloned().unwrap_or_default();
                 let updated_at_ms = if chs.is_empty() { 0 } else { now };
                 let src = LivePlaylistSource {
                     id: format!("live_{}", uuid::Uuid::new_v4().simple()),

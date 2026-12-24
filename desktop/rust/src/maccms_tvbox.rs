@@ -1265,7 +1265,11 @@ pub fn parse_tvbox_json_with_base(
     }
 
     let mut live_urls = Vec::new();
-    let mut seen_lives = HashSet::new();
+    // Dedup by (name, address): the same playlist address under two
+    // different names is two entries the config author listed on
+    // purpose (Android parity); only an exact name+address repeat
+    // collapses.
+    let mut seen_lives: HashSet<(String, String)> = HashSet::new();
     if let Some(lives) = val.get("lives").and_then(|v| v.as_array()) {
         for (i, l) in lives.iter().enumerate() {
             if l.get("group").and_then(|v| v.as_str()) == Some("redirect") {
@@ -1276,12 +1280,12 @@ pub fn parse_tvbox_json_with_base(
                             for u_val in u_arr {
                                 if let Some(raw_u) = u_val.as_str() {
                                     if let Some(resolved) = resolve_http_url(base_url, raw_u) {
-                                        if seen_lives.insert(resolved.clone()) {
-                                            let label = if cname.is_empty() {
-                                                format!("TVBox 直播 {}", i + 1)
-                                            } else {
-                                                cname.clone()
-                                            };
+                                        let label = if cname.is_empty() {
+                                            format!("TVBox 直播 {}", i + 1)
+                                        } else {
+                                            cname.clone()
+                                        };
+                                        if seen_lives.insert((label.clone(), resolved.clone())) {
                                             live_urls.push((label, resolved));
                                         }
                                     }
@@ -1294,16 +1298,14 @@ pub fn parse_tvbox_json_with_base(
             }
             let raw_u = first_non_empty_str(l, &["url", "address"]);
             if let Some(resolved) = resolve_http_url(base_url, &raw_u) {
-                if seen_lives.insert(resolved.clone()) {
-                    let name = first_non_empty_str(l, &["name", "title"]);
-                    live_urls.push((
-                        if name.is_empty() {
-                            "TVBox 直播源".to_string()
-                        } else {
-                            name
-                        },
-                        resolved,
-                    ));
+                let name = first_non_empty_str(l, &["name", "title"]);
+                let label = if name.is_empty() {
+                    "TVBox 直播源".to_string()
+                } else {
+                    name
+                };
+                if seen_lives.insert((label.clone(), resolved.clone())) {
+                    live_urls.push((label, resolved));
                 }
             }
         }
@@ -1315,9 +1317,6 @@ pub fn parse_tvbox_json_with_base(
             let Some(resolved) = resolve_http_url(base_url, &raw_addr) else {
                 continue;
             };
-            if !seen_lives.insert(resolved.clone()) {
-                continue;
-            }
             let raw_title = first_non_empty_str(item, &["title", "name"]);
             let title = if raw_title.is_empty() {
                 Url::parse(&resolved)
@@ -1335,7 +1334,9 @@ pub fn parse_tvbox_json_with_base(
             } else {
                 title
             };
-            live_urls.push((display_name, resolved));
+            if seen_lives.insert((display_name.clone(), resolved.clone())) {
+                live_urls.push((display_name, resolved));
+            }
         }
     }
 
@@ -1957,6 +1958,32 @@ mod tests {
         assert!(js_site.supported() && !js_site.enabled);
         assert!(by_name("成人").adult);
         assert!(by_name("隐藏").hide);
+    }
+
+    #[test]
+    fn parse_tvbox_keeps_same_address_lives_with_different_names() {
+        // Same playlist address under different names = distinct
+        // entries in all three live shapes; only an exact
+        // name+address repeat collapses.
+        let cfg = r#"{"sites":[],"lives":[
+            {"name":"直播甲","url":"https://live.example.com/list.m3u"},
+            {"name":"直播乙","url":"https://live.example.com/list.m3u"},
+            {"name":"直播甲","url":"https://live.example.com/list.m3u"},
+            {"group":"redirect","channels":[
+                {"name":"频道甲","urls":["https://live.example.com/redir.m3u"]},
+                {"name":"频道乙","urls":["https://live.example.com/redir.m3u"]}
+            ]}
+        ],"pingtai":[
+            {"title":"平台甲","address":"https://live.example.com/pt.txt"},
+            {"title":"平台乙","address":"https://live.example.com/pt.txt"},
+            {"title":"平台甲","address":"https://live.example.com/pt.txt"}
+        ]}"#;
+        let (_, lives) = parse_tvbox_json(cfg).unwrap();
+        let names: Vec<&str> = lives.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            ["直播甲", "直播乙", "频道甲", "频道乙", "平台甲", "平台乙"]
+        );
     }
 
     #[test]

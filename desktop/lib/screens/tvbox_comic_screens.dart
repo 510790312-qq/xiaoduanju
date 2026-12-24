@@ -111,6 +111,20 @@ List<MacCmsSite> tvBoxVodSites(AppController ctrl) {
       .toList();
 }
 
+/// Sites of the selected config withheld by the hiding rule
+/// (adult sites while the adult gate is closed; config-hidden
+/// sites are not counted). Android `hiddenSites` parity: the
+/// config card total and the visible list differ by this many,
+/// so surfaces say so instead of looking like a failed import.
+int tvBoxHiddenSiteCount(AppController ctrl) {
+  if (ctrl.settings.showAdult) return 0;
+  final configId = tvBoxSelectedConfigId(ctrl);
+  if (configId == null) return 0;
+  return ctrl.maccmsSites
+      .where((s) => s.belongsToConfig(configId) && s.adult && !s.hide)
+      .length;
+}
+
 /// Live lists of the selected config only.
 List<LivePlaylistSource> tvBoxLiveSources(AppController ctrl) {
   final configId = tvBoxSelectedConfigId(ctrl);
@@ -860,6 +874,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                   grouped.putIfAbsent(_pickerKindOf(s), () => []).add(s);
                 }
                 final hiddenPresent = categories.where((e) => hidden.contains(e.$1)).length;
+                final hiddenSites = tvBoxHiddenSiteCount(ctrl);
                 final probeTargets = <(String, Map<String, dynamic>)>[
                   for (final s in shownSites) (s.key, {'key': s.key}),
                   for (final (_, src) in shownLives) ('live:${src.id}', {'liveId': src.id}),
@@ -1000,6 +1015,13 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                             ),
                           ],
                         ),
+                        if (hiddenSites > 0) ...[
+                          const SizedBox(height: 10),
+                          Text(
+                            '另有 $hiddenSites 个站点按隐藏规则未显示',
+                            style: TextStyle(color: c.secondary, fontSize: 12),
+                          ),
+                        ],
                         if (categories.isNotEmpty) ...[
                           const SizedBox(height: 12),
                           Wrap(
@@ -2652,6 +2674,14 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
                 ],
               ),
             ),
+            if (mode == 0 && vodSites.isNotEmpty && tvBoxHiddenSiteCount(ctrl) > 0)
+              Padding(
+                padding: EdgeInsets.only(left: metrics.logoLeft, right: IdjLayout.contentRight, top: 6),
+                child: Text(
+                  '另有 ${tvBoxHiddenSiteCount(ctrl)} 个站点按隐藏规则未显示',
+                  style: TextStyle(color: c.secondary, fontSize: 12),
+                ),
+              ),
             // 点播海报/直播类目栏上贴网站条，只留 4 间距。
             const SizedBox(height: 4),
             Expanded(
