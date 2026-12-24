@@ -68,18 +68,42 @@ class TVBoxConfigTest {
         """.trimIndent())
         assertEquals("https://h.example/dir/jar/a.jar", SpiderRef.parse(c.spider).url)
         assertEquals("https://h.example/dir/l.png", c.logo); assertEquals("提示", c.notice)
-        assertEquals(listOf("js", "jar", "py", "t4", "x", "无 key"), c.sites.map { it.key })
+        // a reused key with different content keeps both sites instead of silently dropping the later one
+        assertEquals(listOf("js", "jar", "py", "t4", "t4#2", "x", "无 key"), c.sites.map { it.key })
+        assertEquals("https://t4.example/api2", c.sites[4].api)
         val (js, jar, py, t4) = c.sites
         assertEquals(SiteKind.Js, js.kind); assertEquals("https://h.example/dir/js/rule.js", js.ext); assertFalse(js.searchable); assertTrue(js.filterable); assertEquals(30_000, js.timeoutMs); assertEquals(listOf("电影", "剧集"), js.categories)
         assertEquals("https://h.example/x.json", JSONObject(jar.ext).getString("site")); assertEquals("https://h.example/dir/y.txt", JSONObject(jar.ext).getJSONArray("list").getString(0))
         assertEquals("https://h.example/dir/b.jar", c.jarOf(jar)); assertEquals(mapOf("User-Agent" to "U1"), jar.headers); assertEquals(c.spider, c.jarOf(js)); assertFalse(jar.changeable)
         assertEquals("https://h.example/dir/py/demo.py" to "", PySpider.script(py.api, py.ext))
-        assertEquals("https://t4.example/api", t4.api); assertTrue(c.sites[4].adult)
-        assertEquals(SiteKind.CmsXml, c.sites[5].kind)
+        assertEquals("https://t4.example/api", t4.api); assertTrue(c.sites[5].adult)
+        assertEquals(SiteKind.CmsXml, c.sites[6].kind)
         assertTrue(c.hasCode)
         assertEquals(listOf("聚合", "json", "web"), c.parses.map { it.name }); assertEquals(listOf("qq", "qiyi"), c.parses[1].flags); assertEquals("P", c.parses[1].headers["User-Agent"])
         assertEquals(mapOf("a.example" to "1.2.3.4"), c.hosts); assertEquals("v.example", c.headers.single().host); assertEquals(listOf("阿里"), c.doh.map { it.name })
         assertEquals(3, c.rules.size); assertTrue(c.rules[1].matches("www.old.example")); assertTrue(c.rules[2].matches("any.example")); assertEquals(listOf("master,m3u8"), c.rules[0].regex)
+    }
+
+    @Test fun reusedKeysAndSharedLiveAddressesKeepEveryEntry() {
+        // Shape of a real config that reported missing sites: many type-3 .py sites, one key reused for a
+        // second script, lives with missing commas and the same address under two names.
+        val c = config("""
+            {"spider":"","sites":[
+              {"key":"a","name":"甲.py","type":3,"api":"https://h.example/py/甲.py"},
+              {"key":"b","name":"乙.py｜🔞","type":3,"api":"https://h.example/py/乙.py"},
+              {"key":"b","name":"乙_1.py｜🔞","type":3,"api":"https://h.example/py/乙_1.py"},
+              {"key":"a","name":"甲.py","type":3,"api":"https://h.example/py/甲.py"}],
+             "lives":[
+              {"name":"一线","url":"https://l.example/x.m3u"}
+              {"name":"二线","url":"https://l.example/x.m3u"},
+              {"name":"一线","url":"https://l.example/x.m3u"}]}
+        """.trimIndent())
+        assertEquals(listOf("a", "b", "b#2"), c.sites.map { it.key })
+        assertEquals(listOf("甲.py", "乙.py｜🔞", "乙_1.py｜🔞"), c.sites.map { it.name })
+        assertEquals(listOf(false, true, true), c.sites.map { it.adult })
+        assertTrue(c.sites.all { it.kind == SiteKind.Py })
+        assertEquals(listOf("一线", "二线"), c.lives.map { it.name })
+        assertEquals(2, c.lives.map { it.identity }.distinct().size)
     }
 
     @Test fun depotsAreListedAndMayNestOnce() {

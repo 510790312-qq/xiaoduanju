@@ -184,7 +184,7 @@ fun TVBoxHubScreen(onOpenConfig: () -> Unit, onOpenDetail: (sid: String) -> Unit
     }
 
     if (picker && repo != null) {
-        if (model.mode == 0) SitePicker(repo, sites, site?.uid, onDismiss = { picker = false }, onConfig = { picker = false; onOpenConfig() }) { picker = false; store.setLastSite(repo.id, it); model.search.clear() }
+        if (model.mode == 0) SitePicker(repo, sites, site?.uid, hidden = if (adult) 0 else repo.sites.count { it.site.adult && !it.site.hide }, onDismiss = { picker = false }, onConfig = { picker = false; onOpenConfig() }) { picker = false; store.setLastSite(repo.id, it); model.search.clear() }
         else LivePicker(repo, lives, live?.uid, onDismiss = { picker = false }, onConfig = { picker = false; onOpenConfig() }) { picker = false; store.setLastLive(repo.id, it) }
     }
     if (asking && repo != null) TrustDialog(repo, { ok -> asking = false; store.setTrust(repo.id, if (ok) Trust.Trusted else Trust.Denied) }, { asking = false; store.setTrust(repo.id, Trust.Denied) })
@@ -515,7 +515,7 @@ private fun FilterSheet(pane: SitePane, tid: String, onDismiss: () -> Unit) {
 // ---------------------------------------------------------------------------------------------------------------- pickers
 
 @Composable
-private fun SitePicker(repo: TVBoxRepo, sites: List<TVBoxSiteRef>, current: String?, onDismiss: () -> Unit, onConfig: () -> Unit, onPick: (String) -> Unit) {
+private fun SitePicker(repo: TVBoxRepo, sites: List<TVBoxSiteRef>, current: String?, hidden: Int = 0, onDismiss: () -> Unit, onConfig: () -> Unit, onPick: (String) -> Unit) {
     val store = IdjApp.instance.tvbox
     var query by remember { mutableStateOf("") }
     var kind by remember { mutableStateOf("全部") }
@@ -523,6 +523,8 @@ private fun SitePicker(repo: TVBoxRepo, sites: List<TVBoxSiteRef>, current: Stri
     val shown = remember(sites, query, kind) { sites.filter { (kind == "全部" || it.site.kind.badge == kind) && (query.isBlank() || it.site.name.contains(query.trim(), true) || it.site.key.contains(query.trim(), true)) } }
     TvSheet("选择站点", onDismiss, trailing = { MiniButton("切换配置", onConfig) }) {
         TvSearchField(query, { query = it }, "搜索 ${sites.size} 个站点", Modifier.padding(horizontal = 16.dp))
+        // The config total and this list differ when the hiding rule applies; say so instead of looking broken.
+        if (hidden > 0) TvText("另有 $hidden 个站点按隐藏规则未显示", Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
         if (kinds.size > 2) ChipRow(kinds, kind, { it }, { kind = it }, small = true, modifier = Modifier.padding(top = 8.dp))
         Spacer(Modifier.height(6.dp))
         LazyColumn(Modifier.weight(1f, fill = false)) {

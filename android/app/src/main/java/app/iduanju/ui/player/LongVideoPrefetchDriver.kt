@@ -19,6 +19,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 
@@ -40,51 +41,107 @@ internal class LongVideoPrefetchDriver(
     private val playable: Playable,
     private val budgetBytes: Long,
 ) {
+    private val stateLock = Any()
     private var prefetcher: LongVideoPrefetcher? = null
     private var startJob: Job? = null
     private var pollJob: Job? = null
     private var timeAxis = true
     private var totalBytes = 0L
+    @Volatile private var stopped = false
 
     fun start(scope: CoroutineScope) {
         stop()
-        startJob = scope.launch(Dispatchers.IO) {
-            val units = runCatching { loadUnits() }.getOrNull() ?: return@launch
-            if (units.isEmpty()) return@launch
-            val engine = LongVideoPrefetcher(
-                budgetBytes = budgetBytes,
-                headers = PlayerHttp.safe(playable.headers),
-                scope = scope,
-                fetch = { unit, headers -> fetchUnit(unit, headers) },
-                isLowStorage = { usableSpace() < PrefetchSettings.LOW_STORAGE_BYTES },
-                onLowStorage = { android.util.Log.i("IDJ", "long-video prefetch paused: low storage") },
-            )
-            prefetcher = engine
-            engine.setUnits(units)
-            engine.setPosition(currentAxisPosition())
-            pollJob = scope.launch {
-                while (isActive) {
-                    delay(1_000)
-                    runCatching { engine.setPosition(currentAxisPosition()) }
+        synchronized(stateLock) {
+            stopped = false
+            startJob = scope.launch(Dispatchers.IO) {
+                val units = try {
+                    loadUnits()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                } ?: return@launch
+                if (units.isEmpty() || stopped || !isActive) return@launch
+                val engine = LongVideoPrefetcher(
+                    budgetBytes = budgetBytes,
+                    headers = PlayerHttp.safe(playable.headers),
+                    scope = scope,
+                    fetch = { unit, headers -> fetchUnit(unit, headers) },
+                    isLowStorage = { usableSpace() < PrefetchSettings.LOW_STORAGE_BYTES },
+                    onLowStorage = { android.util.Log.i("IDJ", "long-video prefetch paused: low storage") },
+                )
+                val installed = synchronized(stateLock) {
+                    if (stopped || !isActive) false else {
+                        prefetcher = engine
+                        true
+                    }
+                }
+                if (!installed) {
+                    engine.stop()
+                    return@launch
+                }
+                engine.setUnits(units)
+                try {
+                    engine.setPosition(currentAxisPosition())
+                } catch (e: CancellationException) {
+                    engine.stop()
+                    throw e
+                } catch (e: Exception) {
+                    // Player released or in a bad state before first poll; abort cleanly without crashing scope.
+                    engine.stop()
+                    return@launch
+                }
+                val nextPoll = scope.launch(Dispatchers.IO) {
+                    while (isActive && !stopped) {
+                        delay(1_000)
+                        if (stopped) break
+                        try {
+                            engine.setPosition(currentAxisPosition())
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            // Player released or in a bad state between polls; skip this tick.
+                        }
+                    }
+                }
+                val kept = synchronized(stateLock) {
+                    if (stopped || !isActive) false else {
+                        pollJob = nextPoll
+                        true
+                    }
+                }
+                if (!kept) {
+                    nextPoll.cancel()
+                    engine.stop()
                 }
             }
         }
     }
 
     fun stop() {
-        startJob?.cancel()
-        pollJob?.cancel()
-        prefetcher?.stop()
-        startJob = null
-        pollJob = null
-        prefetcher = null
+        val (sJob, pJob, engine) = synchronized(stateLock) {
+            stopped = true
+            val tuple = Triple(startJob, pollJob, prefetcher)
+            startJob = null
+            pollJob = null
+            prefetcher = null
+            tuple
+        }
+        sJob?.cancel()
+        pJob?.cancel()
+        engine?.stop()
     }
 
-    /** Current playhead on the units' axis: seconds for HLS, bytes for MP4 chunks. */
-    private fun currentAxisPosition(): Double {
-        if (timeAxis) return player.currentPosition / 1000.0
-        val duration = player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: return 0.0
-        return player.currentPosition.toDouble() / duration * totalBytes
+    /**
+     * Current playhead on the units' axis: seconds for HLS, bytes for MP4 chunks.
+     *
+     * Read on [Dispatchers.Main]: ExoPlayer is confined to its application thread, while
+     * this driver runs on IO, so reading the position there crashes with a wrong-thread error.
+     */
+    private suspend fun currentAxisPosition(): Double = withContext(Dispatchers.Main) {
+        if (timeAxis) return@withContext player.currentPosition / 1000.0
+        val duration = player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: return@withContext 0.0
+        player.currentPosition.toDouble() / duration * totalBytes
     }
 
     private fun usableSpace(): Long =
@@ -157,7 +214,7 @@ internal class LongVideoPrefetchDriver(
     }
 
     /** Downloads one unit into the long-video cache; returns the bytes now held for it. */
-    private suspend fun fetchUnit(unit: PrefetchUnit, headers: Map<String, String>): Int {
+    private suspend fun fetchUnit(unit: PrefetchUnit, headers: Map<String, String>): Int = withContext(Dispatchers.IO) {
         val cache = LongVideoCache.get() ?: throw IOException("prefetch cache unavailable")
         val spec = DataSpec.Builder().setUri(unit.url)
             .setPosition(unit.range?.first ?: 0L)
@@ -171,7 +228,13 @@ internal class LongVideoPrefetchDriver(
                 bytes = bytesCached
             }
         }
-        withContext(Dispatchers.IO) { CacheWriter(source, spec, null, listener).cache() }
-        return bytes.toInt()
+        val writer = CacheWriter(source, spec, null, listener)
+        try {
+            runInterruptible { writer.cache() }
+        } catch (e: CancellationException) {
+            writer.cancel()
+            throw e
+        }
+        bytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 }

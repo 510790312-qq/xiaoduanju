@@ -338,6 +338,8 @@ fun TVBoxConfigScreen(onBack: () -> Unit) {
                             Row(Modifier.padding(horizontal = 16.dp)) {
                                 CapsuleButton(if (listCollapsed) "一键展开" else "一键收起", if (listCollapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess) { listCollapsed = !listCollapsed }
                             }
+                            val hiddenSites = if (adult) 0 else repo.sites.count { it.site.adult && !it.site.hide }
+                            if (tab == "点播站点" && hiddenSites > 0) TvText("另有 $hiddenSites 个站点按隐藏规则未显示", Modifier.padding(horizontal = 16.dp))
                         }
                     }
                     if (!listCollapsed && tab == "点播站点") {

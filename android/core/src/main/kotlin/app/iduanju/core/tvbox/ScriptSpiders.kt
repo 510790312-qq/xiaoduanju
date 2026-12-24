@@ -49,7 +49,10 @@ class ScriptCache(private val dir: File, private val freshMs: Long = 30 * 60_000
     }
 
     private fun download(f: File, url: String, http: TVBoxHttp, headers: Map<String, String>, tag: Any?): String {
-        val text = http.text(url, headers, 20_000, tag)
+        // Name the stage: a stale config pointing at a deleted script is a 404 here, not an empty site.
+        val text = try { http.text(url, headers, 20_000, tag) } catch (e: IOException) {
+            throw IOException("脚本下载失败 ${TVBoxUrl.fileName(url)}：${SpiderErrors.text(e)}")
+        }
         if (text.trimStart().startsWith("<!DOCTYPE", true) || text.trimStart().startsWith("<html", true)) throw IOException("脚本地址返回的是网页：${TVBoxUrl.fileName(url)}")
         dir.mkdirs()
         runCatching {

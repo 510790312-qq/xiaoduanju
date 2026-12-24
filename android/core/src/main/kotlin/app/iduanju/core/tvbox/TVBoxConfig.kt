@@ -61,9 +61,11 @@ data class TVBoxLive(
     val epg: String = "", val logo: String = "", val ua: String = "", val referer: String = "", val origin: String = "",
     val headers: Map<String, String> = emptyMap(), val timeZone: String = "", val timeoutMs: Long = TVBoxSite.DEFAULT_TIMEOUT_MS,
     val pass: Boolean = false, val catchup: Catchup? = null, val groups: List<LiveGroup> = emptyList(),
+    /** Set only when another live entry in the same config shares the address under a different name. */
+    val idSuffix: String = "",
 ) {
     /** What identifies this list inside its config (contract: `repoId + "|live|" + url`). */
-    val identity: String get() = url.ifEmpty { if (api.isNotEmpty()) "$api $ext" else name }
+    val identity: String get() = url.ifEmpty { if (api.isNotEmpty()) "$api $ext" else name } + if (idSuffix.isEmpty()) "" else "|$idSuffix"
     /** type 3 = the list comes from a spider's `liveContent`. */
     val kind: SiteKind? get() = if (api.isEmpty()) null else SiteKind.of(3, api).takeIf { it != SiteKind.Unsupported }
     val requestHeaders: Map<String, String> get() = buildMap {
@@ -167,12 +169,42 @@ data class TVBoxConfig(
                     val logo = resolveRelative(base, J.firstNonEmpty(J.str(item.opt("xinimg")), J.str(item.opt("logo")), J.str(item.opt("img"))).trim())
                     add(TVBoxLive(name = displayName, url = url, logo = logo))
                 }
-            }.distinctBy { it.identity }
+            }.let(::uniqueLives)
+        }
+
+        /**
+         * Configs in the wild reuse a site key for a different site (same key, another script/name): dropping the
+         * later one makes it silently vanish from the list. Exact duplicates still collapse; a reused key with
+         * different content keeps both, the later key gaining a `#2` / `#3` suffix so uids stay unique.
+         */
+        private fun uniqueSites(list: List<TVBoxSite>): List<TVBoxSite> {
+            val seen = HashSet<Triple<String, String, String>>()
+            val used = HashSet<String>()
+            return list.mapNotNull { s ->
+                if (!seen.add(Triple(s.key, s.api, s.name))) null
+                else if (used.add(s.key)) s
+                else {
+                    var n = 2
+                    while (!used.add("${s.key}#$n")) n++
+                    s.copy(key = "${s.key}#$n")
+                }
+            }
+        }
+
+        /** Same address under two names is two entries the author meant to show; only exact repeats collapse. */
+        private fun uniqueLives(list: List<TVBoxLive>): List<TVBoxLive> {
+            val seen = HashSet<Pair<String, String>>()
+            val used = HashSet<String>()
+            return list.mapNotNull { l ->
+                if (!seen.add(l.name to l.identity)) null
+                else if (used.add(l.identity)) l
+                else l.copy(idSuffix = l.name).also { used.add(it.identity) }
+            }
         }
 
         private fun config(o: JSONObject, base: String): TVBoxConfig {
-            val sites = J.arr(o.opt("sites")).mapNotNull { (it as? JSONObject)?.let(::site) }.distinctBy { it.key }
-            val allLives = (lives(J.arr(o.opt("lives")), base) + pingtai(o, base)).distinctBy { it.identity }
+            val sites = uniqueSites(J.arr(o.opt("sites")).mapNotNull { (it as? JSONObject)?.let(::site) })
+            val allLives = uniqueLives(lives(J.arr(o.opt("lives")), base) + pingtai(o, base))
             return TVBoxConfig(
                 spider = J.str(o.opt("spider")).trim(), sites = sites, lives = allLives,
                 parses = J.arr(o.opt("parses")).mapNotNull { (it as? JSONObject)?.let(::parseEntry) }.distinctBy { it.name },
@@ -260,7 +292,7 @@ data class TVBoxConfig(
                 }
             }
             if (inline.length() > 0) out.add(0, TVBoxLive(name = "配置直播", groups = LiveParser.json(inline)))
-            return out.distinctBy { it.identity }
+            return uniqueLives(out)
         }
 
         private fun redirects(o: JSONObject, channels: JSONArray, base: String): List<TVBoxLive> = J.arr(channels).flatMapIndexed { i, c ->
