@@ -227,6 +227,7 @@ class PluginSubscriptionEntry {
   final String url;
   final String? icon;
   final String author;
+  final bool adult;
 
   const PluginSubscriptionEntry({
     required this.id,
@@ -237,6 +238,7 @@ class PluginSubscriptionEntry {
     required this.url,
     this.icon,
     this.author = '',
+    this.adult = false,
   });
 
   String get typeLabel => switch (pluginType) {
@@ -258,6 +260,7 @@ class PluginSubscriptionEntry {
     url: (j['url'] ?? j['manifest'] ?? '').toString(),
     icon: j['icon']?.toString(),
     author: (j['author'] ?? '').toString(),
+    adult: j['adult'] == true,
   );
 }
 
@@ -318,18 +321,73 @@ class PluginSubscription {
     return (n.isEmpty || n == url.trim()) ? '未命名订阅源' : n;
   }
 
+  /// Distinct catalog plugins by id, higher version wins (same rule as
+  /// Android). Filtering before distinct means a same-id adult+non-adult
+  /// pair counts as visible, never double-counted as hidden.
+  static List<SubscriptionPluginEntry> distinctPlugins(
+    Iterable<SubscriptionPluginEntry> entries,
+  ) {
+    final byId = <String, SubscriptionPluginEntry>{};
+    for (final e in entries) {
+      final prev = byId[e.id];
+      if (prev == null ||
+          comparePluginVersions(e.version ?? '', prev.version ?? '') > 0) {
+        byId[e.id] = e;
+      }
+    }
+    return byId.values.toList();
+  }
+
   List<SubscriptionPluginEntry> visiblePlugins(bool showAdult) =>
-      plugins.where((e) => showAdult || !e.adult).toList();
+      distinctPlugins(plugins.where((e) => showAdult || !e.adult));
 
-  /// Total catalog plugins; legacy records without a catalog keep their
-  /// historical count until the next sync.
-  int totalCount(bool showAdult) => plugins.isEmpty ? pluginCount : visiblePlugins(showAdult).length;
+  /// Total catalog plugins, hidden ones included, so the total reconciles
+  /// with visible + hidden and matches Android for the same subscription.
+  /// Legacy records without a catalog keep their historical count.
+  int get totalCount => plugins.isEmpty ? pluginCount : distinctPlugins(plugins).length;
 
-  /// Installed among the catalog, computed live from installed plugin ids.
+  int visibleCount(bool showAdult) =>
+      plugins.isEmpty ? pluginCount : visiblePlugins(showAdult).length;
+
+  /// Plugins hidden by the adult rule right now (0 once adult is shown).
+  int hiddenCount(bool showAdult) =>
+      plugins.isEmpty ? 0 : totalCount - visibleCount(showAdult);
+
+  /// Installed among the visible catalog, computed live from installed ids.
   /// Legacy records (no catalog) report their historical installed count.
   int installedCountIn(Set<String> installedIds, bool showAdult) => plugins.isEmpty
       ? pluginCount
       : visiblePlugins(showAdult).where((e) => installedIds.contains(e.id)).length;
+
+  /// Distinct catalog CMS sites by api, non-adult entry preferred.
+  static List<SubscriptionCmsEntry> distinctCms(Iterable<SubscriptionCmsEntry> entries) {
+    final byApi = <String, SubscriptionCmsEntry>{};
+    for (final e in entries) {
+      final prev = byApi[e.api];
+      if (prev == null || (prev.adult && !e.adult)) byApi[e.api] = e;
+    }
+    return byApi.values.toList();
+  }
+
+  List<SubscriptionCmsEntry> visibleCms(bool showAdult) =>
+      distinctCms(cms.where((e) => showAdult || !e.adult));
+
+  /// Total catalog CMS sites, hidden ones included.
+  int get cmsTotalCount => cms.isEmpty ? cmsCount : distinctCms(cms).length;
+
+  int hiddenCmsCount(bool showAdult) =>
+      cms.isEmpty ? 0 : cmsTotalCount - visibleCms(showAdult).length;
+
+  /// One-line hidden-count hint shared by every subscription surface;
+  /// empty when nothing is hidden. Never reveals how to unhide.
+  String hiddenHint(bool showAdult) {
+    final parts = <String>[
+      if (hiddenCount(showAdult) > 0) '另有 ${hiddenCount(showAdult)} 个插件按隐藏规则未显示',
+      if (hiddenCmsCount(showAdult) > 0)
+        '另有 ${hiddenCmsCount(showAdult)} 个采集站按隐藏规则未显示',
+    ];
+    return parts.join(' · ');
+  }
 }
 
 class PluginUpdateItem {

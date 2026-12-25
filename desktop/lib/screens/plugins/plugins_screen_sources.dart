@@ -305,9 +305,17 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
                                           const SizedBox(width: 8),
                                           _buildMiniTag(
                                             c,
-                                            '共 ${sub.totalCount(ctrl.settings.showAdult)} 个插件',
+                                            '共 ${sub.totalCount} 个插件',
                                             color: c.secondary,
                                           ),
+                                          if (sub.cmsTotalCount > 0) ...[
+                                            const SizedBox(width: 6),
+                                            _buildMiniTag(
+                                              c,
+                                              '共 ${sub.cmsTotalCount} 个采集站',
+                                              color: c.secondary,
+                                            ),
+                                          ],
                                           const SizedBox(width: 6),
                                           _buildMiniTag(
                                             c,
@@ -327,7 +335,11 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
                                       ),
                                       const SizedBox(height: 3),
                                       Text(
-                                        sub.hasError ? '错误：${sub.lastError}' : '添加后默认不安装，点「查看」勾选安装',
+                                        sub.hasError
+                                            ? '错误：${sub.lastError}'
+                                            : (sub.hiddenHint(ctrl.settings.showAdult).isNotEmpty
+                                                  ? '${sub.hiddenHint(ctrl.settings.showAdult)} · 点「查看」勾选安装'
+                                                  : '添加后默认不安装，点「查看」勾选安装'),
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
@@ -376,7 +388,11 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
                                     final ok = await _confirmDangerDialog(
                                       c: c,
                                       title: '移除订阅「${sub.displayName}」？',
-                                      message: '仅删除该订阅记录，已安装的插件会保留在频道工作台中。',
+                                      message:
+                                          '共 ${sub.totalCount} 个插件'
+                                          '${sub.cmsTotalCount > 0 ? '、${sub.cmsTotalCount} 个采集站' : ''}'
+                                          '${sub.hiddenHint(ctrl.settings.showAdult).isNotEmpty ? '（${sub.hiddenHint(ctrl.settings.showAdult)}）' : ''}。'
+                                          '仅删除该订阅记录，已安装的插件会保留在频道工作台中。',
                                       confirmLabel: '确认移除',
                                     );
                                     if (ok) await ctrl.removeSubscription(sub.url);
@@ -447,7 +463,7 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
                       e.id.toLowerCase().contains(q),
                 )
                 .toList();
-            final cmsEntries = sub.cms.where((e) => showAdult || !e.adult).toList();
+            final cmsEntries = sub.visibleCms(showAdult);
             final existingCms = ctrl.maccmsSites.map((s) => _normalizeCmsApiForCompare(s.api)).toSet();
             final selectedCount = selectedPlugins.length + selectedCms.length;
 
@@ -512,9 +528,16 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
                                     ),
                                   ),
                                   Text(
-                                    '共 ${sub.totalCount(showAdult)} 个插件 · 已装 ${sub.installedCountIn(installedById.keys.toSet(), showAdult)} · 勾选后安装',
+                                    '共 ${sub.totalCount} 个插件'
+                                    '${sub.cmsTotalCount > 0 ? ' · 共 ${sub.cmsTotalCount} 个采集站' : ''}'
+                                    ' · 已装 ${sub.installedCountIn(installedById.keys.toSet(), showAdult)} · 勾选后安装',
                                     style: TextStyle(color: c.secondary, fontSize: 11.5),
                                   ),
+                                  if (sub.hiddenHint(showAdult).isNotEmpty)
+                                    Text(
+                                      sub.hiddenHint(showAdult),
+                                      style: TextStyle(color: c.tertiary, fontSize: 11.5),
+                                    ),
                                 ],
                               ),
                             ),
@@ -580,7 +603,9 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
                                   Padding(
                                     padding: const EdgeInsets.symmetric(vertical: 20),
                                     child: Text(
-                                      '没有匹配的插件',
+                                      q.isEmpty && sub.hiddenCount(showAdult) > 0
+                                          ? '插件按隐藏规则未显示'
+                                          : '没有匹配的插件',
                                       style: TextStyle(color: c.tertiary, fontSize: 12.5),
                                     ),
                                   ),
@@ -663,10 +688,10 @@ extension _PluginsScreenSourcesExt on _PluginsScreenState {
                                       ],
                                     ),
                                   ),
-                                if (cmsEntries.isNotEmpty) ...[
+                                if (sub.cmsTotalCount > 0) ...[
                                   const SizedBox(height: 6),
                                   Text(
-                                    '采集站',
+                                    '采集站（共 ${sub.cmsTotalCount} 个）',
                                     style: TextStyle(
                                       color: c.secondary,
                                       fontSize: 12,
@@ -1071,7 +1096,26 @@ class _SubscriptionCatalogDialogState extends State<_SubscriptionCatalogDialog> 
         listenable: ctrl,
         builder: (_, _) {
           final sub = ctrl.subscriptions.where((s) => s.url == widget.subscriptionUrl).firstOrNull;
-          final entries = sub?.entries ?? const <PluginSubscriptionEntry>[];
+          final showAdult = ctrl.settings.showAdult;
+          // Visible catalog entries only: adult entries stay hidden, and
+          // legacy entries without an adult flag are cross-checked against
+          // the catalog's hidden ids. Distinct by id, higher version wins,
+          // so chip counts reconcile with the header total + hidden hint.
+          final hiddenIds = sub == null
+              ? const <String>{}
+              : sub.plugins
+                    .map((e) => e.id)
+                    .toSet()
+                    .difference(sub.visiblePlugins(showAdult).map((e) => e.id).toSet());
+          final entriesById = <String, PluginSubscriptionEntry>{};
+          for (final e in sub?.entries ?? const <PluginSubscriptionEntry>[]) {
+            if (!showAdult && (e.adult || hiddenIds.contains(e.id))) continue;
+            final prev = entriesById[e.id];
+            if (prev == null || comparePluginVersions(e.version, prev.version) > 0) {
+              entriesById[e.id] = e;
+            }
+          }
+          final entries = entriesById.values.toList();
           final installedById = {for (final p in ctrl.plugins) p.id: p};
 
           int availableCnt = 0;
@@ -1154,11 +1198,18 @@ class _SubscriptionCatalogDialogState extends State<_SubscriptionCatalogDialog> 
                               Text(
                                 sub == null
                                     ? '共 0 个插件 · 已装 0'
-                                    : '共 ${sub.totalCount(ctrl.settings.showAdult)} 个插件 · 已装 ${sub.installedCountIn(ctrl.plugins.map((e) => e.id).toSet(), ctrl.settings.showAdult)}',
+                                    : '共 ${sub.totalCount} 个插件 · 已装 ${sub.installedCountIn(ctrl.plugins.map((e) => e.id).toSet(), showAdult)}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(color: c.tertiary, fontSize: 11.5),
                               ),
+                              if (sub != null && sub.hiddenHint(showAdult).isNotEmpty)
+                                Text(
+                                  sub.hiddenHint(showAdult),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(color: c.tertiary, fontSize: 11.5),
+                                ),
                             ],
                           ),
                         ),
@@ -1226,7 +1277,11 @@ class _SubscriptionCatalogDialogState extends State<_SubscriptionCatalogDialog> 
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Text(
-                                    sub?.hasError == true ? '上次拉取失败：${sub!.lastError}' : '订阅目录尚未缓存，请点击右上角「刷新目录」',
+                                    sub?.hasError == true
+                                        ? '上次拉取失败：${sub!.lastError}'
+                                        : (sub != null && sub.hiddenHint(showAdult).isNotEmpty
+                                              ? sub.hiddenHint(showAdult)
+                                              : '订阅目录尚未缓存，请点击右上角「刷新目录」'),
                                     textAlign: TextAlign.center,
                                     style: TextStyle(
                                       color: sub?.hasError == true ? c.danger : c.secondary,

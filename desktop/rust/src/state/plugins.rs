@@ -84,6 +84,7 @@ pub(crate) fn parse_subscription_entries(val: &Value, base_url: &Url) -> Vec<Plu
             url: resolved_url,
             icon: opt_str_field(entry.get("icon")),
             author,
+            adult: entry.get("adult").and_then(|v| v.as_bool()).unwrap_or(false),
         });
     }
     entries
@@ -387,11 +388,8 @@ impl CoreEngine {
                     manifest.hash(&mut h);
                     id = format!("sub-entry-{:x}", h.finish());
                 }
-                if plugins.iter().any(|p| p.id == id) {
-                    continue;
-                }
                 let entry_name = str_field(entry.get("name"));
-                plugins.push(SubscriptionPluginEntry {
+                let cand = SubscriptionPluginEntry {
                     name: if entry_name.is_empty() { id.clone() } else { entry_name },
                     id,
                     manifest,
@@ -399,21 +397,45 @@ impl CoreEngine {
                     adult: entry.get("adult").and_then(|v| v.as_bool()),
                     version: opt_str_field(entry.get("version")),
                     description: opt_str_field(entry.get("description")),
-                });
+                };
+                // 同 id 只留一条：优先非成人（隐藏时仍可见，与安卓 distinct 口径一致），
+                // 同为成人/非成人时留版本高的。
+                if let Some(prev) = plugins.iter_mut().find(|p| p.id == cand.id) {
+                    let prev_adult = prev.adult.unwrap_or(false);
+                    let cand_adult = cand.adult.unwrap_or(false);
+                    let replace = (prev_adult && !cand_adult)
+                        || (prev_adult == cand_adult
+                            && compare_versions(
+                                cand.version.as_deref().unwrap_or(""),
+                                prev.version.as_deref().unwrap_or(""),
+                            ) == Ordering::Greater);
+                    if replace {
+                        *prev = cand;
+                    }
+                    continue;
+                }
+                plugins.push(cand);
             }
         }
         let mut cms: Vec<SubscriptionCmsEntry> = Vec::new();
         if let Some(arr) = val.get("cms").and_then(|v| v.as_array()) {
             for c in arr {
                 let api = normalize_maccms_api(&str_field(c.get("api")));
-                if Url::parse(&api).is_err() || cms.iter().any(|x| x.api == api) {
+                if Url::parse(&api).is_err() {
                     continue;
                 }
-                cms.push(SubscriptionCmsEntry {
+                let cand = SubscriptionCmsEntry {
                     name: str_field(c.get("name")),
                     api,
                     adult: c.get("adult").and_then(|v| v.as_bool()),
-                });
+                };
+                if let Some(prev) = cms.iter_mut().find(|x| x.api == cand.api) {
+                    if prev.adult.unwrap_or(false) && !cand.adult.unwrap_or(false) {
+                        *prev = cand;
+                    }
+                    continue;
+                }
+                cms.push(cand);
             }
         }
         (name, plugins, cms)
@@ -646,6 +668,17 @@ impl CoreEngine {
                 Self::parse_subscription_catalog(&val, &parsed);
             let plugin_count = catalog_plugins.len();
             let cms_count = catalog_cms.len();
+            let show_adult = self.store.read().state.settings.show_adult;
+            let hidden_plugin_count = if show_adult {
+                0
+            } else {
+                catalog_plugins.iter().filter(|p| p.adult.unwrap_or(false)).count()
+            };
+            let hidden_cms_count = if show_adult {
+                0
+            } else {
+                catalog_cms.iter().filter(|c| c.adult.unwrap_or(false)).count()
+            };
             {
                 let mut s = self.store.write();
                 s.state.subscriptions.retain(|x| x.url != url_str);
@@ -682,6 +715,8 @@ impl CoreEngine {
                     "name": sub_name,
                     "pluginCount": plugin_count,
                     "cmsCount": cms_count,
+                    "hiddenPluginCount": hidden_plugin_count,
+                    "hiddenCmsCount": hidden_cms_count,
                 },
             }));
         }
@@ -753,7 +788,7 @@ impl CoreEngine {
                 sub.plugins = catalog_plugins.clone();
                 sub.cms = catalog_cms.clone();
                 sub.cms_count = catalog_cms.len();
-                sub.plugin_count = entries.len();
+                sub.plugin_count = catalog_plugins.len();
                 sub.updated_at_ms = now_ms;
                 sub.last_error = None;
             } else {
@@ -761,7 +796,7 @@ impl CoreEngine {
                     url: url_str.to_string(),
                     name: sub_name.unwrap_or_else(|| "插件订阅".to_string()),
                     updated_at_ms: now_ms,
-                    plugin_count: entries.len(),
+                    plugin_count: catalog_plugins.len(),
                     cms_count: catalog_cms.len(),
                     plugins: catalog_plugins.clone(),
                     cms: catalog_cms.clone(),
@@ -906,6 +941,7 @@ impl CoreEngine {
                         url: entry.manifest.clone(),
                         icon: None,
                         author: String::new(),
+                        adult: entry.adult.unwrap_or(false),
                     };
                     let replace = match best.get(&cand.id) {
                         None => true,
@@ -1156,5 +1192,34 @@ mod tests {
         assert_eq!(entries[0].plugin_type, "shortdrama");
         assert_eq!(entries[1].url, "https://cdn.example.com/b.idjplugin");
         assert_eq!(entries[1].author, "Bob");
+    }
+    #[test]
+    fn subscription_catalog_counts_reconcile_with_hidden() {
+        // 同 id 成人+非成人只留非成人（隐藏时可见），同 id 双非成人留高版本，
+        // 采集站同 api 只留非成人；总数 = 可见 + 隐藏。
+        let base = Url::parse("https://plugins.example.com/feed/subscription.json").unwrap();
+        let val = json!({
+            "name": "计数订阅",
+            "plugins": [
+                {"id": "a", "name": "A成人", "manifest": "a1.json", "adult": true, "version": "9.0"},
+                {"id": "a", "name": "A", "manifest": "a2.json", "version": "1.0"},
+                {"id": "b", "name": "B旧", "manifest": "b1.json", "version": "1.0"},
+                {"id": "b", "name": "B新", "manifest": "b2.json", "version": "2.0"},
+                {"id": "c", "name": "C成人", "manifest": "c.json", "adult": true}
+            ],
+            "cms": [
+                {"name": "站成人", "api": "https://cms.example.com/api.php", "adult": true},
+                {"name": "站", "api": "https://cms.example.com/api.php"},
+                {"name": "成人站", "api": "https://adult.example.com/api.php", "adult": true}
+            ]
+        });
+        let (_, plugins, cms) = CoreEngine::parse_subscription_catalog(&val, &base);
+        assert_eq!(plugins.len(), 3);
+        assert_eq!(plugins.iter().filter(|p| !p.adult.unwrap_or(false)).count(), 2);
+        assert_eq!(plugins.iter().find(|p| p.id == "b").unwrap().name, "B新");
+        assert_eq!(cms.len(), 2);
+        assert_eq!(cms.iter().filter(|c| !c.adult.unwrap_or(false)).count(), 1);
+        let entries = parse_subscription_entries(&val, &base);
+        assert_eq!(entries.iter().filter(|e| e.adult).count(), 2);
     }
 }

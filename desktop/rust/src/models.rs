@@ -232,6 +232,8 @@ pub struct PluginSubscriptionEntry {
     pub icon: Option<String>,
     #[serde(default)]
     pub author: String,
+    #[serde(default)]
+    pub adult: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

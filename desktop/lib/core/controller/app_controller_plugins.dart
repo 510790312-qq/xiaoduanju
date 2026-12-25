@@ -160,8 +160,15 @@ extension AppControllerPluginsExt on AppController {
           if (sub is Map) {
             final name = (sub['name'] ?? '').toString().trim();
             final total = (sub['pluginCount'] as num?)?.toInt() ?? 0;
+            final cmsTotal = (sub['cmsCount'] as num?)?.toInt() ?? 0;
+            final hiddenPlugins = (sub['hiddenPluginCount'] as num?)?.toInt() ?? 0;
+            final hiddenCms = (sub['hiddenCmsCount'] as num?)?.toInt() ?? 0;
             showToast(
-              '已添加订阅「${name.isEmpty ? '未命名订阅源' : name}」，共 $total 个插件，请在订阅源中勾选安装',
+              '已添加订阅「${name.isEmpty ? '未命名订阅源' : name}」，共 $total 个插件'
+              '${cmsTotal > 0 ? '、$cmsTotal 个采集站' : ''}'
+              '${hiddenPlugins > 0 ? '，另有 $hiddenPlugins 个插件按隐藏规则未显示' : ''}'
+              '${hiddenCms > 0 ? '，另有 $hiddenCms 个采集站按隐藏规则未显示' : ''}'
+              '，请在订阅源中勾选安装',
             );
           } else {
             final cnt = (res['installed'] as List?)?.length ?? 0;
@@ -200,12 +207,15 @@ extension AppControllerPluginsExt on AppController {
           showToast('刷新订阅失败：$err');
         } else {
           final cnt = (res['refreshed'] as num?)?.toInt() ?? 0;
-          final sub = res['subscription'];
-          final total = sub is Map ? ((sub['pluginCount'] as num?)?.toInt() ?? 0) : 0;
+          final sub = subscriptions.where((s) => s.url == url.trim()).firstOrNull;
+          final total = sub?.totalCount ?? 0;
+          final hint = sub?.hiddenHint(settings.showAdult) ?? '';
           showToast(
             cnt > 0
                 ? '订阅已刷新，已自动更新 $cnt 个已装插件（新插件未自动安装）'
-                : (total > 0 ? '订阅目录已刷新，共 $total 个插件（新插件未自动安装）' : '订阅目录已刷新'),
+                : (total > 0
+                      ? '订阅目录已刷新，共 $total 个插件${hint.isNotEmpty ? '，$hint' : ''}（新插件未自动安装）'
+                      : '订阅目录已刷新'),
           );
         }
       } catch (e) {
