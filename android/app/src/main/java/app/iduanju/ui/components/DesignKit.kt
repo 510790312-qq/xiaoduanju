@@ -811,17 +811,21 @@ internal val EXPANDED_MAX_HEIGHT = 220.dp
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun <T> CollapsibleChipRow(items: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit,
+                           small: Boolean = false, foldName: String = "分类", stateKey: Any? = null,
                            start: Dp = 16.dp, modifier: Modifier = Modifier) {
     val c = IdjThemeColors
-    var expanded by remember(items) { mutableStateOf(false) }
+    // [stateKey] pins the fold state across item-list churn (e.g. search groups arriving);
+    // without it a new list starts folded, as before.
+    var expanded by remember(stateKey ?: items) { mutableStateOf(false) }
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     BoxWithConstraints(modifier.fillMaxWidth().animateContentSize(DS.panel())) {
-        val widths = remember(items, density) {
-            items.map {
+        val labels = items.map(label)
+        val widths = remember(labels, density, small) {
+            labels.map {
                 // Bold is the wider (selected) weight, so a fitted row never squeezes on select.
-                measurer.measure(AnnotatedString(label(it)), TextStyle(fontSize = 13.5.sp, fontWeight = FontWeight.Bold), maxLines = 1).size.width +
-                    with(density) { 30.dp.roundToPx() }
+                measurer.measure(AnnotatedString(it), TextStyle(fontSize = if (small) 12.5.sp else 13.5.sp, fontWeight = FontWeight.Bold), maxLines = 1).size.width +
+                    with(density) { (if (small) 26.dp else 30.dp).roundToPx() }
             }
         }
         val spacing = with(density) { 8.dp.roundToPx() }
@@ -831,29 +835,31 @@ fun <T> CollapsibleChipRow(items: List<T>, selected: T, label: (T) -> String, on
         val avail = constraints.maxWidth - startPx - with(density) { 8.dp.roundToPx() } -
             if (overflow) with(density) { 40.dp.roundToPx() } else 0
         val firstRow = collapsibleChipFirstRow(widths, avail, spacing, items.indexOf(selected))
+        // Items shrank to one row: drop the fold so a later regrowth does not reopen it.
+        LaunchedEffect(overflow) { if (!overflow) expanded = false }
         val pick = { it: T -> expanded = false; onSelect(it) }
         Row(Modifier.fillMaxWidth().padding(start = start, end = 8.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (expanded && overflow) {
                 // Fresh scroll position on every expand; the fold button sits outside the
                 // scroll area, and chips keep their own clicks, so neither fights the scroll.
-                val expandedScroll = remember(items, expanded) { ScrollState(0) }
+                val expandedScroll = remember(stateKey ?: items, expanded) { ScrollState(0) }
                 FlowRow(Modifier.weight(1f).heightIn(max = EXPANDED_MAX_HEIGHT).verticalScroll(expandedScroll),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items.forEach { ToneChip(label(it), it == selected) { pick(it) } }
+                    items.forEach { ToneChip(label(it), it == selected, small = small) { pick(it) } }
                 }
             } else {
                 Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    firstRow.forEach { i -> ToneChip(label(items[i]), items[i] == selected) { pick(items[i]) } }
+                    firstRow.forEach { i -> ToneChip(label(items[i]), items[i] == selected, small = small) { pick(items[i]) } }
                 }
             }
             if (overflow) {
                 val rot by animateFloatAsState(if (expanded) 180f else 0f, DS.select(), label = "chipFold")
                 Box(Modifier.size(32.dp).clip(CircleShape).background(c.glass)
                     .border(1.dp, gradientBorderBrush(c.hairline), CircleShape)
-                    .pressClick(label = if (expanded) "收起分类" else "展开分类") { expanded = !expanded }
-                    .semantics { contentDescription = if (expanded) "收起分类" else "展开分类" },
+                    .pressClick(label = if (expanded) "收起$foldName" else "展开$foldName") { expanded = !expanded }
+                    .semantics { contentDescription = if (expanded) "收起$foldName" else "展开$foldName" },
                     contentAlignment = Alignment.Center) {
                     Icon(Icons.Rounded.KeyboardArrowDown, null,
                         Modifier.size(18.dp).graphicsLayer { rotationZ = rot }, tint = c.text)

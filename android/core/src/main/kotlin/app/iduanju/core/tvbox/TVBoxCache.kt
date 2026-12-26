@@ -10,6 +10,10 @@ class TVBoxCache(private val dir: File, private val maxBytes: Long = 48L shl 20)
 
     private val memory = object : LinkedHashMap<String, Hit>(32, 0.75f, true) { override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Hit>) = size > 24 }
     private val locks = ConcurrentHashMap<String, Any>()
+    /** Bumped by [clear]: a load that started before the clear must not write its old text back. */
+    private val generations = ConcurrentHashMap<String, Long>()
+
+    fun generation(owner: String): Long = generations[owner] ?: 0L
 
     private fun file(owner: String, key: String) = File(File(dir, owner.filter { it.isLetterOrDigit() || it == '-' || it == '_' }.take(40)), Bytes.hex(Bytes.md5(key)))
 
@@ -17,20 +21,22 @@ class TVBoxCache(private val dir: File, private val maxBytes: Long = 48L shl 20)
         val id = "$owner|$key"
         synchronized(memory) { memory[id] }?.let { return it }
         val f = file(owner, key)
+        val gen = generation(owner)
         val hit = synchronized(locks.getOrPut(owner) { Any() }) { if (f.isFile) runCatching { Hit(f.readText(), f.lastModified()) }.getOrNull() else null } ?: return null
-        // a put that came in between is newer than what was just read
-        if (small(hit.text)) synchronized(memory) { if (id !in memory) memory[id] = hit }
+        // a put that came in between is newer than what was just read; a clear in between wins
+        if (small(hit.text) && gen == generation(owner)) synchronized(memory) { if (id !in memory) memory[id] = hit }
         return hit
     }
 
     /** Larger texts (big live lists) are read from disk each time. */
     private fun small(text: String) = text.length < 1 shl 20
 
-    fun put(owner: String, key: String, text: String) {
-        val hit = Hit(text, System.currentTimeMillis())
-        synchronized(memory) { if (small(text)) memory["$owner|$key"] = hit else memory.remove("$owner|$key") }
+    fun put(owner: String, key: String, text: String, generation: Long = generation(owner)) {
         val f = file(owner, key)
         synchronized(locks.getOrPut(owner) { Any() }) {
+            if (generation != generation(owner)) return
+            val hit = Hit(text, System.currentTimeMillis())
+            synchronized(memory) { if (small(text)) memory["$owner|$key"] = hit else memory.remove("$owner|$key") }
             runCatching {
                 f.parentFile?.mkdirs()
                 val tmp = File(f.path + ".tmp")
@@ -41,8 +47,11 @@ class TVBoxCache(private val dir: File, private val maxBytes: Long = 48L shl 20)
     }
 
     fun clear(owner: String) {
-        synchronized(memory) { memory.keys.removeAll { it.startsWith("$owner|") } }
-        file(owner, "").parentFile?.deleteRecursively()
+        synchronized(locks.getOrPut(owner) { Any() }) {
+            generations.merge(owner, 1L, Long::plus)
+            synchronized(memory) { memory.keys.removeAll { it.startsWith("$owner|") } }
+            file(owner, "").parentFile?.deleteRecursively()
+        }
     }
 
     /** Oldest files first once the folder grows past its budget (called off the main thread at start). */

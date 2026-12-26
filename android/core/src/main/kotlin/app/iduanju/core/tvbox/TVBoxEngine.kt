@@ -229,6 +229,9 @@ class TVBoxEngine(private val net: TVBoxNet, private val platform: TVBoxPlatform
 
     /** [load] may hand over a first part before it is done. */
     private suspend fun <T> swr(owner: String, key: String, force: Boolean, map: (String) -> T, load: suspend (early: suspend (T) -> Unit) -> String, emit: suspend (Snapshot<T>) -> Unit, usable: (T) -> Boolean) {
+        // A config refresh clears the cache mid-load; this load's text is then pre-refresh
+        // content and must not be written back over the clear.
+        val generation = cache.generation(owner)
         val hit = cache.get(owner, key)
         val old = hit?.let { runCatching { map(it.text) }.getOrNull() }?.takeIf(usable)
         if (old != null) {
@@ -239,7 +242,7 @@ class TVBoxEngine(private val net: TVBoxNet, private val platform: TVBoxPlatform
         try {
             val text = load { if (old == null && usable(it)) emit(Snapshot(it, false)) }
             val value = map(text)
-            if (usable(value)) cache.put(owner, key, text)
+            if (usable(value)) cache.put(owner, key, text, generation)
             // many spiders answer their own failures with nothing: what is on screen stays
             emit(if (old != null && !usable(value)) Snapshot(old, true, "站点没有返回内容") else Snapshot(value, true))
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -631,6 +634,8 @@ class TVBoxEngine(private val net: TVBoxNet, private val platform: TVBoxPlatform
     fun restart(repoId: String) {
         scriptCache.clear()
         manualCheck.keys.filter { it.substringBefore('/') == repoId }.forEach { manualCheck.remove(it) }
+        synchronized(liveMemory) { liveMemory.values.removeAll { it.data.ref.repo.id == repoId } }
+        liveRefreshed.clear()
         sessions.keys.filter { it.substringBefore('/') == repoId }.forEach { sessions.remove(it)?.close() }
     }
 

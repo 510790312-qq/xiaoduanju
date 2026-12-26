@@ -97,6 +97,8 @@ class VodListState(private val scope: CoroutineScope, private val uid: String, v
         if (loadingPage == 1) unfinished = true
         job?.cancel()
     }
+
+    fun cancel() { run++; loading = false; job?.cancel() }
 }
 
 /** Everything shown for one site; kept while the hub is on the back stack. */
@@ -155,6 +157,9 @@ class SitePane(private val scope: CoroutineScope, val uid: String) {
         val f = folders.lastOrNull()
         if (f != null) list(f.id).load(true) else if (category.isEmpty()) load(true) else list(category, picked(category)).load(true)
     }
+
+    /** The config state this pane belongs to is gone; its loads must not land anywhere. */
+    fun cancel() { run++; job?.cancel(); lists.values.forEach { it.cancel() } }
 }
 
 /** Search in one site (paged) or in all of them (streaming). */
@@ -274,6 +279,8 @@ class LivePane(private val scope: CoroutineScope, val uid: String) {
 
     fun ensure() { if (data == null && !loading) load() }
 
+    fun cancel() { run++; job?.cancel() }
+
     /** Recomputed when the list changes or a group is unlocked. */
     suspend fun show(d: LiveData? = data) {
         d ?: return
@@ -323,6 +330,10 @@ class TVBoxHubModel : ViewModel() {
         val s = repo?.let { it.id + it.record.updatedAt + it.record.trust }.orEmpty()
         if (s == stamp) return
         stamp = s
+        // Cancel first: a dropped pane's in-flight load would otherwise finish into the
+        // cache/state of the refreshed config.
+        sites.values.forEach { it.cancel() }
+        lives.values.forEach { it.cancel() }
         sites.clear()
         lives.clear()
         search.clear()

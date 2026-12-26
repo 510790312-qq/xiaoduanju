@@ -361,6 +361,7 @@ class TVBoxStore(private val ctx: Context) {
             affected.forEach { r ->
                 engine.restart(r.id)
                 r.sites.forEach { engine.clearCache(it.uid) }
+                r.lives.forEach { engine.clearCache("live-" + it.uid) }
             }
         }
         pushEngine()
@@ -456,8 +457,29 @@ class TVBoxStore(private val ctx: Context) {
             record = record.copy(legacy = emptyMap(), disabled = record.disabled.map { alias[it] ?: it }.toSet())
             repo = repo.with(record)
         }
+        // Choices pointing at sites/lives the new config no longer has are config-derived
+        // residue, not user data: drop them so selection falls back instead of resurrecting.
+        val siteUids = repo.sites.map { it.uid }.toSet()
+        val liveUids = repo.lives.map { it.uid }.toSet()
+        val keptDisabled = record.disabled intersect (siteUids + liveUids)
+        if (keptDisabled != record.disabled) { record = record.copy(disabled = keptDisabled); repo = repo.with(record) }
+        // Invalidate downloaded content BEFORE publishing the new config: publishing first
+        // let the hub build fresh panes that read the old home/category/live cache (fresh
+        // enough to skip revalidation) and kept showing it after the late clear. Old and
+        // new uids both go, so a renamed/re-added site cannot resurrect ancient content.
+        withContext(Dispatchers.IO) {
+            if (old != null) engine.restart(id)
+            (old?.sites.orEmpty() + repo.sites).forEach { engine.clearCache(it.uid) }
+            (old?.lives.orEmpty() + repo.lives).forEach { engine.clearCache("live-" + it.uid) }
+        }
+        (old?.sites.orEmpty().map { it.uid } - siteUids).forEach { latency.remove(it) }
         repos = listOf(repo) + repos.filterNot { it.id == id }
-        update { s -> s.copy(repos = listOf(record) + s.repos.filterNot { it.id == id }, active = id, aliases = s.aliases + alias) }
+        update { s -> s.copy(
+            repos = listOf(record) + s.repos.filterNot { it.id == id }, active = id, aliases = s.aliases + alias,
+            lastSite = if (s.lastSite[id] in siteUids) s.lastSite else s.lastSite - id,
+            lastLive = if (s.lastLive[id] in liveUids) s.lastLive else s.lastLive - id,
+            latency = s.latency - ((old?.sites.orEmpty().map { it.uid } - siteUids)),
+        ) }
         jar.invalidate()
         pushEngine()
         return ImportResult.Imported(repo)
@@ -468,13 +490,10 @@ class TVBoxStore(private val ctx: Context) {
         val r = repos.firstOrNull { it.id == id } ?: throw ProviderException.invalid("配置不存在")
         if (r.record.url.isEmpty()) throw ProviderException.invalid("这个配置没有来源地址")
         val keepActive = state.active
+        // store() invalidates the old downloaded content before publishing the refreshed
+        // config, so nothing here clears after the hub may already have read it.
         val result = importUrl(r.record.url, state.depots.firstOrNull { it.id == r.record.depot }, name = r.name)
         if (keepActive.isNotEmpty()) select(keepActive)
-        withContext(Dispatchers.IO) {
-            engine.restart(id)
-            r.sites.forEach { engine.clearCache(it.uid) }
-            r.lives.forEach { engine.clearCache("live-" + it.uid) }
-        }
         return result
     }
 

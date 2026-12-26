@@ -355,7 +355,8 @@ private fun SearchResults(search: SearchPane, site: TVBoxSiteRef, open: (VodItem
     val groups = remember(search.sites.toMap()) { listOf("" to ("全部" to search.items.size)) + search.sites.entries.map { it.key to it.value } }
     if (search.all) {
         Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-            if (groups.size > 1) ChipRow(groups, groups.firstOrNull { it.first == search.only } ?: groups.first(), { "${it.second.first} ${if (it.first.isEmpty()) search.items.size else it.second.second}" }, { search.only = it.first }, small = true)
+            // Fold state keyed by the submitted query: groups arriving mid-search keep it.
+            if (groups.size > 1) CollapsibleChipRow(groups, groups.firstOrNull { it.first == search.only } ?: groups.first(), { "${it.second.first} ${if (it.first.isEmpty()) search.items.size else it.second.second}" }, { search.only = it.first }, small = true, foldName = "站点分组", stateKey = search.submitted)
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("已返回 ${search.done} / ${search.total} 个站点" + if (search.failed > 0) " · ${search.failed} 个失败" else "", color = IdjThemeColors.secondary, fontSize = 12.sp)
             }
@@ -593,10 +594,10 @@ private fun LiveSection(pane: LivePane, live: TVBoxLiveRef, onPlay: (String, Int
     }
     Column(Modifier.fillMaxSize()) {
         TvSearchField(query, { query = it }, "搜索 ${pane.rows.size} 个频道", Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-        if (query.isBlank() && groups.size > 2) ChipRow(groups, pane.group, { g -> if (pane.data?.list?.groups?.firstOrNull { it.name == g }?.let { pane.locked(it) } == true) "$g（已锁）" else LivePane.label(g) }, { g ->
+        if (query.isBlank() && groups.size > 2) CollapsibleChipRow(groups, pane.group, { g -> if (pane.data?.list?.groups?.firstOrNull { it.name == g }?.let { pane.locked(it) } == true) "$g（已锁）" else LivePane.label(g) }, { g ->
             val target = pane.data?.list?.groups?.firstOrNull { it.name == g }
             if (target != null && pane.locked(target)) locked = target else pane.group = g
-        }, modifier = Modifier.padding(vertical = 4.dp))
+        }, foldName = "分组", stateKey = pane.uid, modifier = Modifier.padding(vertical = 4.dp))
         val metrics = LocalLayoutMetrics.current
         val liveCols = when {
             metrics.isUltra -> 3
