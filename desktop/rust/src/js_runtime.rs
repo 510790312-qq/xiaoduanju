@@ -36,6 +36,7 @@ use crate::maccms_tvbox::{
 };
 use crate::models::{CategoryDef, HomeResult, MacCmsSite, MediaDetail, PageResult};
 use crate::plugin_runtime::LogSink;
+use crate::script_cache::ScriptCacheGen;
 use crate::security::is_blocked_private_host;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use futures_util::StreamExt;
@@ -610,6 +611,7 @@ fn decode_text(bytes: &[u8], content_type: Option<&str>, forced: Option<&str>) -
 /// the worker fingerprint, so a refreshed engine respawns its site).
 struct ModuleCache {
     dir: PathBuf,
+    cache_gen: ScriptCacheGen,
 }
 
 impl ModuleCache {
@@ -628,11 +630,7 @@ impl ModuleCache {
                 .map_err(|_| format!("本地脚本不存在：{}", file_name_of(url)));
         }
         let file = self.file_for(url);
-        let fresh = file
-            .metadata()
-            .and_then(|m| m.modified())
-            .map(|t| t.elapsed().unwrap_or(Duration::ZERO) < MODULE_FRESH)
-            .unwrap_or(false);
+        let fresh = self.cache_gen.file_is_fresh(&file, MODULE_FRESH);
         if fresh {
             if let Ok(text) = std::fs::read_to_string(&file) {
                 return Ok(text);
@@ -681,7 +679,7 @@ impl ModuleCache {
         Ok(text)
     }
 
-    /// Entry module mtime (seconds) for the worker fingerprint; 0 for
+    /// Entry module mtime (millis) for the worker fingerprint; 0 for
     /// local files / missing cache. Ensures the entry is downloaded
     /// (or refreshed) before a worker spawns, like the Python host.
     fn ensure_entry(&self, http: &HttpHost, api: &str) -> Result<u64, String> {
@@ -697,7 +695,7 @@ impl ModuleCache {
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
+            .map(|d| d.as_millis() as u64)
             .unwrap_or(0))
     }
 }
@@ -3132,6 +3130,7 @@ impl JsRuntime {
         });
         let cache = ModuleCache {
             dir: data_dir.join("tvbox").join("js"),
+            cache_gen: ScriptCacheGen::new(),
         };
         Self {
             data_dir,
@@ -3141,6 +3140,13 @@ impl JsRuntime {
             cache: Arc::new(cache),
             pool: Mutex::new(WorkerPool::default()),
         }
+    }
+
+    /// Config refresh / re-import: cached modules count as stale and
+    /// are refetched on next use, so a revised script takes effect
+    /// instead of running the old copy for the rest of the window.
+    pub fn invalidate_script_cache(&self) {
+        self.cache.cache_gen.invalidate();
     }
 
     fn get_or_spawn(&self, site: &MacCmsSite, entry_mtime: u64) -> Result<(Sender<WorkerMsg>, u64), String> {

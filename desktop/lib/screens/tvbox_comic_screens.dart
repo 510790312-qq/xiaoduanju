@@ -262,6 +262,14 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
   // kept on the screen so closing/reopening the picker keeps them.
   final Map<String, _SiteProbe> _probeResults = {};
   int _probeGen = 0;
+  // Config import stamps (importedAtMs) last seen per config id, and
+  // configs refreshed/re-imported since: their derived page content
+  // (categories, list, search results, probe results, live group)
+  // must be dropped and reloaded even when the current site key is
+  // unchanged, or the page keeps showing the pre-refresh download.
+  final Map<String, int> _configStamps = {};
+  final Set<String> _dirtyConfigs = {};
+  bool _configRefreshScheduled = false;
   bool _probeRunning = false;
   int _probeDone = 0;
   int _probeTotal = 0;
@@ -372,6 +380,79 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
 
   /// Live lists of the selected config only.
   List<LivePlaylistSource> _liveSources(AppController ctrl) => tvBoxLiveSources(ctrl);
+
+  /// Detects a config refresh / re-import (its importedAtMs moved)
+  /// during build and schedules dropping the derived page content.
+  /// Only the selected config's content is on screen; a refreshed
+  /// background config is marked dirty and reset when selected.
+  void _checkConfigRefresh(AppController ctrl) {
+    for (final cfg in ctrl.tvboxConfigs) {
+      final seen = _configStamps[cfg.id];
+      _configStamps[cfg.id] = cfg.importedAtMs;
+      if (seen != null && seen != cfg.importedAtMs) {
+        _dirtyConfigs.add(cfg.id);
+      }
+    }
+    final configId = _selectedConfigId(ctrl);
+    if (configId == null ||
+        !_dirtyConfigs.contains(configId) ||
+        _configRefreshScheduled) {
+      return;
+    }
+    _configRefreshScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _configRefreshScheduled = false;
+      if (!mounted) return;
+      _applyConfigRefresh();
+    });
+  }
+
+  void _applyConfigRefresh() {
+    final ctrl = widget.ctrl;
+    final configId = _selectedConfigId(ctrl);
+    if (configId != null) _dirtyConfigs.remove(configId);
+    // Invalidate in-flight loads so a pre-refresh result cannot
+    // write the old content back over the cleared page.
+    _vodGen++;
+    _probeGen++;
+    setState(() {
+      _vodLoadedKey = null;
+      _vodItems = const [];
+      _vodCategories = const [];
+      _vodCatId = null;
+      _vodQuery = '';
+      _vodPage = 1;
+      _vodHasMore = false;
+      _vodLoading = false;
+      _vodLoadingMore = false;
+      _vodError = null;
+      _vodHeroIdx = 0;
+      _selectedGroup = null;
+      _probeResults.clear();
+      _probeRunning = false;
+      // Selected site deleted by the refresh: fall back to the
+      // config's first supported site on reload.
+      if (_vodSiteKey != null &&
+          !_vodSites(ctrl).any((site) => site.key == _vodSiteKey)) {
+        _vodSiteKey = null;
+      }
+    });
+    tvBoxSearchController.clearText();
+    // Reload the current site right away in 点播 mode (even though
+    // its key is unchanged); in 直播 mode the refreshed channels
+    // already arrive with the snapshot, and the 点播 pane reloads
+    // on entry because _vodLoadedKey was cleared.
+    final site = _currentVodSite(ctrl);
+    if (site != null && tvBoxEffectiveMode(ctrl) == 0) {
+      unawaited(_loadVodHome(site));
+    }
+    final sources = _liveSources(ctrl);
+    if (sources.isNotEmpty &&
+        sources.first.channels.isEmpty &&
+        (sources.first.url?.isNotEmpty ?? false)) {
+      unawaited(_loadLiveSource(sources.first.id));
+    }
+  }
 
   // ==================== 点播 (VOD) ====================
 
@@ -2223,6 +2304,7 @@ class _TvBoxScreenState extends State<TvBoxScreen> {
       );
     }
 
+    _checkConfigRefresh(ctrl);
     final liveSources = _liveSources(ctrl);
     final liveSrc = liveSources.isNotEmpty
         ? liveSources[_selectedSourceIdx.clamp(0, liveSources.length - 1)]

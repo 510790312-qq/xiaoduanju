@@ -16,6 +16,7 @@ pub mod plugin_runtime;
 pub mod py_runtime;
 pub mod proxy;
 pub mod rss;
+pub mod script_cache;
 pub mod season_parser;
 pub mod security;
 pub mod settings_patch;

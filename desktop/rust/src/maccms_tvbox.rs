@@ -20,6 +20,14 @@ const MACCMS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWe
 static MACCMS_CHILDREN: Lazy<RwLock<HashMap<String, HashMap<String, Vec<String>>>>> =
     Lazy::new(|| RwLock::new(HashMap::new()));
 
+/// Drops derived TVBox content caches (MacCMS category tree, T4
+/// remote extend payloads) so a config refresh / re-import reloads
+/// current content instead of the pre-refresh download.
+pub fn clear_tvbox_content_caches() {
+    MACCMS_CHILDREN.write().clear();
+    T4_EXTEND.write().clear();
+}
+
 /// Strips transient MacCMS query parameters (`ac`, `t`, `pg`, `wd`, `ids`, `h`) and fragment from a site API URL,
 /// and upgrades public `http://` URLs to `https://` matching iOS `CMSStore.normalize` and Android `MacCMS.normalize`.
 pub fn normalize_maccms_api(raw: &str) -> String {

@@ -29,6 +29,7 @@ use crate::maccms_tvbox::{
 };
 use crate::models::{CategoryDef, HomeResult, MacCmsSite, MediaDetail, PageResult};
 use crate::plugin_runtime::LogSink;
+use crate::script_cache::ScriptCacheGen;
 use crate::security::is_blocked_private_host;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use futures_util::StreamExt;
@@ -318,6 +319,7 @@ pub struct PyRuntime {
     proxy_port: u16,
     log: Option<LogSink>,
     pool: Mutex<ProcPool>,
+    cache_gen: ScriptCacheGen,
 }
 
 impl PyRuntime {
@@ -327,7 +329,15 @@ impl PyRuntime {
             proxy_port,
             log,
             pool: Mutex::new(ProcPool::default()),
+            cache_gen: ScriptCacheGen::new(),
         }
+    }
+
+    /// Config refresh / re-import: cached scripts count as stale and
+    /// are refetched on next use, so a revised script takes effect
+    /// instead of running the old copy for the rest of the day.
+    pub fn invalidate_script_cache(&self) {
+        self.cache_gen.invalidate();
     }
 
     fn script_dir(&self) -> PathBuf {
@@ -347,11 +357,7 @@ impl PyRuntime {
             .map_err(|e| format!("无法创建 Python 沙盒目录：{e}"))?;
         let id = hex::encode(Md5::digest(spec.url.as_bytes()));
         let cached = dir.join(format!("{id}.py"));
-        let fresh = cached
-            .metadata()
-            .and_then(|m| m.modified())
-            .map(|t| t.elapsed().unwrap_or(Duration::ZERO) < SCRIPT_FRESH)
-            .unwrap_or(false);
+        let fresh = self.cache_gen.file_is_fresh(&cached, SCRIPT_FRESH);
         // A web page cached by an older build (script address that
         // answered HTML) is not a script: refetch instead of serving
         // it for the rest of the freshness window.
@@ -402,7 +408,7 @@ impl PyRuntime {
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
+            .map(|d| d.as_millis())
             .unwrap_or(0);
         let fingerprint = format!(
             "{}|{}|{}|{}|{}",

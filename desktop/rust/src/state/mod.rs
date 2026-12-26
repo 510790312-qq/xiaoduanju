@@ -1,8 +1,8 @@
 use crate::jar_runtime::{DetailHint, JarProxyReply, JarRuntime};
 use crate::library::{read_file_bytes, LibraryStore};
 use crate::maccms_tvbox::{
-    cms_site_key, extract_tvbox_depot_urls, normalize_maccms_api, parse_live_channels,
-    parse_tvbox_json_with_base, probe_stream_latency,
+    clear_tvbox_content_caches, cms_site_key, extract_tvbox_depot_urls, normalize_maccms_api,
+    parse_live_channels, parse_tvbox_json_with_base, probe_stream_latency,
 };
 use crate::models::{
     CoreLogEntry, FavoriteMedia, LivePlaylistSource, MacCmsSite, MusicPluginConfig, MusicTrack,
@@ -2021,6 +2021,17 @@ impl CoreEngine {
         Ok((record, existed))
     }
 
+    /// Config import / refresh / re-import: downloaded spider
+    /// scripts (py / js / jar) count as stale, so a revised script
+    /// is refetched on next use instead of running the old copy for
+    /// the rest of its freshness window.
+    fn invalidate_tvbox_caches(&self) {
+        clear_tvbox_content_caches();
+        self.py.invalidate_script_cache();
+        self.js.invalidate_script_cache();
+        self.jar.invalidate_script_cache();
+    }
+
     /// Registers a directly-imported live playlist (M3U / TXT / depot
     /// sub-config) under its config record: the record is created
     /// first so the live list can carry its ownership, a replaced
@@ -2085,6 +2096,7 @@ impl CoreEngine {
             s.save().map_err(|e| ("E_INTERNAL".into(), e))?;
             record
         };
+        self.invalidate_tvbox_caches();
         Ok((record, existed))
     }
 
@@ -2184,6 +2196,7 @@ impl CoreEngine {
         let (added_sites, added_lives, total_sites, total_lives) = self
             .register_tvbox_entries(sites, live_urls, &record.id)
             .await?;
+        self.invalidate_tvbox_caches();
         let (record, channel_count) = {
             let s = self.store.read();
             let rec = s
@@ -2223,6 +2236,7 @@ impl CoreEngine {
         let mut keep_live_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         // Live identity is (name, address): the same playlist
         // address under a different name is a distinct entry.
+        let mut existing_config_lives: Vec<(String, String)> = Vec::new();
         let existing_live_pairs: std::collections::HashSet<(String, String)> = {
             let mut s = self.store.write();
             let mut changed = false;
@@ -2296,6 +2310,9 @@ impl CoreEngine {
                     .is_some_and(|u| live_pair_set.contains(&(src.name.as_str(), u)))
                 {
                     keep_live_ids.insert(src.id.clone());
+                    if let Some(u) = &src.url {
+                        existing_config_lives.push((src.id.clone(), u.clone()));
+                    }
                     if !src.tvbox_config_ids.iter().any(|id| id == config_id) {
                         src.tvbox_config_ids.push(config_id.to_string());
                         changed = true;
@@ -2330,10 +2347,41 @@ impl CoreEngine {
             }
         }
 
+        // Refresh semantics for live lists already known: refetch
+        // their channels so a config refresh reflects the current
+        // playlist instead of the copy downloaded at first import.
+        // A failed / empty fetch keeps the old channels (a transient
+        // outage must not blank the list). Bounded parallelism so a
+        // config with many live lists does not serialize on timeouts.
+        let mut refreshed_channels: std::collections::HashMap<
+            String,
+            Vec<crate::models::TvChannel>,
+        > = std::collections::HashMap::new();
+        for chunk in existing_config_lives.chunks(8) {
+            let futs = chunk.iter().map(|(id, url)| async move {
+                let channels = match fetch_tvbox_text(url).await {
+                    Ok(text) => parse_live_channels(&text),
+                    Err(_) => Vec::new(),
+                };
+                (id.clone(), channels)
+            });
+            for (id, channels) in futures_util::future::join_all(futs).await {
+                if !channels.is_empty() {
+                    refreshed_channels.insert(id, channels);
+                }
+            }
+        }
+
         let now = chrono::Utc::now().timestamp_millis();
         let mut added_lives = 0usize;
         {
             let mut s = self.store.write();
+            for src in &mut s.state.live_sources {
+                if let Some(channels) = refreshed_channels.remove(&src.id) {
+                    src.channels = channels;
+                    src.updated_at_ms = now;
+                }
+            }
             for (lname, lurl) in pending {
                 let chs = eager_loaded.get(&lurl).cloned().unwrap_or_default();
                 let updated_at_ms = if chs.is_empty() { 0 } else { now };

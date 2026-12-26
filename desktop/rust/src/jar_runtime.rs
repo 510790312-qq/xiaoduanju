@@ -24,6 +24,7 @@ use crate::models::{
     PlayLine, PluginType,
 };
 use crate::plugin_runtime::LogSink;
+use crate::script_cache::ScriptCacheGen;
 use crate::security::is_blocked_private_host;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use futures_util::StreamExt;
@@ -407,6 +408,7 @@ pub struct JarRuntime {
     proxy_port: u16,
     log: Option<LogSink>,
     pool: Mutex<ProcPool>,
+    cache_gen: ScriptCacheGen,
 }
 
 impl JarRuntime {
@@ -416,7 +418,17 @@ impl JarRuntime {
             proxy_port,
             log,
             pool: Mutex::new(ProcPool::default()),
+            cache_gen: ScriptCacheGen::new(),
         }
+    }
+
+    /// Config refresh / re-import: cached JARs without a pinned md5
+    /// count as stale and are refetched on next use, so a revised
+    /// spider takes effect instead of running the old copy for the
+    /// rest of the day. (An md5-pinned cache is byte-identical by
+    /// construction and needs no refetch.)
+    pub fn invalidate_script_cache(&self) {
+        self.cache_gen.invalidate();
     }
 
     pub fn proxy_port(&self) -> u16 {
@@ -451,8 +463,8 @@ impl JarRuntime {
                 return Ok(pinned);
             }
         } else if !force_refresh {
-            if let Some((path, age)) = &cached {
-                if *age < JAR_FRESH {
+            if let Some((path, _age)) = &cached {
+                if self.cache_gen.file_is_fresh(path, JAR_FRESH) {
                     return Ok(path.clone());
                 }
             }
@@ -500,7 +512,15 @@ impl JarRuntime {
             }
         }
         let target = dir.join(format!("{id}-{sum}.jar"));
-        if !target.is_file() {
+        if target.is_file() {
+            // Same content refetched (e.g. after a config refresh
+            // invalidated the cache): bump mtime so the freshness
+            // gate does not refetch on every call. Best effort — a
+            // copy loaded by a running host may be locked.
+            if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&target) {
+                let _ = f.set_modified(std::time::SystemTime::now());
+            }
+        } else {
             let tmp = dir.join(format!("{id}.{}.tmp", std::process::id()));
             std::fs::write(&tmp, &body).map_err(|e| format!("无法保存 JAR：{e}"))?;
             if std::fs::rename(&tmp, &target).is_err() {
@@ -555,11 +575,15 @@ impl JarRuntime {
     ) -> Result<Arc<Mutex<HostProc>>, String> {
         // Proxy included: changing the app proxy must respawn the host,
         // whose proxy is fixed at process start via system properties.
+        // Jar path included: the cache file is content-named, so a
+        // refetched (revised) spider respawns the host that loaded
+        // the old bytes at init.
         let fingerprint = format!(
-            "{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}",
             site.jar,
             site.api,
             site.ext,
+            jar_path.display(),
             crate::net_proxy::effective_proxy_url().unwrap_or_default()
         );
         let mut stale: Vec<Arc<Mutex<HostProc>>> = Vec::new();
