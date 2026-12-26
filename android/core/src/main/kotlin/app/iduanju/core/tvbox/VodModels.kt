@@ -164,3 +164,45 @@ object VodMapper {
 
     fun filtersJSON(list: List<VodFilter>): JSONArray = JSONArray(list.map { f -> JSONObject().put("key", f.key).put("name", f.name).put("init", f.initial).put("value", JSONArray(f.options.map { JSONObject().put("n", it.first).put("v", it.second) })) })
 }
+
+/**
+ * Some spiders' list regexes rot when a site redesigns: every card comes back with the
+ * detail path as its name and no cover, while the detail page itself is fine. Such items
+ * are recognisable (path-like title, empty cover, http id) and repairable from the
+ * detail page's og:title / og:image.
+ */
+object ListRepair {
+    private val PATH_TITLE = Regex("^/[\\w\\-./~%]+$")
+    private val EPISODE_SUFFIX = Regex("\\s*[-–—]\\s*第[^\\-–—]{0,12}集.*$")
+
+    fun broken(item: VodItem): Boolean =
+        item.cover.isEmpty() && item.id.startsWith("http") && !item.folder &&
+            (PATH_TITLE.matches(item.title) || item.title == item.id || item.title.startsWith("http"))
+
+    /** Only a list that is mostly broken is repaired; a stray odd card never slows a good site. */
+    fun needsRepair(items: List<VodItem>): Boolean {
+        if (items.isEmpty()) return false
+        val broken = items.count(::broken)
+        return broken >= 2 && broken * 2 >= items.size
+    }
+
+    /** og:title / og:image (either attribute order), twitter fallbacks, then <title>. */
+    fun fromHtml(html: String, base: String): Pair<String, String> {
+        fun meta(key: String): String {
+            val a = Regex("(?is)<meta[^>]+(?:property|name)=[\"']$key[\"'][^>]+content=[\"']([^\"']+)[\"']").find(html)?.groupValues?.get(1)
+            val b = Regex("(?is)<meta[^>]+content=[\"']([^\"']+)[\"'][^>]+(?:property|name)=[\"']$key[\"']").find(html)?.groupValues?.get(1)
+            return VodMapper.plain(a ?: b ?: "")
+        }
+        val rawTitle = meta("og:title").ifEmpty { meta("twitter:title") }
+            .ifEmpty { VodMapper.plain(Regex("(?is)<title[^>]*>(.*?)</title>").find(html)?.groupValues?.get(1) ?: "") }
+        val title = rawTitle.replace(EPISODE_SUFFIX, "").trim()
+        val cover = meta("og:image").ifEmpty { meta("twitter:image") }
+        val resolved = when {
+            cover.isEmpty() -> ""
+            cover.startsWith("//") -> "https:$cover"
+            cover.startsWith("http") -> cover
+            else -> runCatching { java.net.URI(base).resolve(cover).toString() }.getOrDefault("")
+        }
+        return title to resolved
+    }
+}

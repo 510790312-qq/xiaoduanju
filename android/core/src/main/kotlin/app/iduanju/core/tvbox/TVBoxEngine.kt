@@ -225,6 +225,44 @@ class TVBoxEngine(private val net: TVBoxNet, private val platform: TVBoxPlatform
 
     private fun fixer(ref: SiteRef): (String) -> String = { u -> if (u.startsWith("proxy://") || u.contains("127.0.0.1:9978") || u.contains("localhost:9978")) VodMapper.localProxy(u, proxyPort, ref.site.key) else if (u.startsWith("//")) "https:$u" else u }
 
+    /** Repaired list cards by detail-page address; a site redesign breaks every page the same way. */
+    private val repairedCards = ConcurrentHashMap<String, Pair<String, String>>()
+
+    /**
+     * A spider whose list regex rotted returns path names and no covers for the whole page
+     * (see [ListRepair]); fill title/cover from each detail page's og tags, bounded and
+     * parallel. Healthy lists are returned untouched and pay nothing.
+     */
+    private suspend fun repair(ref: SiteRef, items: List<VodItem>): List<VodItem> {
+        if (!ListRepair.needsRepair(items)) return items
+        val targets = items.filter(ListRepair::broken).distinctBy { it.id }.take(48)
+        val gate = Semaphore(8)
+        val http = http(ref.repo)
+        val headers = ref.site.headers + ("User-Agent" to (ref.site.headers.entries.firstOrNull { it.key.equals("user-agent", true) }?.value
+            ?: "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"))
+        val fetched = ConcurrentHashMap<String, Pair<String, String>>()
+        kotlinx.coroutines.withTimeoutOrNull(12_000) {
+            coroutineScope {
+                targets.forEach { item ->
+                    launch {
+                        val hit = repairedCards[item.id] ?: gate.withPermit {
+                            runCatching {
+                                val r = http.fetch(NetRequest(item.id, headers = headers, timeoutMs = 6_000, maxBytes = 1 shl 20))
+                                if (r.ok) ListRepair.fromHtml(r.text(), item.id) else "" to ""
+                            }.getOrDefault("" to "")
+                        }.also { if (it.first.isNotEmpty() || it.second.isNotEmpty()) repairedCards[item.id] = it }
+                        if (hit.first.isNotEmpty() || hit.second.isNotEmpty()) fetched[item.id] = hit
+                    }
+                }
+            }
+        }
+        if (fetched.isEmpty()) return items
+        return items.map { item ->
+            val hit = fetched[item.id] ?: return@map item
+            item.copy(title = hit.first.ifEmpty { item.title }, cover = hit.second.ifEmpty { item.cover })
+        }
+    }
+
     // ------------------------------------------------------------------------------------------------------ vod
 
     /** [load] may hand over a first part before it is done. */
@@ -273,7 +311,7 @@ class TVBoxEngine(private val net: TVBoxNet, private val platform: TVBoxPlatform
                 } else rail?.cancel()
                 o.toString()
             }
-        }, { emit(it) }, { it.categories.isNotEmpty() || it.items.isNotEmpty() })
+        }, { emit(it.copy(value = it.value.copy(items = repair(ref, it.value.items)))) }, { it.categories.isNotEmpty() || it.items.isNotEmpty() })
     }.flowOn(Dispatchers.Default)
 
     /** First pages come from the cache first; deeper pages are always fetched. */
@@ -281,14 +319,15 @@ class TVBoxEngine(private val net: TVBoxNet, private val platform: TVBoxPlatform
         val ref = need(uid)
         val fix = fixer(ref)
         val load: suspend (suspend (VodPage) -> Unit) -> String = { call(ref, "分类") { it.categoryContent(tid, page.toString(), true, extend) } }
-        if (page > 1) { emit(Snapshot(VodMapper.page(VodMapper.root(load { }, "分类"), uid, page, fix), true)); return@flow }
+        if (page > 1) { val v = VodMapper.page(VodMapper.root(load { }, "分类"), uid, page, fix); emit(Snapshot(v.copy(items = repair(ref, v.items)), true)); return@flow }
         val key = "cat|$tid|" + extend.toSortedMap().entries.joinToString("&")
-        swr(uid, key, force, { VodMapper.page(VodMapper.root(it, "分类"), uid, 1, fix) }, load, { emit(it) }, { it.items.isNotEmpty() })
+        swr(uid, key, force, { VodMapper.page(VodMapper.root(it, "分类"), uid, 1, fix) }, load, { emit(it.copy(value = it.value.copy(items = repair(ref, it.value.items)))) }, { it.items.isNotEmpty() })
     }.flowOn(Dispatchers.Default)
 
     suspend fun search(uid: String, key: String, page: Int = 1, quick: Boolean = false): VodPage = withContext(Dispatchers.Default) {
         val ref = need(uid)
         VodMapper.page(VodMapper.root(call(ref, "搜索") { it.searchContent(key, quick, page.toString()) }, "搜索"), uid, page, fixer(ref))
+            .let { it.copy(items = repair(ref, it.items)) }
     }
 
     /** Results per site in the order they arrive: bounded parallelism, own deadline per site, no barrier. */
@@ -300,7 +339,7 @@ class TVBoxEngine(private val net: TVBoxNet, private val platform: TVBoxPlatform
                 gate.withPermit {
                     val hit = try {
                         val text = call(ref, "搜索", minOf(ref.site.timeoutMs, SEARCH_TIMEOUT_MS)) { it.searchContent(key, true, "1") }
-                        SearchHit(ref, VodMapper.items(VodMapper.root(text, "搜索"), uid, fixer(ref)), null)
+                        SearchHit(ref, repair(ref, VodMapper.items(VodMapper.root(text, "搜索"), uid, fixer(ref))), null)
                     } catch (e: CancellationException) { throw e } catch (e: Exception) { SearchHit(ref, emptyList(), SpiderErrors.text(e)) }
                     send(hit)
                 }

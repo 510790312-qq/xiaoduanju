@@ -81,13 +81,32 @@ class ParseChainTest {
         bodies.remove("https://one.example/")
         assertEquals("https://v.example/two.m3u8", run(chain(parses, preferred = "一"), """{"parse":1,"url":"https://x.example/1.html"}""").urls.single().second)
         bodies.clear()
-        assertThrows(ProviderException::class.java) { run(chain(parses), """{"parse":1,"url":"https://x.example/1.html"}""") }
+        // all parses down: the play page itself is sniffed as the last resort
+        assertEquals("https://sniffed.example/v.m3u8", run(chain(parses), """{"parse":1,"url":"https://x.example/1.html"}""").urls.single().second)
     }
 
     @Test fun jsonResultsThatStillNeedABrowserAreSniffed() {
         bodies["https://p.example/"] = """{"parse":1,"url":"https://player.example/?id=1","header":{"Referer":"https://p.example"}}"""
         val r = run(chain(""""parses":[{"name":"p","type":1,"url":"https://p.example/?u="}]"""), """{"jx":1,"url":"https://v.qq.example/x.html"}""")
         assertEquals("https://sniffed.example/v.m3u8", r.urls.single().second); assertEquals("https://player.example/?id=1", sniffs.single().url); assertEquals("https://p.example", sniffs.single().headers["Referer"])
+    }
+
+    @Test fun errorPlaceholdersNeverWinAndPageSniffIsTheLastResort() {
+        // a failed parse carrying an error-video url must not beat a real result
+        bodies["https://err.example/"] = """{"code":400,"msg":"仅支持其他平台","url":"https://v.example/error.mp4"}"""
+        bodies["https://ok.example/"] = """{"code":200,"url":"https://v.example/real.m3u8"}"""
+        val parses = """"parses":[{"name":"错","type":1,"url":"https://err.example/?u="},{"name":"对","type":1,"url":"https://ok.example/?u="}]"""
+        assertEquals("https://v.example/real.m3u8", run(chain(parses), """{"jx":1,"url":"https://page.example/play/1"}""").urls.single().second)
+        // every parse failed: sniff the play page itself
+        bodies.remove("https://ok.example/")
+        bodies["https://ok.example/"] = """{"code":-6,"msg":"无可用套餐","url":"https://v.example/error.mp4"}"""
+        val r = run(chain(parses), """{"jx":1,"url":"https://page.example/play/1"}""")
+        assertEquals("https://sniffed.example/v.m3u8", r.urls.single().second)
+        assertEquals("https://page.example/play/1", sniffs.last().url)
+        // sniffing fails too: the error names both stages
+        sniff = { throw ProviderException.upstream("解析超时，没有嗅探到播放地址") }
+        val e = assertThrows(ProviderException::class.java) { run(chain(parses), """{"jx":1,"url":"https://page.example/play/1"}""") }
+        assertTrue(e.message!!.contains("所有解析") && e.message!!.contains("嗅探"))
     }
 
     @Test fun jarExtensionsReceiveTheOtherParses() {
@@ -100,6 +119,7 @@ class ParseChainTest {
         assertEquals("https://v.example/x.m3u8", run(chain(parses, jar, "包"), """{"jx":1,"url":"u"}""").urls.single().second)
         assertEquals("https://v.example/y.m3u8", run(chain(parses, jar, "混"), """{"jx":1,"url":"u"}""").urls.single().second)
         assertTrue(calls[0].startsWith("json Demo {一=https://one.example/?cat_ext=eyJhIjoxfQ==&url=}")); assertEquals("mix M 混 qq 1 u", calls[1])
-        assertTrue(assertThrows(ProviderException::class.java) { run(chain(""""parses":[{"name":"包","type":2,"url":"Demo"}]""", null, "包"), """{"jx":1,"url":"https://u.example/1"}""") }.message!!.contains("JAR"))
+        // preferred parse needs a jar this config does not have: sniff the page instead
+        assertEquals("https://sniffed.example/v.m3u8", run(chain(""""parses":[{"name":"包","type":2,"url":"Demo"}]""", null, "包"), """{"jx":1,"url":"https://u.example/1"}""").urls.single().second)
     }
 }

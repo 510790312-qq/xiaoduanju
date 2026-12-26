@@ -24,13 +24,14 @@ class TVBoxMultiLiveTest {
         assertTrue(parsed is ParsedConfig.Config)
         val cfg = (parsed as ParsedConfig.Config).config
         assertTrue(cfg.sites.isEmpty())
-        assertEquals(2, cfg.lives.size)
+        assertEquals(3, cfg.lives.size) // same address, different name: both kept
         assertEquals("卡哇伊 (89)", cfg.lives[0].name)
         assertEquals("http://api.hclyz.com:81/mf/jsonkawayi.txt", cfg.lives[0].url)
         assertEquals("http://cdn.example/kawayi.jpg", cfg.lives[0].logo)
-        assertEquals("外部源", cfg.lives[1].name)
-        assertEquals("https://other.example/sub/list.txt", cfg.lives[1].url)
-        assertEquals("http://api.hclyz.com:81/mf/img/logo.png", cfg.lives[1].logo)
+        assertEquals("重复项 (12)", cfg.lives[1].name)
+        assertEquals("外部源", cfg.lives[2].name)
+        assertEquals("https://other.example/sub/list.txt", cfg.lives[2].url)
+        assertEquals("http://api.hclyz.com:81/mf/img/logo.png", cfg.lives[2].logo)
     }
 
     @Test

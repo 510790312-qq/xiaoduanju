@@ -141,10 +141,19 @@ class ParseChain(
 
     private suspend fun parses(url: String, ctx: Ctx): ParsedVideo {
         if (config.parses.isEmpty()) return sniff(url, ctx.headers, ctx)
-        config.parses.firstOrNull { preferred.isNotEmpty() && it.name == preferred }?.let { p ->
-            try { return run(p, url, ctx) } catch (e: CancellationException) { throw e } catch (e: Exception) { if (config.parses.size == 1) throw e }
+        try {
+            config.parses.firstOrNull { preferred.isNotEmpty() && it.name == preferred }?.let { p ->
+                try { return run(p, url, ctx) } catch (e: CancellationException) { throw e } catch (e: Exception) { if (config.parses.size == 1) throw e }
+            }
+            return superParse(url, ctx)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            // Every parse failed (dead keys, expired plans, error placeholders): the address
+            // itself is usually the site's own play page, so sniff it before giving up.
+            if (!TVBoxUrl.isHttp(url)) throw e
+            try { return sniff(url, ctx.headers, ctx) } catch (s: CancellationException) { throw s } catch (s: Exception) {
+                throw ProviderException.upstream("所有解析都没有返回播放地址，网页嗅探也未找到（${SpiderErrors.text(e)}）")
+            }
         }
-        return superParse(url, ctx)
     }
 
     private suspend fun run(p: TVBoxParse, url: String, ctx: Ctx): ParsedVideo = when (p.type) {
@@ -179,6 +188,14 @@ class ParseChain(
 
     private suspend fun result(root: JSONObject, name: String, ctx: Ctx): ParsedVideo {
         val o = root.optJSONObject("data")?.takeIf { it.has("url") } ?: root
+        // Failed parses often still carry a `url` — an error/promo placeholder video.
+        // An explicit error code (or success=0) means that address must not win the race.
+        val code = listOf(o, root).firstNotNullOfOrNull { x -> J.str(x.opt("code")).trim().toIntOrNull() }
+        val success = listOf(o, root).firstNotNullOfOrNull { x -> if (x.has("success")) J.str(x.opt("success")).trim() else null }
+        if ((code != null && (code < 0 || code >= 400)) || success == "0" || success.equals("false", true)) {
+            val msg = listOf(o, root).firstNotNullOfOrNull { x -> J.firstNonEmpty(J.str(x.opt("msg")), J.str(x.opt("message")), J.str(x.opt("error"))).ifEmpty { null } }.orEmpty()
+            throw ProviderException.upstream("解析「$name」失败" + (if (msg.isEmpty()) "" else "：$msg"))
+        }
         val r = PlayerResult.fromJSON(o)
         val url = r.urls.firstOrNull()?.second.orEmpty()
         val headers = LinkedHashMap(r.headers)
@@ -203,7 +220,9 @@ class ParseChain(
         val exts = if (jar == null) emptyList() else candidates(2, ctx.flag) + candidates(3, ctx.flag)
         if (jsons.isEmpty() && webs.isEmpty() && exts.isEmpty()) return@withContext sniff(url, ctx.headers, ctx)
         val results = Channel<Result<ParsedVideo>>(Channel.UNLIMITED)
-        val tasks = (jsons + exts + webs).distinct()
+        // Configs repeat the same parse under several names; racing duplicates only
+        // burns the two browser slots and the overall deadline.
+        val tasks = (jsons + exts + webs).distinctBy { it.type to it.url }
         val web = Semaphore(2)
         var last: Throwable? = null
         coroutineScope {
