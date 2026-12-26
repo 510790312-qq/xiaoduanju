@@ -33,11 +33,49 @@ import app.iduanju.ui.components.Motion
 /** Centre-zone drag distances. */
 internal object EpisodeSwipe {
     /** Fraction of the player height (capped at [MAX]) the drag must pass before releasing switches the episode. */
-    const val THRESHOLD = 0.14f
-    val MAX = 105.dp
-    val FLICK_VELOCITY = 750.dp
-    val FLICK_DISTANCE = 36.dp
+    const val THRESHOLD = 0.12f
+    val MAX = 72.dp
+    val FLICK_VELOCITY = 600.dp
+    val FLICK_DISTANCE = 28.dp
+    /** Rapid repeat swipes inside this window after a committed switch are ignored. */
+    const val DEBOUNCE_MS = 700L
 }
+
+/** What releasing a centre-zone vertical drag should do. */
+internal enum class EpisodeSwipeAction { None, Next, Prev, NextDrama, FirstBoundary, LastBoundary }
+
+/**
+ * Pure swipe decision: up (negative offset) = next episode, down = previous. A deliberate drag past
+ * [thresholdPx] commits; a shorter flick commits on velocity + [flickDistancePx]. At the first/last
+ * episode the boundary is reported (so the UI can hint instead of silently rubber-banding), except a
+ * single-episode title, which never triggers. Live channel lists wrap, so they pass hasPrev/hasNext
+ * true and never hit a boundary.
+ */
+internal fun episodeSwipeDecision(
+    offsetPx: Float,
+    velocityYPx: Float,
+    thresholdPx: Float,
+    flickVelocityPx: Float,
+    flickDistancePx: Float,
+    hasPrev: Boolean,
+    hasNext: Boolean,
+    episodeCount: Int,
+    hasNextDrama: Boolean,
+): EpisodeSwipeAction {
+    val wantNext = offsetPx < -thresholdPx || (velocityYPx < -flickVelocityPx && offsetPx < -flickDistancePx)
+    val wantPrev = offsetPx > thresholdPx || (velocityYPx > flickVelocityPx && offsetPx > flickDistancePx)
+    return when {
+        wantNext && hasNext -> EpisodeSwipeAction.Next
+        wantNext && hasNextDrama -> EpisodeSwipeAction.NextDrama
+        wantNext && episodeCount > 1 -> EpisodeSwipeAction.LastBoundary
+        wantPrev && hasPrev -> EpisodeSwipeAction.Prev
+        wantPrev && episodeCount > 1 -> EpisodeSwipeAction.FirstBoundary
+        else -> EpisodeSwipeAction.None
+    }
+}
+
+internal fun episodeSwipeDebounced(nowMs: Long, lastCommitMs: Long): Boolean =
+    lastCommitMs > 0L && nowMs - lastCommitMs < EpisodeSwipe.DEBOUNCE_MS
 
 /**
  * The video with everything that moves with it: 画面比例 zoom, the follow-finger offset, the first-frame handoff and

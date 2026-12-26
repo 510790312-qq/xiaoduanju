@@ -197,6 +197,7 @@ internal fun GestureLayer(session: PlayerSession, ui: PlayerUi, hud: GestureHud,
                 var rawY = 0f
                 var committing = false
                 var armed = false
+                var lastCommitMs = 0L
                 val velocity = VelocityTracker()
                 val music = AudioManager.STREAM_MUSIC
                 fun threshold() = minOf(size.height * EpisodeSwipe.THRESHOLD, EpisodeSwipe.MAX.toPx())
@@ -206,14 +207,35 @@ internal fun GestureLayer(session: PlayerSession, ui: PlayerUi, hud: GestureHud,
                         val h = size.height.toFloat()
                         val off = ui.dragY
                         val vy = if (commit) velocity.calculateVelocity().y else 0f
-                        val limit = threshold()
-                        val flick = EpisodeSwipe.FLICK_VELOCITY.toPx()
-                        val far = EpisodeSwipe.FLICK_DISTANCE.toPx()
-                        val wantNext = off < -limit || (vy < -flick && off < -far)
-                        val wantPrev = off > limit || (vy > flick && off > far)
-                        val target = when { !commit -> null; wantNext -> session.neighbour(1); wantPrev -> session.neighbour(-1); else -> null }
-                        // Final episode + 播完连刷推荐 ready: swiping up past the threshold opens the recommended drama.
-                        val drama = nextDrama.swipePick?.takeIf { commit && wantNext && target == null && session.episodes.isNotEmpty() }
+                        // Decide on the un-rubbered finger travel: at a boundary dragY is damped to 22%,
+                        // which would never reach the threshold and the boundary hint would never fire.
+                        val nowMs = System.currentTimeMillis()
+                        val action = if (!commit || episodeSwipeDebounced(nowMs, lastCommitMs)) EpisodeSwipeAction.None else episodeSwipeDecision(
+                            offsetPx = rawY,
+                            velocityYPx = vy,
+                            thresholdPx = threshold(),
+                            flickVelocityPx = EpisodeSwipe.FLICK_VELOCITY.toPx(),
+                            flickDistancePx = EpisodeSwipe.FLICK_DISTANCE.toPx(),
+                            hasPrev = session.neighbour(-1) != null,
+                            hasNext = session.neighbour(1) != null,
+                            episodeCount = session.episodes.size,
+                            // Final episode + 播完连刷推荐 ready: swiping up past the threshold opens the recommended drama.
+                            hasNextDrama = nextDrama.swipePick != null && session.episodes.isNotEmpty(),
+                        )
+                        val target = when (action) {
+                            EpisodeSwipeAction.Next -> session.neighbour(1)
+                            EpisodeSwipeAction.Prev -> session.neighbour(-1)
+                            else -> null
+                        }
+                        val drama = nextDrama.swipePick?.takeIf { action == EpisodeSwipeAction.NextDrama }
+                        if (action == EpisodeSwipeAction.Next || action == EpisodeSwipeAction.Prev || action == EpisodeSwipeAction.NextDrama) {
+                            lastCommitMs = nowMs
+                        }
+                        when (action) {
+                            EpisodeSwipeAction.FirstBoundary -> session.hint = "已是第一集"
+                            EpisodeSwipeAction.LastBoundary -> session.hint = "已是最后一集"
+                            else -> Unit
+                        }
                         settle[0] = scope.launch {
                             if (drama != null) {
                                 committing = true
@@ -228,6 +250,11 @@ internal fun GestureLayer(session: PlayerSession, ui: PlayerUi, hud: GestureHud,
                                 committing = true
                                 try {
                                     haptics.select()
+                                    if (!session.channelList) {
+                                        val ep = session.episodes.getOrNull(target)
+                                        val name = ep?.title?.takeIf { it.isNotBlank() }?.take(24) ?: "第 ${ep?.ep ?: target + 1} 集"
+                                        session.hint = (if (action == EpisodeSwipeAction.Next) "下一集：" else "上一集：") + name
+                                    }
                                     animate(off, if (off < 0f) -h else h, animationSpec = tween(Motion.SHORT, easing = Motion.Emphasized)) { v, _ -> ui.dragY = v }
                                     session.handoff = if (session.channelList) null else session.episodes.getOrNull(target)?.vid?.let { EpisodeCache.peekFirstFrame(it) }
                                     session.select(target)

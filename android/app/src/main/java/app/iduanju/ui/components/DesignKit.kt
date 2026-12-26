@@ -25,6 +25,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -798,10 +799,15 @@ internal fun collapsibleChipFirstRow(widths: List<Int>, available: Int, spacing:
 
 /**
  * Chip row that folds instead of scrolling: collapsed shows the chips that fit one row plus a
- * fixed expand button at the right edge; expanded wraps every chip in an adaptive flow layout.
- * No button when everything fits one row. Selecting while expanded collapses back to one row.
- * Widths are measured from the labels, so screen width and font scaling decide the fold.
+ * fixed expand button at the right edge; expanded wraps every chip in an adaptive flow layout
+ * capped at [EXPANDED_MAX_HEIGHT], scrolling vertically inside the cap when there are many
+ * chips so the content below is never pushed indefinitely. No button when everything fits one
+ * row. Selecting while expanded collapses back to one row. Widths are measured from the
+ * labels, so screen width and font scaling decide the fold.
  */
+/** Expanded chip area cap: about five chip rows, then it scrolls internally. */
+internal val EXPANDED_MAX_HEIGHT = 220.dp
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun <T> CollapsibleChipRow(items: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit,
@@ -829,7 +835,11 @@ fun <T> CollapsibleChipRow(items: List<T>, selected: T, label: (T) -> String, on
         Row(Modifier.fillMaxWidth().padding(start = start, end = 8.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (expanded && overflow) {
-                FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                // Fresh scroll position on every expand; the fold button sits outside the
+                // scroll area, and chips keep their own clicks, so neither fights the scroll.
+                val expandedScroll = remember(items, expanded) { ScrollState(0) }
+                FlowRow(Modifier.weight(1f).heightIn(max = EXPANDED_MAX_HEIGHT).verticalScroll(expandedScroll),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items.forEach { ToneChip(label(it), it == selected) { pick(it) } }
                 }
