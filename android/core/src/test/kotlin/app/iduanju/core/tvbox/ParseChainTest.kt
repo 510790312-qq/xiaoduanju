@@ -122,4 +122,18 @@ class ParseChainTest {
         // preferred parse needs a jar this config does not have: sniff the page instead
         assertEquals("https://sniffed.example/v.m3u8", run(chain(""""parses":[{"name":"包","type":2,"url":"Demo"}]""", null, "包"), """{"jx":1,"url":"https://u.example/1"}""").urls.single().second)
     }
+
+    @Test fun sniffHeadersFillBrowserGaps() {
+        // browser request map without Referer/Cookie: spider headers and page address fill in
+        val h = SniffHeaders.merge(mapOf("Origin" to "https://site.example"), mapOf("User-Agent" to "UA1", "Referer" to "https://site.example/"),
+            "https://site.example/play/1", "a=b", "UA0")
+        assertEquals(mapOf("Origin" to "https://site.example", "User-Agent" to "UA1", "Referer" to "https://site.example/", "Cookie" to "a=b"), h)
+        // sent values win over requested ones; fallback UA when neither carries one
+        val h2 = SniffHeaders.merge(mapOf("referer" to "https://sent.example/"), mapOf("Referer" to "https://site.example/"),
+            "https://site.example/play/1", null, "UA0")
+        assertEquals("https://sent.example/", h2["Referer"]); assertEquals("UA0", h2["User-Agent"])
+        // no referer anywhere: the play page itself
+        val h3 = SniffHeaders.merge(null, emptyMap(), "https://site.example/play/1", "", "UA0")
+        assertEquals("https://site.example/play/1", h3["Referer"])
+    }
 }

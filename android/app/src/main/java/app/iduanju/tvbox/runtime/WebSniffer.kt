@@ -19,7 +19,7 @@ import app.iduanju.core.tvbox.SniffRequest
 import app.iduanju.core.tvbox.SniffResult
 import app.iduanju.core.tvbox.SniffRules
 import app.iduanju.core.tvbox.Sniffer
-import app.iduanju.core.tvbox.TVBoxUrl
+import app.iduanju.core.tvbox.SniffHeaders
 import app.iduanju.core.util.NetGuard
 import app.iduanju.core.util.ProviderException
 import kotlinx.coroutines.CompletableDeferred
@@ -164,12 +164,8 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
         }
 
         private fun done(url: String, sent: Map<String, String>?) {
-            val h = LinkedHashMap<String, String>()
-            sent?.forEach { (k, v) -> if (KEEP.any { it.equals(k, true) }) h[TVBoxUrl.headerName(k)] = v }
-            r.headers.forEach { (k, v) -> if (k.equals("user-agent", true)) h["User-Agent"] = v }
-            if ("User-Agent" !in h) h["User-Agent"] = PHONE_UA
-            runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { h["Cookie"] = it }
-            found.complete(SniffResult(url, h))
+            val cookie = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+            found.complete(SniffResult(url, SniffHeaders.merge(sent, r.headers, page, cookie, PHONE_UA)))
         }
 
         /** Same address policy as every other TVBox request; names are resolved on this (non-main) interception thread. */
@@ -186,7 +182,6 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
 
     private companion object {
         const val PHONE_UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
-        val KEEP = listOf("user-agent", "referer", "origin", "cookie")
         val STATIC_EXT = setOf("css", "js", "png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "woff", "woff2", "ttf", "otf", "map")
         fun isStaticAsset(url: String): Boolean =
             url.substringBefore('#').substringBefore('?').substringAfterLast('/').substringAfterLast('.', "").lowercase() in STATIC_EXT

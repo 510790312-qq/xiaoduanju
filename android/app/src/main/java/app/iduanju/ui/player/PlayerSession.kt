@@ -1013,7 +1013,10 @@ class PlayerSession internal constructor(
         }
         val http = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
         // A signed address that outlived its validity: resolve again once before blaming the source.
-        val expired = if (reused) http != null && http in 400..499 else (http == 401 || http == 403 || http == 404 || http == 410) && System.currentTimeMillis() - loadedAt > 30_000L
+        // A fresh 403 counts too: token/CDN-node refusal is exactly what a re-resolve (new token,
+        // possibly another node, as the site's own player does) can recover from.
+        val expired = if (reused) http != null && http in 400..499
+            else http == 403 || (http == 401 || http == 404 || http == 410) && System.currentTimeMillis() - loadedAt > 30_000L
         if (!refreshed && expired && !channelList) {
             refreshed = true
             episode?.let { EpisodeCache.forget(it) }
@@ -1050,6 +1053,7 @@ class PlayerSession internal constructor(
                 generateSequence<Throwable>(e) { it.cause }.any { it is app.iduanju.tvbox.LanRefused } -> app.iduanju.core.tvbox.TVBoxEngine.LAN_REFUSED
                 e.errorCode in 4000..4999 -> "设备无法解码这个视频"
                 e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED || e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "网络连接失败，请检查网络后重试"
+                http == 403 -> "播放地址被拒绝（HTTP 403），关 VPN 或换节点后重试"
                 http != null -> "播放地址失效（HTTP $http）"
                 e.errorCode in 2000..2999 -> "视频加载失败，请重试"
                 e.errorCode in 3000..3999 -> "无法识别这个视频的格式"

@@ -68,6 +68,27 @@ data class SniffRequest(
 
 data class SniffResult(val url: String, val headers: Map<String, String>)
 
+/**
+ * Headers the player must replay for a sniffed address. The browser's request-header map omits
+ * Referer/Cookie (and a page can suppress Referer entirely), so the spider's own headers and the
+ * page address fill the gaps; segment CDNs commonly 403 a request that arrives without them.
+ */
+object SniffHeaders {
+    private val keep = listOf("user-agent", "referer", "origin", "cookie")
+
+    fun merge(sent: Map<String, String>?, requested: Map<String, String>, page: String, cookie: String?, fallbackUa: String): Map<String, String> {
+        val h = LinkedHashMap<String, String>()
+        sent?.forEach { (k, v) -> if (keep.any { it.equals(k, true) } && v.isNotEmpty()) h[TVBoxUrl.headerName(k)] = v }
+        requested.forEach { (k, v) ->
+            if (v.isNotEmpty() && keep.any { it.equals(k, true) }) h.putIfAbsent(TVBoxUrl.headerName(k), v)
+        }
+        if ("User-Agent" !in h) h["User-Agent"] = fallbackUa
+        if ("Referer" !in h && TVBoxUrl.isHttp(page)) h["Referer"] = page
+        if (!cookie.isNullOrEmpty()) h["Cookie"] = cookie
+        return h
+    }
+}
+
 /** Hidden browser that watches a page's requests for a media address. */
 fun interface Sniffer { suspend fun sniff(r: SniffRequest): SniffResult }
 
