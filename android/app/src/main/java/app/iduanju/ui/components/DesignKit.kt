@@ -2,6 +2,7 @@ package app.iduanju.ui.components
 
 import app.iduanju.ui.home.FogVeil
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -31,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBackIos
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -66,7 +68,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -764,6 +769,87 @@ fun <T> ChipRow(items: List<T>, selected: T, label: (T) -> String, onSelect: (T)
     Row(modifier.fillMaxWidth().verticalBleed(6.dp).then(if (fade) Modifier.fadeEnd() else Modifier).horizontalScroll(rememberScrollState())
         .padding(start = start, end = 24.dp, top = 6.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items.forEach { ToneChip(label(it), it == selected, neutral(it), small) { onSelect(it) } }
+    }
+}
+
+/**
+ * Indices shown on the collapsed first row of [CollapsibleChipRow]: the longest prefix that
+ * fits [available], except a selected item past the fold is promoted into the last slot
+ * (dropping trailing prefix items until it fits) so the current selection is never hidden.
+ */
+internal fun collapsibleChipFirstRow(widths: List<Int>, available: Int, spacing: Int, selectedIndex: Int): List<Int> {
+    if (widths.isEmpty()) return emptyList()
+    val shown = mutableListOf<Int>()
+    var used = 0
+    for (i in widths.indices) {
+        val add = widths[i] + if (shown.isEmpty()) 0 else spacing
+        if (shown.isNotEmpty() && used + add > available) break
+        shown += i; used += add
+    }
+    if (selectedIndex in widths.indices && selectedIndex !in shown) {
+        while (shown.size > 1 && used - widths[shown.last()] + widths[selectedIndex] > available) {
+            used -= widths[shown.removeAt(shown.lastIndex)] + spacing
+        }
+        if (shown.isNotEmpty()) used -= widths[shown.removeAt(shown.lastIndex)]
+        shown += selectedIndex
+    }
+    return shown
+}
+
+/**
+ * Chip row that folds instead of scrolling: collapsed shows the chips that fit one row plus a
+ * fixed expand button at the right edge; expanded wraps every chip in an adaptive flow layout.
+ * No button when everything fits one row. Selecting while expanded collapses back to one row.
+ * Widths are measured from the labels, so screen width and font scaling decide the fold.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun <T> CollapsibleChipRow(items: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit,
+                           start: Dp = 16.dp, modifier: Modifier = Modifier) {
+    val c = IdjThemeColors
+    var expanded by remember(items) { mutableStateOf(false) }
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier.fillMaxWidth().animateContentSize(DS.panel())) {
+        val widths = remember(items, density) {
+            items.map {
+                // Bold is the wider (selected) weight, so a fitted row never squeezes on select.
+                measurer.measure(AnnotatedString(label(it)), TextStyle(fontSize = 13.5.sp, fontWeight = FontWeight.Bold), maxLines = 1).size.width +
+                    with(density) { 30.dp.roundToPx() }
+            }
+        }
+        val spacing = with(density) { 8.dp.roundToPx() }
+        val total = widths.sum() + spacing * (widths.size - 1).coerceAtLeast(0)
+        val startPx = with(density) { start.roundToPx() }
+        val overflow = total > constraints.maxWidth - startPx - with(density) { 16.dp.roundToPx() }
+        val avail = constraints.maxWidth - startPx - with(density) { 8.dp.roundToPx() } -
+            if (overflow) with(density) { 40.dp.roundToPx() } else 0
+        val firstRow = collapsibleChipFirstRow(widths, avail, spacing, items.indexOf(selected))
+        val pick = { it: T -> expanded = false; onSelect(it) }
+        Row(Modifier.fillMaxWidth().padding(start = start, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (expanded && overflow) {
+                FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items.forEach { ToneChip(label(it), it == selected) { pick(it) } }
+                }
+            } else {
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    firstRow.forEach { i -> ToneChip(label(items[i]), items[i] == selected) { pick(items[i]) } }
+                }
+            }
+            if (overflow) {
+                val rot by animateFloatAsState(if (expanded) 180f else 0f, DS.select(), label = "chipFold")
+                Box(Modifier.size(32.dp).clip(CircleShape).background(c.glass)
+                    .border(1.dp, gradientBorderBrush(c.hairline), CircleShape)
+                    .pressClick(label = if (expanded) "收起分类" else "展开分类") { expanded = !expanded }
+                    .semantics { contentDescription = if (expanded) "收起分类" else "展开分类" },
+                    contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.KeyboardArrowDown, null,
+                        Modifier.size(18.dp).graphicsLayer { rotationZ = rot }, tint = c.text)
+                }
+            }
+        }
     }
 }
 

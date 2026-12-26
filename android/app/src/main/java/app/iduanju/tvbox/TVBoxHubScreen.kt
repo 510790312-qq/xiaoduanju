@@ -69,6 +69,7 @@ import app.iduanju.core.tvbox.VodItem
 import app.iduanju.data.Catalog
 import app.iduanju.ui.components.CapsuleButton
 import app.iduanju.ui.components.ChipRow
+import app.iduanju.ui.components.CollapsibleChipRow
 import app.iduanju.ui.components.DSPage
 import app.iduanju.ui.components.DSProgressBar
 import app.iduanju.ui.components.DSStatus
@@ -302,7 +303,7 @@ private fun SiteContent(model: TVBoxHubModel, pane: SitePane, site: TVBoxSiteRef
     var filterFor by remember(pane) { mutableStateOf<String?>(null) }
     val tabs = remember(home, pane.loading, pane.category.isEmpty()) { buildList { if (home == null || home.items.isNotEmpty() || pane.loading && pane.category.isEmpty()) add("" to "推荐"); home?.categories?.forEach { add(it.id to it.name) } } }
     if (tabs.size > 1) Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        ChipRow(tabs, tabs.firstOrNull { it.first == pane.category } ?: tabs.first(), { it.second }, { pane.category = it.first }, modifier = Modifier.weight(1f))
+        CollapsibleChipRow(tabs, tabs.firstOrNull { it.first == pane.category } ?: tabs.first(), { it.second }, { pane.category = it.first }, modifier = Modifier.weight(1f))
         if (pane.category.isNotEmpty() && pane.filters(pane.category).isNotEmpty()) {
             val on = pane.picked(pane.category).isNotEmpty()
             RoundIconButton(Icons.Rounded.Tune, "筛选", if (on) app.iduanju.ui.components.Tone.Accent else app.iduanju.ui.components.Tone.Glass, 32.dp) { filterFor = pane.category }
