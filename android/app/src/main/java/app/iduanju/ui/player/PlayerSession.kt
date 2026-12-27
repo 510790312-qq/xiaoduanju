@@ -1010,7 +1010,13 @@ class PlayerSession internal constructor(
             else -> "地址"
         }
         val host = uri.host?.takeIf { it.isNotEmpty() }
-        return if (host != null) "$stage $host" else stage
+        val pos = ex?.dataSpec?.position ?: 0L
+        val detail = when {
+            stage == "分片" && pos > 0L -> "分片·续段"
+            stage == "分片" -> "分片·首段"
+            else -> stage
+        }
+        return if (host != null) "$detail $host" else detail
     }
 
     private fun onFailed(e: PlaybackException) {

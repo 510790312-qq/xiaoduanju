@@ -19,7 +19,10 @@ class ParseChainTest {
     private val sniffs = CopyOnWriteArrayList<SniffRequest>()
     private val cancelled = AtomicInteger()
     private var sniff: suspend (SniffRequest) -> SniffResult = { SniffResult("https://sniffed.example/v.m3u8", mapOf("Referer" to it.url)) }
-    private val http = TVBoxHttp { r -> requests += r; Thread.sleep(if (r.url.contains("slow")) 300 else 0); NetResponse(200, r.url, emptyMap(), (bodies.entries.firstOrNull { r.url.startsWith(it.key) }?.value ?: throw IOException("offline")).toByteArray()) }
+    private var segmentGate: ((NetRequest) -> Int)? = null
+    private val http = TVBoxHttp { r -> requests += r; Thread.sleep(if (r.url.contains("slow")) 300 else 0)
+        val code = segmentGate?.invoke(r) ?: 200
+        NetResponse(code, r.url, emptyMap(), (bodies.entries.firstOrNull { r.url.startsWith(it.key) }?.value ?: throw IOException("offline")).toByteArray()) }
 
     private fun config(json: String) = (TVBoxConfig.parse("""{"sites":[{"key":"a","type":1,"api":"https://a.example"}],$json}""", "") as ParsedConfig.Config).config
     private fun chain(json: String = "\"flags\":[]", jar: JarParsers? = null, preferred: String = "") = ParseChain(config(json), http, { sniffs += it; sniff(it) }, jar, false, preferred, 2000)
@@ -135,5 +138,25 @@ class ParseChainTest {
         // no referer anywhere: the play page itself
         val h3 = SniffHeaders.merge(null, emptyMap(), "https://site.example/play/1", "", "UA0")
         assertEquals("https://site.example/play/1", h3["Referer"])
+    }
+
+    @Test fun segment403PicksBrowserFetchHeaders() {
+        bodies["https://sniffed.example/v.m3u8"] = "#EXTM3U\nhttps://seg.example/0.ts\n"
+        bodies["https://seg.example/0.ts"] = "ts"
+        // segment CDN refuses the plain sniffed headers, accepts browser-fetch shape
+        segmentGate = { r -> if (r.url.contains("seg.example") && r.headers["Sec-Fetch-Site"] == null) 403 else 200 }
+        val r = run(chain(), "{\"parse\":1,\"url\":\"https://page.example/play/1\"}")
+        assertEquals("cross-site", r.headers["Sec-Fetch-Site"])
+        assertEquals("https://page.example", r.headers["Origin"])
+        // healthy segment: headers untouched, no variant probing
+        segmentGate = null; requests.clear()
+        val ok = run(chain(), "{\"parse\":1,\"url\":\"https://page.example/play/1\"}")
+        assertEquals(mapOf("Referer" to "https://page.example/play/1"), ok.headers)
+        assertEquals(1, requests.count { it.url.contains("seg.example") })
+        // variants drop cookie/referer progressively and end with a Chrome UA shape
+        val v = SegmentHeaders.variants(mapOf("User-Agent" to "UA1", "Referer" to "https://site.example/", "Cookie" to "a=b"),
+            "https://site.example/play/1", "https://seg.example/0.ts")
+        assertTrue(v[0].containsKey("Cookie")); assertTrue(!v[1].containsKey("Cookie"))
+        assertTrue(!v[2].containsKey("Referer")); assertTrue(v[3]["User-Agent"]!!.contains("Chrome"))
     }
 }

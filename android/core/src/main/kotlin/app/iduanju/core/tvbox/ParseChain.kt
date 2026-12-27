@@ -74,7 +74,8 @@ data class SniffResult(val url: String, val headers: Map<String, String>)
  * page address fill the gaps; segment CDNs commonly 403 a request that arrives without them.
  */
 object SniffHeaders {
-    private val keep = listOf("user-agent", "referer", "origin", "cookie")
+    private val keep = listOf("user-agent", "referer", "origin", "cookie", "accept", "accept-language",
+        "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform")
 
     fun merge(sent: Map<String, String>?, requested: Map<String, String>, page: String, cookie: String?, fallbackUa: String): Map<String, String> {
         val h = LinkedHashMap<String, String>()
@@ -121,6 +122,36 @@ interface JarParsers {
 }
 
 data class ParsedVideo(val urls: List<Pair<String, String>>, val headers: Map<String, String>, val via: String = "")
+
+
+/** Browser-fetch header shapes for segment CDNs that refuse the player's plain header set. */
+object SegmentHeaders {
+    fun variants(headers: Map<String, String>, page: String, segment: String): List<Map<String, String>> {
+        val origin = originOf(page)
+        val site = if (TVBoxUrl.host(page) == TVBoxUrl.host(segment)) "same-site" else "cross-site"
+        fun browser(base: Map<String, String>): LinkedHashMap<String, String> {
+            val h = LinkedHashMap(base)
+            if (origin != null) h.putIfAbsent("Origin", origin)
+            h.putIfAbsent("Accept", "*/*")
+            h.putIfAbsent("Accept-Language", "zh-CN,zh;q=0.9")
+            h["Sec-Fetch-Site"] = site; h["Sec-Fetch-Mode"] = "cors"; h["Sec-Fetch-Dest"] = "empty"
+            return h
+        }
+        val noCookie = headers.filterKeys { !it.equals("cookie", true) }
+        val bare = noCookie.filterKeys { !it.equals("referer", true) }
+        val chromeUa = LinkedHashMap(browser(bare)).apply {
+            this["User-Agent"] = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+            if (page.isNotEmpty()) this["Referer"] = page
+        }
+        return listOf(browser(headers), browser(noCookie), browser(bare), chromeUa).distinct()
+    }
+
+    private fun originOf(page: String): String? {
+        val host = TVBoxUrl.host(page)
+        if (host.isEmpty() || !TVBoxUrl.isHttp(page)) return null
+        return page.substringBefore("://") + "://" + host
+    }
+}
 
 /** Contract §3 "播放解析": what still has to happen between `playerContent` and a playable address. */
 class ParseChain(
@@ -231,8 +262,42 @@ class ParseChain(
         val host = TVBoxUrl.host(url)
         val scripts = ctx.scripts + SniffRules.rulesFor(host, config.rules).flatMap { it.script }
         val s = sniffer.sniff(SniffRequest(url, headers, scripts.distinct(), config.rules, config.ads, allowPrivate, timeoutMs, ctx.manual))
-        return ParsedVideo(listOf("" to s.url), s.headers, via)
+        return ParsedVideo(listOf("" to s.url), probeSegmentHeaders(s.url, s.headers, url), via)
     }
+
+    /**
+     * A sniffed playlist can load while its segments 403: segment CDNs (often a different host
+     * than the playlist) may refuse the player's header shape while the browser fetch that
+     * found the address got through. Probe playlist + first segment with the sniffed headers;
+     * only on a segment 403 try browser-fetch header variants and hand the player the first
+     * shape the CDN accepts. Healthy streams cost one playlist + a capped segment read and
+     * keep their headers untouched; any probe failure leaves the original headers in place.
+     */
+    private suspend fun probeSegmentHeaders(url: String, headers: Map<String, String>, page: String): Map<String, String> {
+        if (!url.substringBefore('?').endsWith(".m3u8", true)) return headers
+        return try {
+            val list = http.fetch(NetRequest(url, headers = headers, timeoutMs = 6_000, maxBytes = 1 shl 20))
+            if (!list.ok) return headers
+            var seg = firstEntry(list.text(), url) ?: return headers
+            if (seg.substringBefore('?').endsWith(".m3u8", true)) {
+                val sub = http.fetch(NetRequest(seg, headers = headers, timeoutMs = 6_000, maxBytes = 1 shl 20))
+                if (!sub.ok) return headers
+                seg = firstEntry(sub.text(), seg) ?: return headers
+            }
+            if (probe(seg, headers) != 403) return headers
+            for (variant in SegmentHeaders.variants(headers, page, seg)) {
+                if (probe(seg, variant) in 200..299) return variant
+            }
+            SegmentHeaders.variants(headers, page, seg).firstOrNull() ?: headers
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { headers }
+    }
+
+    private suspend fun probe(url: String, headers: Map<String, String>): Int =
+        http.fetch(NetRequest(url, headers = headers, timeoutMs = 6_000, maxBytes = 64 shl 10)).code
+
+    private fun firstEntry(playlist: String, base: String): String? =
+        playlist.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+            ?.let { java.net.URI(base).resolve(it).toString() }
 
     /** 超级解析: JSON parses and (at most two) browser parses race; the first playable address wins and cancels the rest. */
     private suspend fun superParse(url: String, ctx: Ctx): ParsedVideo = withContext(Dispatchers.Default) {
