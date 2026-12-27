@@ -13,6 +13,7 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
@@ -268,16 +269,25 @@ internal object LongVideoCache {
 }
 
 internal object PlayerSources {
-    fun http(headers: Map<String, String>, lan: Boolean = true, targetUrl: String? = null): DataSource.Factory {
+    fun http(headers: Map<String, String>, lan: Boolean = true, targetUrl: String? = null, altStack: Boolean = false): DataSource.Factory {
         val safe = PlayerHttp.safe(headers)
+        val ua = safe.entries.firstOrNull { it.key.equals("user-agent", true) }?.value ?: MacCMS.UA
+        val rest = safe.filterKeys { !it.equals("user-agent", true) }
+        // Alt stack (HttpURLConnection/Conscrypt): some CDNs 403 OkHttp's TLS fingerprint while the
+        // browser that sniffed the address got through; same headers, different handshake.
+        if (altStack) return DefaultHttpDataSource.Factory()
+            .setUserAgent(ua)
+            .setDefaultRequestProperties(rest)
+            .setConnectTimeoutMs(8_000).setReadTimeoutMs(12_000)
+            .setAllowCrossProtocolRedirects(true)
         // OkHttp (HTTP/2) like iOS URLSession: some CDNs behind Cloudflare 403 HttpURLConnection (HTTP/1.1 only).
         return OkHttpDataSource.Factory(PlayerHttp.client(lan, targetUrl))
-            .setUserAgent(safe.entries.firstOrNull { it.key.equals("user-agent", true) }?.value ?: MacCMS.UA)
-            .setDefaultRequestProperties(safe.filterKeys { !it.equals("user-agent", true) })
+            .setUserAgent(ua)
+            .setDefaultRequestProperties(rest)
     }
 
-    private fun data(context: Context, headers: Map<String, String>, live: Boolean, lan: Boolean, targetUrl: String? = null, longVideo: Boolean = false): DataSource.Factory {
-        val http = http(headers, lan, targetUrl)
+    private fun data(context: Context, headers: Map<String, String>, live: Boolean, lan: Boolean, targetUrl: String? = null, longVideo: Boolean = false, altStack: Boolean = false): DataSource.Factory {
+        val http = http(headers, lan, targetUrl, altStack)
         val local = DefaultDataSource.Factory(context, http)
         return DataSource.Factory {
             RoutingDataSource(
@@ -304,7 +314,7 @@ internal object PlayerSources {
         }
     }
 
-    fun create(context: Context, p: Playable, mediaId: String? = null, longVideo: Boolean = false): MediaSource {
+    fun create(context: Context, p: Playable, mediaId: String? = null, longVideo: Boolean = false, altStack: Boolean = false): MediaSource {
         val uri = if (p.uri.startsWith("/")) Uri.fromFile(File(p.uri)) else Uri.parse(p.uri)
         val kind = p.kind ?: if (p.hls) MediaKind.Hls else null
         val item = MediaItem.Builder().setUri(uri)
@@ -321,7 +331,7 @@ internal object PlayerSources {
         // playback on real playlists (reverted); the preparation chunk is the proven path.
         // 长视频不走 LongVideoCache：上游 U17 预取已隔离关闭（见 PlayerSession.startLongVideoPrefetch），
         // 播放保持已验证的 MediaHeadCache 只读路径。
-        return DefaultMediaSourceFactory(data(context, p.headers, p.live, p.lan, p.uri), extractors)
+        return DefaultMediaSourceFactory(data(context, p.headers, p.live, p.lan, p.uri, altStack = altStack), extractors)
             .setLoadErrorHandlingPolicy(errorPolicy).createMediaSource(item)
     }
 

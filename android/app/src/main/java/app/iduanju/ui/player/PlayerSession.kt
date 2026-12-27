@@ -297,6 +297,9 @@ class PlayerSession internal constructor(
     private val triedLines = HashSet<Int>()
     private var refreshed = false
     private var resniffed = false
+    /** 403 on the OkHttp stack: retry once per address through HttpURLConnection (different TLS fingerprint). */
+    private var altStack = false
+    private var altStackTriedFor: String? = null
     private var liveRetries = 0
     /** Uninterrupted playback since the last load or stall. */
     private var steadyMs = 0L
@@ -642,6 +645,7 @@ class PlayerSession internal constructor(
         seamlessAuto: Boolean = false,
     ) {
         loadJob?.cancel(); watchJob?.cancel(); stallJob?.cancel(); prefetchJob?.cancel(); streamsJob?.cancel()
+        if (switching) { altStack = false; altStackTriedFor = null }
         val ep = episode ?: return
         EpisodeCache.abandon(ep.vid)
         mediaReady = false
@@ -721,7 +725,7 @@ class PlayerSession internal constructor(
         p.note?.let { android.util.Log.i("IDJ", "hls: $it") }
         CencStore.focus(p.uri.takeIf { it.startsWith("$CENC_SCHEME://") }?.removePrefix("$CENC_SCHEME://"))
         // 不传 longVideo：播放走已验证的 MediaHeadCache 只读路径（U17 预取隔离，见 startLongVideoPrefetch）。
-        val source = PlayerSources.create(ctx, p, mediaId = mediaIdFor(lineIndex, epIndex, ep))
+        val source = PlayerSources.create(ctx, p, mediaId = mediaIdFor(lineIndex, epIndex, ep), altStack = altStack)
         if (startAt > 0L) player.setMediaSource(source, startAt) else player.setMediaSource(source)
         mediaReady = true
         player.setPlaybackSpeed(if (live) 1f else if (holding || holdLocked) holdSpeed else speed)
@@ -995,6 +999,20 @@ class PlayerSession internal constructor(
         } else if (multiLine) selectLine((lineIndex + 1).mod(lines.size)) else retry()
     }
 
+    /** Which request the CDN refused, for the error card: playlist, segment, key, or the address itself. */
+    private fun httpStage(ex: HttpDataSource.InvalidResponseCodeException?): String {
+        val uri = ex?.dataSpec?.uri ?: return "地址"
+        val path = uri.path.orEmpty().lowercase()
+        val stage = when {
+            path.endsWith(".m3u8") || path.endsWith(".mpd") -> "清单"
+            path.endsWith(".ts") || path.endsWith(".m4s") || path.endsWith(".mp4") || path.endsWith(".aac") -> "分片"
+            path.contains("key") -> "密钥"
+            else -> "地址"
+        }
+        val host = uri.host?.takeIf { it.isNotEmpty() }
+        return if (host != null) "$stage $host" else stage
+    }
+
     private fun onFailed(e: PlaybackException) {
         if (e.errorCode in 7000..7009 && onEffectFailure()) {
             val at = player.currentPosition.coerceAtLeast(0L)
@@ -1011,7 +1029,24 @@ class PlayerSession internal constructor(
         if (live && e.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
             player.seekToDefaultPosition(); player.prepare(); return
         }
-        val http = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+        val httpEx = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+        val http = httpEx?.responseCode
+        // 403 with correct headers can be the CDN refusing OkHttp's TLS fingerprint (the sniffing
+        // browser got through): replay the same address once through HttpURLConnection.
+        val cur = playable
+        if (http == 403 && !altStack && cur != null && !channelList && altStackTriedFor != cur.uri) {
+            altStack = true
+            altStackTriedFor = cur.uri
+            val at = player.currentPosition.coerceAtLeast(0L)
+            val src = PlayerSources.create(ctx, cur, mediaId = episode?.let { mediaIdFor(lineIndex, epIndex, it) }, altStack = true)
+            if (at > 0L) player.setMediaSource(src, at) else player.setMediaSource(src)
+            mediaReady = true
+            beforePrepare()
+            player.prepare()
+            if (inForeground()) player.play() else player.playWhenReady = false
+            watchFirstFrame()
+            return
+        }
         // A signed address that outlived its validity: resolve again once before blaming the source.
         // A fresh 403 counts too: token/CDN-node refusal is exactly what a re-resolve (new token,
         // possibly another node, as the site's own player does) can recover from.
@@ -1053,8 +1088,8 @@ class PlayerSession internal constructor(
                 generateSequence<Throwable>(e) { it.cause }.any { it is app.iduanju.tvbox.LanRefused } -> app.iduanju.core.tvbox.TVBoxEngine.LAN_REFUSED
                 e.errorCode in 4000..4999 -> "设备无法解码这个视频"
                 e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED || e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "网络连接失败，请检查网络后重试"
-                http == 403 -> "播放地址被拒绝（HTTP 403），关 VPN 或换节点后重试"
-                http != null -> "播放地址失效（HTTP $http）"
+                http == 403 -> "播放地址被拒绝（HTTP 403 · ${httpStage(httpEx)}），截图发回可定位"
+                http != null -> "播放地址失效（HTTP $http · ${httpStage(httpEx)}）"
                 e.errorCode in 2000..2999 -> "视频加载失败，请重试"
                 e.errorCode in 3000..3999 -> "无法识别这个视频的格式"
                 live -> "信号源暂时不可用"
