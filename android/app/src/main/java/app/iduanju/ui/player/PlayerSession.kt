@@ -44,6 +44,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** Sniffed play page opened in a real WebView when native playback is refused (403 ladder exhausted). */
+data class WebPlayRequest(val url: String, val headers: Map<String, String>, val ads: List<String>, val epIndex: Int, val vid: String)
+
 /** A resolved video queue whose owner manages chapter loading and the player lifetime. */
 class VideoQueueSession(val player: ExoPlayer, val detail: HGSeriesDetail, val index: Int,
     val loading: Boolean, val failure: String?, val select: (Int) -> Unit)
@@ -205,6 +208,12 @@ class PlayerSession internal constructor(
     /** The error card offers another line / quality / source. */
     var canSwitchSource by mutableStateOf(false)
         private set
+    /** The error card offers 网页播放 (this episode came from a sniffed play page). */
+    var canWebPlay by mutableStateOf(false)
+        private set
+    /** Non-null while the sniffed play page is open in the web-play overlay. */
+    var webPlay by mutableStateOf<WebPlayRequest?>(null)
+        private set
     /** Short centred hint ("+10s", "已锁定屏幕", automatic-switch notices); cleared by the screen. */
     var hint by mutableStateOf<String?>(null)
     var playing by mutableStateOf(false)
@@ -300,6 +309,12 @@ class PlayerSession internal constructor(
     /** 403 stack ladder per address: 0 OkHttp -> 1 Cronet (Chrome fingerprint) -> 2 HttpURLConnection. */
     private var httpStack = 0
     private var stackTriedFor: String? = null
+    /** Episode the current [playable] belongs to, so a stale address never opens the wrong page. */
+    private var playableVid: String? = null
+    /** Auto web-play already used for this episode attempt; exiting web play must not loop back in. */
+    private var webAutoDone = false
+    private var webJob: Job? = null
+    private var lastWebError: String? = null
     private var liveRetries = 0
     /** Uninterrupted playback since the last load or stall. */
     private var steadyMs = 0L
@@ -387,7 +402,7 @@ class PlayerSession internal constructor(
         recordProgress(force = true)
         longVideoPrefetch?.stop()
         longVideoPrefetch = null
-        listOf(loadJob, watchJob, stallJob, prefetchJob, streamsJob, pollJob, completedJob).forEach { it?.cancel() }
+        listOf(loadJob, watchJob, stallJob, prefetchJob, streamsJob, pollJob, completedJob, webJob).forEach { it?.cancel() }
         player.removeListener(listener)
         seekExtractor.release()
         // the next player may be loading already
@@ -551,6 +566,7 @@ class PlayerSession internal constructor(
 
     private fun resetAttempts() {
         autoSwitches = 0; triedStreams.clear(); triedLines.clear(); refreshed = false; resniffed = false; liveRetries = 0
+        webAutoDone = false; webJob?.cancel()
     }
 
     // ── lines / qualities ───────────────────────────────────────────────────────────────────────────────
@@ -583,7 +599,7 @@ class PlayerSession internal constructor(
         val beforeNumber = episode?.ep
         switchLine(index)
         hint = "线路：${target.name}"
-        autoSwitches = 0; triedLines.clear(); triedStreams.clear(); refreshed = false
+        autoSwitches = 0; triedLines.clear(); triedStreams.clear(); refreshed = false; webAutoDone = false
         // A shorter line may not have this episode: its last one then starts from its own progress.
         load(positionMs = at.takeIf { if (tvPlayback) episode?.ep == beforeNumber else epIndex == before })
     }
@@ -605,7 +621,7 @@ class PlayerSession internal constructor(
     fun selectStream(s: HGStream) {
         if (s.streamId == stream?.streamId && error == null) return
         if (!channelList) lib.setPreferredQuality(seriesId, s.quality)
-        autoSwitches = 0; triedStreams.clear(); triedLines.clear(); refreshed = false
+        autoSwitches = 0; triedStreams.clear(); triedLines.clear(); refreshed = false; webAutoDone = false
         hint = if (channelList) "线路：${liveLineName(s)}" else "画质：${s.quality ?: "自动"}"
         load(positionMs = resumeAnchor(), forced = s)
     }
@@ -645,6 +661,7 @@ class PlayerSession internal constructor(
         seamlessAuto: Boolean = false,
     ) {
         loadJob?.cancel(); watchJob?.cancel(); stallJob?.cancel(); prefetchJob?.cancel(); streamsJob?.cancel()
+        webJob?.cancel(); webPlay = null
         if (switching) { httpStack = 0; stackTriedFor = null }
         val ep = episode ?: return
         EpisodeCache.abandon(ep.vid)
@@ -717,7 +734,7 @@ class PlayerSession internal constructor(
     }
 
     private fun play(ep: HGEpisode, p: Playable, startAt: Long) {
-        playable = p
+        playable = p; playableVid = ep.vid
         quality = p.quality
         status = ""
         loadedAt = System.currentTimeMillis()
@@ -972,6 +989,7 @@ class PlayerSession internal constructor(
         canSwitchSource = streams.size > 1 || if (tvPlayback) {
             lines.indices.any { it != lineIndex && episodeIndexOnLine(it, episode?.ep) >= 0 }
         } else multiLine
+        canWebPlay = !channelList && playableVid == episode?.vid && playable?.webPage?.isNotEmpty() == true
         error = message
     }
 
@@ -997,6 +1015,34 @@ class PlayerSession internal constructor(
                 .firstOrNull { episodeIndexOnLine(it, episode?.ep) >= 0 }
             if (next != null) selectLine(next) else if (n > 1) selectStream(streams.first()) else retry()
         } else if (multiLine) selectLine((lineIndex + 1).mod(lines.size)) else retry()
+    }
+
+    /** Open the sniffed play page in the web-play overlay (browser environment, real playback). */
+    fun openWebPlay() {
+        val p = playable ?: return
+        if (channelList || p.webPage.isEmpty() || playableVid != episode?.vid) return
+        webJob?.cancel()
+        webAutoDone = true
+        lastWebError = error ?: lastWebError
+        recordProgress(force = true)
+        player.pause()
+        hint = null
+        webPlay = WebPlayRequest(p.webPage, p.headers, p.webAds, epIndex, episode?.vid.orEmpty())
+    }
+
+    /** Leave web play back to the error card (重试原生 / 网页播放 / 选集 context kept). */
+    fun closeWebPlay() {
+        if (webPlay == null) return
+        webPlay = null
+        canWebPlay = !channelList && playableVid == episode?.vid && playable?.webPage?.isNotEmpty() == true
+        if (error == null) error = lastWebError ?: "已退出网页播放，可重试原生或再次网页播放"
+    }
+
+    /** Episode pick from web play: native load of that episode (its own 403 ladder/web fallback apply). */
+    fun selectFromWeb(index: Int) {
+        if (index == epIndex) { closeWebPlay(); return }
+        webPlay = null; error = null
+        select(index)
     }
 
     /** Which request the CDN refused, for the error card: playlist, segment, key, or the address itself. */
@@ -1090,6 +1136,7 @@ class PlayerSession internal constructor(
         }
         if (failover(reason)) return
         if (live && firstFrame) { reconnect(); return }
+        val vidAtFail = episode?.vid
         fail(
             when {
                 generateSequence<Throwable>(e) { it.cause }.any { it is app.iduanju.tvbox.LanRefused } -> app.iduanju.core.tvbox.TVBoxEngine.LAN_REFUSED
@@ -1105,6 +1152,18 @@ class PlayerSession internal constructor(
                 else -> "播放失败：${e.errorCodeName.removePrefix("ERROR_CODE_")}"
             },
         )
+        // 403 ladder + re-resolve + failover exhausted on a sniffed stream: the page itself
+        // plays in a browser, so switch to web play automatically (announced first, once per
+        // episode attempt; the error card with 重试原生/网页播放 returns on exit).
+        if (http == 403 && canWebPlay && !webAutoDone) {
+            lastWebError = error
+            hint = "原生播放被拒绝，正在切换网页播放…"
+            webJob?.cancel()
+            webJob = scope.launch {
+                delay(1_400L)
+                if (error != null && webPlay == null && episode?.vid == vidAtFail) openWebPlay()
+            }
+        }
     }
 
     private fun onEnded() {

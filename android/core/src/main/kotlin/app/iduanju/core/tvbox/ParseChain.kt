@@ -129,7 +129,13 @@ interface JarParsers {
     suspend fun mix(key: String, name: String, flag: String, jxs: LinkedHashMap<String, HashMap<String, String>>, url: String): JSONObject?
 }
 
-data class ParsedVideo(val urls: List<Pair<String, String>>, val headers: Map<String, String>, val via: String = "")
+data class ParsedVideo(
+    val urls: List<Pair<String, String>>, val headers: Map<String, String>, val via: String = "",
+    /** Play page the address was sniffed from (empty for direct/JSON results): the web-play fallback opens it. */
+    val webPage: String = "",
+    /** Config ad hosts, reused to block ads/popups in web play. */
+    val webAds: List<String> = emptyList(),
+)
 
 
 /** Browser-fetch header shapes for segment CDNs that refuse the player's plain header set. */
@@ -152,6 +158,23 @@ object SegmentHeaders {
             if (page.isNotEmpty()) this["Referer"] = page
         }
         return listOf(browser(headers), browser(noCookie), browser(bare), chromeUa).distinct()
+    }
+
+    /**
+     * Browser-automatic fetch headers the WebView request map never exposes (Sec-Fetch-*) and
+     * neither OkHttp nor Cronet adds on its own: a sniffed stream replayed without them does
+     * not look like the browser fetch that found it. Fill only what is missing; Origin stays
+     * out (the 403 variants add it) so healthy streams change as little as possible.
+     */
+    fun browserDefaults(headers: Map<String, String>, page: String, target: String): Map<String, String> {
+        val h = LinkedHashMap(headers)
+        fun put(name: String, value: String) { if (h.keys.none { it.equals(name, true) }) h[name] = value }
+        put("Accept", "*/*")
+        put("Accept-Language", "zh-CN,zh;q=0.9")
+        put("Sec-Fetch-Site", if (TVBoxUrl.host(page) == TVBoxUrl.host(target)) "same-site" else "cross-site")
+        put("Sec-Fetch-Mode", "cors")
+        put("Sec-Fetch-Dest", "empty")
+        return h
     }
 
     private fun originOf(page: String): String? {
@@ -272,21 +295,43 @@ class ParseChain(
         // The candidate is probed while the page is still alive: a playlist whose segments
         // 403 under every header shape is rejected and the page keeps playing (muted) so the
         // site's own node-switching can produce a fresh playlist on another CDN host.
-        var accepted: Pair<String, Map<String, String>>? = null
+        var accepted: Triple<String, Map<String, String>, Boolean>? = null
         val rejected = HashSet<String>()
+        val probeNotes = HashMap<String, String>()
         val s = sniffer.sniff(SniffRequest(url, headers, scripts.distinct(), config.rules, config.ads, allowPrivate, timeoutMs, ctx.manual,
             verify = { c ->
-                probeSegmentHeaders(c.url, c.headers, url)?.also { accepted = c.url to it }
+                val enriched = SegmentHeaders.browserDefaults(c.headers, url, c.url)
+                val (picked, note) = probeSegmentHeaders(c.url, enriched, url)
+                synchronized(probeNotes) { probeNotes[c.url] = note }
+                picked?.also { accepted = Triple(c.url, it, c.headers.keys.any { k -> k.equals("cookie", true) }) }
                     .also { if (it == null) synchronized(rejected) { rejected += c.url } }
             }))
         val wasRejected = synchronized(rejected) { s.url in rejected }
-        val chosen = accepted?.takeIf { it.first == s.url }?.second
-            ?: if (wasRejected) SegmentHeaders.variants(s.headers, url, s.url).firstOrNull() ?: s.headers
-            else probeSegmentHeaders(s.url, s.headers, url) ?: SegmentHeaders.variants(s.headers, url, s.url).firstOrNull() ?: s.headers
-        // Rejected candidate handed to the player anyway: carry what the sniff saw so the
-        // 403 card can say which recovery stages ran (filtered out before any request).
-        val out = if (wasRejected) chosen + ("X-Idj-Diag" to listOf("探测分片403", s.diag).filter { it.isNotEmpty() }.joinToString("·")) else chosen
-        return ParsedVideo(listOf("" to s.url), out, via)
+        val acc = accepted?.takeIf { it.first == s.url }
+        var chosen = acc?.second
+            ?: if (wasRejected) SegmentHeaders.variants(SegmentHeaders.browserDefaults(s.headers, url, s.url), url, s.url).firstOrNull() ?: s.headers
+            else {
+                // Sniffer that never ran verify (or a candidate it accepted silently): probe now
+                // and record the outcome, or the diag would claim 未探测 for a probed stream.
+                val (picked, note) = probeSegmentHeaders(s.url, SegmentHeaders.browserDefaults(s.headers, url, s.url), url)
+                synchronized(probeNotes) { probeNotes[s.url] = note }
+                picked ?: SegmentHeaders.variants(SegmentHeaders.browserDefaults(s.headers, url, s.url), url, s.url).firstOrNull() ?: s.headers
+            }
+        // The sniffer re-reads the cookie jar after page playback (finish); an accepted
+        // candidate's probe headers predate that, so refresh the session cookie — unless
+        // the accepted variant deliberately dropped it to get past the CDN.
+        val freshCookie = s.headers.entries.firstOrNull { it.key.equals("cookie", true) }?.value
+        val droppedCookie = acc != null && acc.third && acc.second.keys.none { it.equals("cookie", true) }
+        if (!freshCookie.isNullOrEmpty() && !droppedCookie) {
+            chosen = chosen.filterKeys { !it.equals("cookie", true) } + ("Cookie" to freshCookie)
+        }
+        // Always carry what the sniff saw (probe outcome + in-page segment counts), not only
+        // for rejected candidates: a probe that passed or errored can still 403 in the player,
+        // and the error card must say which stages ran (filtered out before any request).
+        val note = synchronized(probeNotes) { probeNotes[s.url] } ?: if (wasRejected) "探测分片403" else "未探测"
+        val diag = listOf(note, s.diag).filter { it.isNotEmpty() }.joinToString("·")
+        val out = chosen + ("X-Idj-Diag" to diag)
+        return ParsedVideo(listOf("" to s.url), out, via, webPage = url, webAds = config.ads)
     }
 
     /**
@@ -299,23 +344,24 @@ class ParseChain(
      * Null only when the first segment 403s under every variant — the caller then keeps the
      * page playing for a node switch instead of handing the player a refused address.
      */
-    private suspend fun probeSegmentHeaders(url: String, headers: Map<String, String>, page: String): Map<String, String>? {
-        if (!url.substringBefore('?').endsWith(".m3u8", true)) return headers
+    /** Picked headers (null = every shape refused) plus a short outcome for the 403 card. */
+    private suspend fun probeSegmentHeaders(url: String, headers: Map<String, String>, page: String): Pair<Map<String, String>?, String> {
+        if (!url.substringBefore('?').endsWith(".m3u8", true)) return headers to "未探测非清单"
         return try {
             val list = http.fetch(NetRequest(url, headers = headers, timeoutMs = 6_000, maxBytes = 1 shl 20))
-            if (!list.ok) return headers
-            var seg = firstEntry(list.text(), url) ?: return headers
+            if (!list.ok) return headers to "探测清单${list.code}"
+            var seg = firstEntry(list.text(), url) ?: return headers to "探测清单空"
             if (seg.substringBefore('?').endsWith(".m3u8", true)) {
                 val sub = http.fetch(NetRequest(seg, headers = headers, timeoutMs = 6_000, maxBytes = 1 shl 20))
-                if (!sub.ok) return headers
-                seg = firstEntry(sub.text(), seg) ?: return headers
+                if (!sub.ok) return headers to "探测清单${sub.code}"
+                seg = firstEntry(sub.text(), seg) ?: return headers to "探测清单空"
             }
-            if (probe(seg, headers) != 403) return headers
+            if (probe(seg, headers) != 403) return headers to "探测通过"
             for (variant in SegmentHeaders.variants(headers, page, seg)) {
-                if (probe(seg, variant) in 200..299) return variant
+                if (probe(seg, variant) in 200..299) return variant to "探测换头通过"
             }
-            null
-        } catch (e: CancellationException) { throw e } catch (e: Exception) { headers }
+            null to "探测分片403"
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { headers to "探测异常${e.javaClass.simpleName}" }
     }
 
     private suspend fun probe(url: String, headers: Map<String, String>): Int =

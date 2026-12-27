@@ -560,18 +560,23 @@ private fun ErrorCard(session: PlayerSession, message: String, backdrop: GlassBa
             modifier = Modifier.padding(top = 10.dp).semantics { liveRegion = LiveRegionMode.Assertive })
         session.line?.name?.takeIf { session.multiLine && it.isNotBlank() }?.let { Text("当前线路：$it", color = Color.White.copy(0.55f), fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)) }
         Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (session.canSwitchSource) {
-                Box(
-                    Modifier.heightIn(min = 40.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.12f))
-                        .pressClick(0.94f, label = "换线路") { session.switchSource() }
-                        .padding(horizontal = 18.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("换线路", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (session.canSwitchSource) {
+                    Box(
+                        Modifier.heightIn(min = 40.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.12f))
+                            .pressClick(0.94f, label = "换线路") { session.switchSource() }
+                            .padding(horizontal = 18.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("换线路", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
+                GlassButton(if (session.canWebPlay) "重试原生" else "重试", tone = if (session.canWebPlay) ButtonTone.Glass else ButtonTone.Primary, size = ButtonSize.Regular, colors = pc) { session.retry() }
             }
-            GlassButton("重试", tone = ButtonTone.Primary, size = ButtonSize.Regular, colors = pc) { session.retry() }
+            if (session.canWebPlay) {
+                GlassButton("网页播放", tone = ButtonTone.Primary, size = ButtonSize.Regular, colors = pc) { session.openWebPlay() }
+            }
         }
     }
 }

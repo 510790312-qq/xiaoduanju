@@ -381,7 +381,7 @@ class TVBoxEngine(private val net: TVBoxNet, private val platform: TVBoxPlatform
         val subs = r.subs.map { it.copy(url = fix(it.url)) }.filter { refusal(ref.repo, it.url, jar) == null }
         var refused: ProviderException? = null
         val streams = parsed.urls.mapIndexedNotNull { i, (name, u) ->
-            try { stream(ref.repo, "tvb$i", name.ifEmpty { if (parsed.urls.size > 1) "画质 ${i + 1}" else parsed.via.ifEmpty { flag } }, TVBoxUrl.vod(fix(u)), ref.site.headers + parsed.headers, subs, r.format, jar) } catch (e: ProviderException) { refused = e; null }
+            try { stream(ref.repo, "tvb$i", name.ifEmpty { if (parsed.urls.size > 1) "画质 ${i + 1}" else parsed.via.ifEmpty { flag } }, TVBoxUrl.vod(fix(u)), ref.site.headers + parsed.headers, subs, r.format, jar, parsed.webPage, parsed.webAds) } catch (e: ProviderException) { refused = e; null }
         }
         val first = streams.firstOrNull() ?: throw refused ?: ProviderException.upstream(r.message.ifEmpty { "没有可播放的地址" })
         return HGResolvedVideo(vid, url = first.url, streams = streams, danmaku = r.danmaku.ifEmpty { null }?.let(fix)?.takeIf { refusal(ref.repo, it, jar) == null })
@@ -421,7 +421,7 @@ class TVBoxEngine(private val net: TVBoxNet, private val platform: TVBoxPlatform
         return if (blocked) ProviderException.unsupported(LAN_REFUSED) else null
     }
 
-    private fun stream(repo: RepoRuntime, id: String, name: String, s: TVBoxUrl.Stream, headers: Map<String, String>, subs: List<HGSubtitle>, format: String, jar: Boolean = false): HGStream? {
+    private fun stream(repo: RepoRuntime, id: String, name: String, s: TVBoxUrl.Stream, headers: Map<String, String>, subs: List<HGSubtitle>, format: String, jar: Boolean = false, webPage: String = "", webAds: List<String> = emptyList()): HGStream? {
         if (s.url.isEmpty()) return null
         val host = TVBoxUrl.host(s.url)
         val ruled = repo.config.headers.filter { host == it.host || host.endsWith("." + it.host) }.fold(emptyMap<String, String>()) { m, r -> m + r.headers }
@@ -431,7 +431,7 @@ class TVBoxEngine(private val net: TVBoxNet, private val platform: TVBoxPlatform
         val path = l.substringBefore('?').substringBefore('#')
         val hls = format.contains("mpegurl", true) || (format.isEmpty() && (path.endsWith(".m3u8") || l.contains(".m3u8")))
         return HGStream(id, name.ifEmpty { null } ?: s.label.ifEmpty { null }, s.url, kind = if (hls) HGStreamKind.hls else HGStreamKind.mp4Clear,
-            headers = headers + s.headers + ruled, subtitles = subs, format = format.ifEmpty { if (hls) "application/x-mpegURL" else if (path.endsWith(".mpd")) "application/dash+xml" else if (path.endsWith(".flv")) "video/x-flv" else if (path.endsWith(".mkv")) "video/x-matroska" else null }, lan = repo.allowPrivate || jar && TVBoxNet.isLoopback(host))
+            headers = headers + s.headers + ruled, subtitles = subs, format = format.ifEmpty { if (hls) "application/x-mpegURL" else if (path.endsWith(".mpd")) "application/dash+xml" else if (path.endsWith(".flv")) "video/x-flv" else if (path.endsWith(".mkv")) "video/x-matroska" else null }, lan = repo.allowPrivate || jar && TVBoxNet.isLoopback(host), webPage = webPage, webAds = webAds)
     }
 
     /** Round trip of a site's cheapest call, in milliseconds. */

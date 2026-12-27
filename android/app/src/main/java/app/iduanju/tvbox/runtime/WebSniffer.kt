@@ -150,10 +150,11 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
             viewRef = view
             val url = request.url.toString()
             val host = request.url.host.orEmpty().lowercase()
+            // Count in-page segments before any early block: once a candidate completes,
+            // later segment requests are blocked here and used to vanish from the diag.
+            if (url.startsWith("http") && isSegment(url)) { segRequests++; if (host.isNotEmpty()) segHosts += host }
             if (found.isCompleted || SniffRules.isAd(host, r.ads) || !reachable(host, request.url.port)) return blocked()
             if (!url.startsWith("http")) return null
-            val path = url.substringBefore('?').lowercase()
-            if (path.endsWith(".ts") || path.endsWith(".m4s") || path.endsWith(".aac")) { segRequests++; if (host.isNotEmpty()) segHosts += host }
             val manual = r.isVideo
             // Manual checks queue on the spider's one thread: obvious static assets never enter
             // that queue, so the media request is not stuck behind dozens of image/script checks.
@@ -204,8 +205,14 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
         }
 
         override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
-            val path = request.url.toString().substringBefore('?').lowercase()
-            if (errorResponse.statusCode == 403 && (path.endsWith(".ts") || path.endsWith(".m4s") || path.endsWith(".aac"))) seg403++
+            if (errorResponse.statusCode == 403 && isSegment(request.url.toString())) seg403++
+        }
+
+        /** Segment shapes incl. image-disguised ones, which only count once a playlist candidate exists. */
+        private fun isSegment(url: String): Boolean {
+            val path = url.substringBefore('?').substringBefore('#').lowercase()
+            return path.endsWith(".ts") || path.endsWith(".m4s") || path.endsWith(".aac") ||
+                (candidates > 0 && (path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".png") || path.endsWith(".webp")))
         }
 
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) = handler.cancel()

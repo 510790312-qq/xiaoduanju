@@ -161,6 +161,10 @@ data class HGStream(
     val lan: Boolean = true,
     /** Optional pre-resolved/rewritten HLS playlist text (e.g. plugins decrypting out-of-band AES-128 keys). */
     val hlsManifest: String? = null,
+    /** Play page this address was sniffed from (TVBox only): web-play fallback when native playback is refused. */
+    val webPage: String = "",
+    /** Config ad hosts for blocking ads/popups in web play. */
+    val webAds: List<String> = emptyList(),
 ) {
     val id: String get() = streamId
 }

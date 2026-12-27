@@ -146,18 +146,38 @@ class ParseChainTest {
         // segment CDN refuses the plain sniffed headers, accepts browser-fetch shape
         segmentGate = { r -> if (r.url.contains("seg.example") && r.headers["Sec-Fetch-Site"] == null) 403 else 200 }
         val r = run(chain(), "{\"parse\":1,\"url\":\"https://page.example/play/1\"}")
+        // browser-automatic Sec-Fetch headers are filled before probing, so the plain
+        // enriched shape already passes; Origin only joins via the 403 variants
         assertEquals("cross-site", r.headers["Sec-Fetch-Site"])
-        assertEquals("https://page.example", r.headers["Origin"])
-        // healthy segment: headers untouched, no variant probing
+        assertEquals("empty", r.headers["Sec-Fetch-Dest"])
+        // healthy segment: no variant probing; browser-automatic headers filled, diag + web page carried
         segmentGate = null; requests.clear()
         val ok = run(chain(), "{\"parse\":1,\"url\":\"https://page.example/play/1\"}")
-        assertEquals(mapOf("Referer" to "https://page.example/play/1"), ok.headers)
+        assertEquals("https://page.example/play/1", ok.headers["Referer"])
+        assertEquals("empty", ok.headers["Sec-Fetch-Dest"]); assertEquals("cors", ok.headers["Sec-Fetch-Mode"])
+        assertTrue(ok.headers["X-Idj-Diag"]!!.contains("探测通过"))
+        assertEquals("https://page.example/play/1", ok.webPage)
         assertEquals(1, requests.count { it.url.contains("seg.example") })
         // variants drop cookie/referer progressively and end with a Chrome UA shape
         val v = SegmentHeaders.variants(mapOf("User-Agent" to "UA1", "Referer" to "https://site.example/", "Cookie" to "a=b"),
             "https://site.example/play/1", "https://seg.example/0.ts")
         assertTrue(v[0].containsKey("Cookie")); assertTrue(!v[1].containsKey("Cookie"))
+        assertEquals("https://site.example", v[0]["Origin"])
         assertTrue(!v[2].containsKey("Referer")); assertTrue(v[3]["User-Agent"]!!.contains("Chrome"))
+    }
+
+    @Test fun sniffDiagAlwaysCarriedEvenWhenProbeCannotTell() {
+        // playlist fetch fails in the probe: candidate is accepted, but the diag must still
+        // reach the player so a later 403 card shows probe outcome + in-page segment counts
+        sniff = { SniffResult("https://sniffed.example/v.m3u8", mapOf("Referer" to it.url), diag = "清单候选1·拒0·页内分片7·页内403 0") }
+        val r = run(chain(), "{\"parse\":1,\"url\":\"https://page.example/play/1\"}")
+        val diag = r.headers["X-Idj-Diag"]!!
+        assertTrue(diag.contains("页内分片7") && diag.contains("页内403 0"))
+        assertEquals("https://page.example/play/1", r.webPage)
+        // direct (non-sniffed) results never offer web play
+        val direct = run(chain(), "{\"parse\":0,\"url\":\"https://v.example/a.m3u8\"}")
+        assertEquals("", direct.webPage)
+        assertTrue(direct.headers.keys.none { it.equals("x-idj-diag", true) })
     }
 
     @Test fun segment403EverywhereRejectsCandidateForNodeSwitch() {
@@ -178,11 +198,14 @@ class ParseChainTest {
         val r = run(chain(), "{\"parse\":1,\"url\":\"https://page.example/play/1\"}")
         assertEquals("https://good.example/v.m3u8", r.urls.single().second)
         assertEquals(listOf("https://bad.example/v.m3u8", "https://good.example/v.m3u8"), offered)
-        assertEquals(mapOf("Referer" to "https://page.example/play/1"), r.headers)
+        assertEquals("https://page.example/play/1", r.headers["Referer"])
+        assertTrue(r.headers["X-Idj-Diag"]!!.contains("探测通过"))
         // no better node appears: the refused address still reaches the player (stack ladder)
         sniff = { req -> SniffResult("https://bad.example/v.m3u8", mapOf("Referer" to req.url)).also { req.verify?.invoke(it) } }
         val last = run(chain(), "{\"parse\":1,\"url\":\"https://page.example/play/1\"}")
         assertEquals("https://bad.example/v.m3u8", last.urls.single().second)
         assertEquals("cross-site", last.headers["Sec-Fetch-Site"])
+        assertTrue(last.headers["X-Idj-Diag"]!!.contains("探测分片403"))
+        assertEquals("https://page.example/play/1", last.webPage)
     }
 }
