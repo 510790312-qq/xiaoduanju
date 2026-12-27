@@ -1095,7 +1095,9 @@ class PlayerSession internal constructor(
                 generateSequence<Throwable>(e) { it.cause }.any { it is app.iduanju.tvbox.LanRefused } -> app.iduanju.core.tvbox.TVBoxEngine.LAN_REFUSED
                 e.errorCode in 4000..4999 -> "设备无法解码这个视频"
                 e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED || e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "网络连接失败，请检查网络后重试"
-                http == 403 -> "播放地址被拒绝（HTTP 403 · ${httpStage(httpEx)}），截图发回可定位"
+                http == 403 -> "播放地址被拒绝（HTTP 403 · ${httpStage(httpEx)}" +
+                    (current?.headers?.entries?.firstOrNull { it.key.equals("x-idj-diag", true) }?.value?.let { " · $it" } ?: "") +
+                    " · 栈阶梯$httpStack·Cronet${PlayerSources.cronetError ?: "已试"}），截图发回可定位"
                 http != null -> "播放地址失效（HTTP $http · ${httpStage(httpEx)}）"
                 e.errorCode in 2000..2999 -> "视频加载失败，请重试"
                 e.errorCode in 3000..3999 -> "无法识别这个视频的格式"

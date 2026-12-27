@@ -56,7 +56,19 @@ import java.util.concurrent.TimeUnit
 
 /** One HTTP client for everything the player fetches (playlists, media, keys, subtitles), so connections are reused. */
 internal object PlayerHttp {
-    private val direct = OkHttpClient.Builder().proxy(Proxy.NO_PROXY)
+    // Segment CDNs may bind playback to the session the playlist response opens
+    // (Set-Cookie on the manifest, required on segments): keep an in-memory jar so
+    // manifest and segments share one session, as they do in a browser.
+    private val jar = object : okhttp3.CookieJar {
+        private val store = java.util.concurrent.ConcurrentHashMap<String, MutableList<okhttp3.Cookie>>()
+        override fun saveFromResponse(url: okhttp3.HttpUrl, cookies: List<okhttp3.Cookie>) {
+            val list = store.getOrPut(url.host) { java.util.Collections.synchronizedList(mutableListOf()) }
+            synchronized(list) { cookies.forEach { c -> list.removeAll { it.name == c.name }; if (c.expiresAt > System.currentTimeMillis()) list += c } }
+        }
+        override fun loadForRequest(url: okhttp3.HttpUrl): List<okhttp3.Cookie> =
+            store[url.host]?.let { synchronized(it) { it.filter { c -> c.expiresAt > System.currentTimeMillis() && c.matches(url) } } } ?: emptyList()
+    }
+    private val direct = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).cookieJar(jar)
         .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
         .dispatcher(okhttp3.Dispatcher().apply { maxRequests = 32; maxRequestsPerHost = 10 })
         .retryOnConnectionFailure(true)
@@ -101,7 +113,7 @@ internal object PlayerHttp {
 
     /** Header values come from configs; OkHttp rejects control / non-ASCII characters, and the player sets its own ranges. */
     fun safe(headers: Map<String, String>): Map<String, String> = headers.entries
-        .filter { (k, _) -> k.isNotBlank() && !k.equals("range", true) && k.all { it.code in 0x21..0x7e && it != ':' } }
+        .filter { (k, _) -> k.isNotBlank() && !k.equals("range", true) && !k.equals("x-idj-diag", true) && k.all { it.code in 0x21..0x7e && it != ':' } }
         .associate { (k, v) ->
             k to v.trim().filter { it == '\t' || it.code >= 0x20 && it.code != 0x7f }
                 .map { if (it.code <= 0x7e) it.toString() else Uri.encode(it.toString()) }.joinToString("")
@@ -319,7 +331,12 @@ internal object PlayerSources {
             .enableHttp2(true).enableQuic(false).setUserAgent(ua).build().also { cronetEngine = it }
         CronetDataSource.Factory(engine, cronetExecutor).setUserAgent(ua).setDefaultRequestProperties(rest)
             .setConnectionTimeoutMs(8_000).setReadTimeoutMs(12_000)
-    }.onFailure { android.util.Log.w("IDJ", "cronet unavailable", it) }.getOrNull()
+    }.onFailure { cronetError = it.javaClass.simpleName; android.util.Log.w("IDJ", "cronet unavailable", it) }
+        .onSuccess { cronetError = null }.getOrNull()
+
+    /** Last Cronet engine outcome for the 403 error card: null = built, else failure kind. */
+    @Volatile var cronetError: String? = "未试"
+        private set
 
     /** Refused addresses do not come back by retrying; failing at once lets the player switch source. */
     private val errorPolicy = object : DefaultLoadErrorHandlingPolicy() {

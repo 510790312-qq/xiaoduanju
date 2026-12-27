@@ -74,7 +74,7 @@ data class SniffRequest(
     val recoveryMs: Long = 15_000,
 )
 
-data class SniffResult(val url: String, val headers: Map<String, String>)
+data class SniffResult(val url: String, val headers: Map<String, String>, val diag: String = "")
 
 /**
  * Headers the player must replay for a sniffed address. The browser's request-header map omits
@@ -279,10 +279,14 @@ class ParseChain(
                 probeSegmentHeaders(c.url, c.headers, url)?.also { accepted = c.url to it }
                     .also { if (it == null) synchronized(rejected) { rejected += c.url } }
             }))
+        val wasRejected = synchronized(rejected) { s.url in rejected }
         val chosen = accepted?.takeIf { it.first == s.url }?.second
-            ?: if (synchronized(rejected) { s.url in rejected }) SegmentHeaders.variants(s.headers, url, s.url).firstOrNull() ?: s.headers
+            ?: if (wasRejected) SegmentHeaders.variants(s.headers, url, s.url).firstOrNull() ?: s.headers
             else probeSegmentHeaders(s.url, s.headers, url) ?: SegmentHeaders.variants(s.headers, url, s.url).firstOrNull() ?: s.headers
-        return ParsedVideo(listOf("" to s.url), chosen, via)
+        // Rejected candidate handed to the player anyway: carry what the sniff saw so the
+        // 403 card can say which recovery stages ran (filtered out before any request).
+        val out = if (wasRejected) chosen + ("X-Idj-Diag" to listOf("探测分片403", s.diag).filter { it.isNotEmpty() }.joinToString("·")) else chosen
+        return ParsedVideo(listOf("" to s.url), out, via)
     }
 
     /**
