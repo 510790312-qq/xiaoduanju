@@ -509,23 +509,61 @@ private const val WEB_PLAY_HELPER = """
           }catch(e){}
         });
         var video=document.querySelector('video');
-        var player=document.querySelector('.video-player,.art-video-player,[x-data*=artPlayer]') ||
-          (video ? (video.closest('[class*=player]')||video.parentElement) : null);
+        // The container that actually holds the video, not the first selector match:
+        // device build186 had 器3 and the first match was not the playing one, so the
+        // pin landed on a hidden node and the page stayed on the detail area.
+        var player=(video ? (video.closest('.video-player,.art-video-player,[x-data*=artPlayer],[class*=video-player],[class*=player]')||video.parentElement) : null) ||
+          document.querySelector('.video-player,.art-video-player,[x-data*=artPlayer]');
         if(player && video){
-          // Video exists: pin the player over the page. No ancestor-sibling hiding;
-          // the fixed player with max z-index already covers the poster wall.
-          if(!player.dataset.idjPinned){
-            player.dataset.idjPinned='1';
-            player.style.setProperty('position','fixed','important');
-            player.style.setProperty('left','0','important');
-            player.style.setProperty('top','0','important');
-            player.style.setProperty('width','100vw','important');
-            player.style.setProperty('height','100vh','important');
-            player.style.setProperty('z-index','2147483646','important');
-            player.style.setProperty('background','#000','important');
-            video.style.setProperty('width','100%','important');
-            video.style.setProperty('height','100%','important');
+          // Video exists: pin the player over the page. Re-apply every pass (the site
+          // framework can reset inline styles) and clear ancestor transforms, which
+          // turn position:fixed into ancestor-relative and leave the player off-screen.
+          var anc=player.parentElement;
+          while(anc && anc!==document.body){
+            anc.style.setProperty('transform','none','important');
+            anc.style.setProperty('filter','none','important');
+            anc.style.setProperty('perspective','none','important');
+            anc.style.setProperty('will-change','auto','important');
+            anc=anc.parentElement;
           }
+          function pin(el){
+            el.style.setProperty('position','fixed','important');
+            el.style.setProperty('left','0','important');
+            el.style.setProperty('top','0','important');
+            el.style.setProperty('width','100vw','important');
+            el.style.setProperty('height','100vh','important');
+            el.style.setProperty('max-width','100vw','important');
+            el.style.setProperty('max-height','100vh','important');
+            el.style.setProperty('margin','0','important');
+            el.style.setProperty('z-index','2147483646','important');
+            el.style.setProperty('background','#000','important');
+          }
+          pin(player);
+          video.style.setProperty('width','100%','important');
+          video.style.setProperty('height','100%','important');
+          // Escalate once if the pin still does not cover the viewport (some other
+          // containing-block trick): move the player to be a direct body child.
+          var pr=player.getBoundingClientRect();
+          if((pr.top>4||pr.left>4||pr.height<vh*0.9) && !player.dataset.idjMoved){
+            player.dataset.idjMoved='1';
+            document.body.appendChild(player);
+            pin(player);
+            try{ var pp=video.play(); if(pp&&pp.catch)pp.catch(function(){}); }catch(e){}
+          }
+          // Lock page scroll so nothing auto-scrolls away from the player, and hide
+          // membership upsell blocks / top ad banners the pin might not cover.
+          document.documentElement.style.setProperty('overflow','hidden','important');
+          if(document.body) document.body.style.setProperty('overflow','hidden','important');
+          try{ window.scrollTo(0,0); }catch(e){}
+          document.querySelectorAll('div,section,a').forEach(function(el){
+            try{
+              if(isPlayerish(el)) return;
+              var tx=(el.textContent||'');
+              if(tx.length<200 && (tx.indexOf('成为会员')>=0||tx.indexOf('立即开通')>=0)) hide(el);
+              var cls=((el.className&&el.className.baseVal!==undefined)?el.className.baseVal:(el.className||''))+' '+(el.id||'');
+              if(/(^|[-_ ])(ad|ads|banner|advert)([-_ ]|$)/i.test(cls) && el.querySelector('img')) hide(el);
+            }catch(e){}
+          });
         } else if(player && !window.__idjWpScrolled){
           window.__idjWpScrolled=1;
           try{ player.scrollIntoView(); }catch(e){}
