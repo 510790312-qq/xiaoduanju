@@ -82,6 +82,8 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
     var progress by remember(req) { mutableIntStateOf(0) }
     var pageError by remember(req) { mutableStateOf<String?>(null) }
     var webStatus by remember(req) { mutableStateOf("加载中") }
+    var blockedDiag by remember(req) { mutableStateOf("") }
+    var consoleDiag by remember(req) { mutableStateOf("") }
     var webView by remember(req) { mutableStateOf<WebView?>(null) }
     var forcedLandscape by remember(req) { mutableStateOf(false) }
 
@@ -185,6 +187,7 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                                         val diag = listOf(
                                             parts.getOrNull(1)?.takeIf { it.isNotEmpty() }?.let { "视频$it" },
                                             parts.getOrNull(2)?.takeIf { it.isNotEmpty() }?.let { "框$it" },
+                                            parts.getOrNull(4)?.takeIf { it.isNotEmpty() }?.let { "器$it" },
                                             parts.getOrNull(3)?.takeIf { it.isNotEmpty() },
                                         ).filterNotNull().joinToString(" · ")
                                         webStatus = if (diag.isEmpty()) state else "$state · $diag"
@@ -212,17 +215,48 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                             override fun onJsPrompt(v: WebView?, url: String?, message: String?, default: String?, result: android.webkit.JsPromptResult?): Boolean {
                                 result?.cancel(); return true
                             }
+                            override fun onConsoleMessage(message: android.webkit.ConsoleMessage?): Boolean {
+                                // Page JS errors are the fastest tell for a player that never
+                                // initializes; keep the last one (URLs redacted to host) for
+                                // the status line so a screenshot locates the failure.
+                                if (message?.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) {
+                                    val clean = (message.message() ?: "")
+                                        .replace(Regex("https?://([^/\\s'\"]+)[^\\s'\"]*"), "$1")
+                                        .take(72)
+                                    if (clean.isNotBlank()) consoleDiag = "JS错:$clean"
+                                }
+                                return true
+                            }
                             override fun onPermissionRequest(request: android.webkit.PermissionRequest?) { request?.deny() }
                             override fun getDefaultVideoPoster(): Bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                        }
+                        var blockedCount = 0
+                        var scriptsDone = false
+                        fun runClickScripts(view: WebView) {
+                            if (scriptsDone) return
+                            scriptsDone = true
+                            req.webScripts.forEachIndexed { i, s ->
+                                view.postDelayed({ if (webView === view) view.evaluateJavascript(s, null) }, 300L * i)
+                            }
                         }
                         webViewClient = object : WebViewClient() {
                             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                                 val host = request.url.host.orEmpty().lowercase()
-                                val dest = request.requestHeaders.entries.firstOrNull { it.key.equals("sec-fetch-dest", true) }?.value
-                                val pageHost = runCatching { java.net.URI(req.url).host.orEmpty().lowercase() }.getOrDefault("")
-                                // Config ad rules plus cross-origin ad frames; media/data/blob pass untouched.
-                                return if (host.isNotEmpty() && (SniffRules.isAd(host, req.ads) ||
-                                        (dest == "iframe" && pageHost.isNotEmpty() && host != pageHost && !host.endsWith(".$pageHost")))) {
+                                val dest = request.requestHeaders.entries.firstOrNull { it.key.equals("sec-fetch-dest", true) }?.value?.lowercase()
+                                val path = request.url.path.orEmpty().lowercase()
+                                // Playback-essential resources always pass: player scripts,
+                                // WASM signing, styles, fonts and media must never be killed
+                                // by an ad rule (a substring ad entry can match a player
+                                // host). Cross-origin frames pass too — a site player can
+                                // live in one; ad frames are only hidden visually when
+                                // banner-sized by the helper. Only config ad rules block,
+                                // and only non-essential destinations.
+                                val essential = dest in setOf("script", "worker", "sharedworker", "style", "font", "video", "audio", "track") ||
+                                    path.endsWith(".js") || path.endsWith(".wasm") || path.endsWith(".css") ||
+                                    path.endsWith(".m3u8") || path.endsWith(".mpd")
+                                return if (!essential && host.isNotEmpty() && SniffRules.isAd(host, req.ads)) {
+                                    blockedCount++
+                                    blockedDiag = "拦$blockedCount·$host"
                                     WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                                 } else null
                             }
@@ -232,17 +266,18 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                             }
                             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                                 pageError = null
-                                if (url != "about:blank") injectHelper(view)
+                                if (url != "about:blank") {
+                                    injectHelper(view)
+                                    // Same grace-period click scripts as the sniffer: play
+                                    // pages can delay onPageFinished for a long time behind
+                                    // ad/analytics subresources, and the click script may
+                                    // be what starts the site player.
+                                    view.postDelayed({ if (webView === view) runClickScripts(view) }, 2_500L)
+                                }
                             }
                             override fun onPageFinished(view: WebView, url: String) {
                                 if (url == "about:blank") return
-                                // Same click scripts the sniffer ran, then the helper: hide in-page
-                                // ad banners/announcement overlays (config host rules cannot see
-                                // same-page DOM ads), scroll the player into view and autoplay
-                                // with sound, retrying while the site player builds itself.
-                                req.webScripts.forEachIndexed { i, s ->
-                                    view.postDelayed({ if (webView === view) view.evaluateJavascript(s, null) }, 300L * i)
-                                }
+                                runClickScripts(view)
                                 injectHelper(view)
                             }
                             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -254,9 +289,11 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                                 return true
                             }
                         }
+                        // Same header shape the sniffer loaded with (it initialized the
+                        // player): only UA/cookie are handled separately.
                         loadUrl(req.url, req.webHeaders.filterKeys {
                             !it.equals("user-agent", true) && !it.equals("cookie", true) &&
-                                !it.startsWith("sec-", true) && !it.equals("x-idj-diag", true)
+                                !it.equals("x-idj-diag", true)
                         })
                     }
                 },
@@ -280,7 +317,10 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                 WebPill("返回") { session.closeWebPlay() }
                 Column(Modifier.weight(1f)) {
                     Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("网页播放 · $webStatus", color = IdjDarkColors.accent, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        listOf("网页播放 · $webStatus", blockedDiag, consoleDiag).filter { it.isNotEmpty() }.joinToString(" · "),
+                        color = IdjDarkColors.accent, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 WebPill("刷新") { pageError = null; webView?.reload() }
                 WebPill(if (landscape) "竖屏" else "横屏") { setLandscape(activity, ui, !landscape) }
@@ -373,7 +413,8 @@ private const val WEB_PLAY_HELPER = """
     var v=document.querySelectorAll('video').length;
     var f=document.querySelectorAll('iframe').length;
     var t=(document.title||'').slice(0,24);
-    return state+'|'+v+'|'+f+'|'+t;
+    var pl=document.querySelectorAll('.video-player,.art-video-player').length;
+    return state+'|'+v+'|'+f+'|'+t+'|'+pl;
   }
   try{
     if(!window.__idjWpStyle){
@@ -382,30 +423,51 @@ private const val WEB_PLAY_HELPER = """
       (document.head||document.documentElement).appendChild(st);
       window.__idjWpStyle=1;
     }
+    function hide(el){
+      if(el.dataset && el.dataset.idjHidden) return;
+      if(el.dataset) el.dataset.idjHidden='1';
+      el.style.setProperty('display','none','important');
+    }
+    function isPlayerish(el){
+      // Never touch the player container, its ancestors or descendants: the site
+      // framework initializes the player inside this chain, and hiding/pinning it
+      // before a video exists can abort initialization (build183: video never
+      // created). The previous helper pinned the container fullscreen, then its
+      // own fullscreen-overlay cleanup hid it and clicked its close button.
+      try{
+        if(el.querySelector && el.querySelector('.video-player,.art-video-player,video,canvas')) return true;
+        if(el.closest && el.closest('.video-player,.art-video-player')) return true;
+      }catch(e){}
+      return false;
+    }
     function clean(){
       try{
         var ann=document.getElementById('site-announcement');
-        if(ann) ann.style.setProperty('display','none','important');
+        if(ann) hide(ann);
+        // Ad frames only when banner-sized; a large cross-origin frame can be the
+        // site player itself and must stay untouched.
         document.querySelectorAll('iframe').forEach(function(fr){
-          try{ var src=fr.src||''; if(src && src.indexOf(location.host)<0) fr.style.display='none'; }catch(e){}
+          try{
+            var src=fr.src||'';
+            if(!src || src.indexOf(location.host)>=0) return;
+            var r=fr.getBoundingClientRect();
+            if(r.height>0 && r.height<=160 && r.width>=200) hide(fr);
+          }catch(e){}
         });
         var vw=window.innerWidth, vh=window.innerHeight;
         document.querySelectorAll('body *').forEach(function(el){
           try{
-            if(el.querySelector && el.querySelector('video')) return;
+            if(isPlayerish(el)) return;
             var cs=getComputedStyle(el); if(cs.position!=='fixed') return;
             var r=el.getBoundingClientRect(); if(r.width<vw*0.6||r.height<24) return;
-            if(r.bottom>vh-8 && r.height<vh*0.35){ el.style.setProperty('display','none','important'); return; }
-            if(r.width>vw*0.85 && r.height>vh*0.6){
-              var btn=el.querySelector('button,[class*=close]');
-              if(btn) btn.click();
-              el.style.setProperty('display','none','important');
-            }
+            // Known ad shape only: a fixed bottom banner strip.
+            if(r.bottom>vh-8 && r.height<vh*0.35) hide(el);
           }catch(e){}
         });
-        // Click skip/close affordances (preroll ads, announcements).
-        document.querySelectorAll('button,[class*=skip],[class*=close]').forEach(function(b){
+        // Preroll skip affordance only; never click close buttons (could be the player's).
+        document.querySelectorAll('button,[class*=skip]').forEach(function(b){
           try{
+            if(isPlayerish(b)) return;
             var tx=(b.textContent||'').trim();
             if(tx.indexOf('跳过')>=0 || /^skip/i.test(tx)) b.click();
           }catch(e){}
@@ -413,31 +475,24 @@ private const val WEB_PLAY_HELPER = """
         var video=document.querySelector('video');
         var player=document.querySelector('.video-player,.art-video-player') ||
           (video ? (video.closest('[class*=player]')||video.parentElement) : null);
-        if(player){
-          // Player-only fullscreen: hide every ancestor sibling, pin player to viewport.
-          var node=player;
-          while(node && node!==document.body){
-            var parent=node.parentElement;
-            if(parent){
-              for(var i=0;i<parent.children.length;i++){
-                var sib=parent.children[i];
-                if(sib!==node && sib.tagName!=='SCRIPT' && sib.tagName!=='STYLE')
-                  sib.style.setProperty('display','none','important');
-              }
-            }
-            node=parent;
-          }
-          player.style.setProperty('position','fixed','important');
-          player.style.setProperty('left','0','important');
-          player.style.setProperty('top','0','important');
-          player.style.setProperty('width','100vw','important');
-          player.style.setProperty('height','100vh','important');
-          player.style.setProperty('z-index','2147483646','important');
-          player.style.setProperty('background','#000','important');
-          if(video){
+        if(player && video){
+          // Video exists: pin the player over the page. No ancestor-sibling hiding;
+          // the fixed player with max z-index already covers the poster wall.
+          if(!player.dataset.idjPinned){
+            player.dataset.idjPinned='1';
+            player.style.setProperty('position','fixed','important');
+            player.style.setProperty('left','0','important');
+            player.style.setProperty('top','0','important');
+            player.style.setProperty('width','100vw','important');
+            player.style.setProperty('height','100vh','important');
+            player.style.setProperty('z-index','2147483646','important');
+            player.style.setProperty('background','#000','important');
             video.style.setProperty('width','100%','important');
             video.style.setProperty('height','100%','important');
           }
+        } else if(player && !window.__idjWpScrolled){
+          window.__idjWpScrolled=1;
+          try{ player.scrollIntoView(); }catch(e){}
         }
         if(!video){
           var playBtn=document.querySelector('.art-state,.art-play,[class*=play-btn],[class*=playBtn]');
@@ -453,7 +508,20 @@ private const val WEB_PLAY_HELPER = """
       var n=0;
       var timer=setInterval(function(){ clean(); if(++n>120) clearInterval(timer); },500);
       try{
-        var mo=new MutationObserver(function(){ clean(); });
+        // Throttled and self-disconnecting: clean() mutates styles, and an
+        // unguarded observer re-triggered itself continuously, saturating the
+        // page main thread the player framework needs to initialize.
+        var pending=false;
+        var mo=new MutationObserver(function(){
+          if(pending) return;
+          pending=true;
+          setTimeout(function(){
+            pending=false;
+            mo.disconnect();
+            clean();
+            mo.observe(document.documentElement,{childList:true,subtree:true});
+          },400);
+        });
         mo.observe(document.documentElement,{childList:true,subtree:true});
         setTimeout(function(){ try{mo.disconnect();}catch(e){} },60000);
       }catch(e){}
