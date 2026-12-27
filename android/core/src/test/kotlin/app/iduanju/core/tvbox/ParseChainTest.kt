@@ -212,4 +212,14 @@ class ParseChainTest {
         assertTrue(last.headers["X-Idj-Diag"]!!.contains("探测分片403"))
         assertEquals("https://page.example/play/1", last.webPage)
     }
+
+    @Test fun webParseSniffKeepsEpisodePageForWebPlay() {
+        // a type-0 browser parse sniffs the parse-service page; web play must reopen the
+        // episode's own play page with the spider headers, not the dead parse page
+        val parses = """"flags":["qq"],"parses":[{"name":"网","type":0,"url":"https://jiexi.example/?u="}]"""
+        val r = run(chain(parses), """{"parse":1,"url":"https://page.example/play/1","header":{"User-Agent":"U"}}""")
+        assertEquals("https://jiexi.example/?u=https://page.example/play/1", sniffs.single().url)
+        assertEquals("https://page.example/play/1", r.webPage)
+        assertEquals("U", r.webHeaders["User-Agent"])
+    }
 }

@@ -198,7 +198,7 @@ class ParseChain(
         val first = r.urls.firstOrNull()?.second ?: throw ProviderException.upstream(r.message.ifEmpty { "站点没有返回播放地址" })
         TVBoxUrl.p2p(first)?.let { throw ProviderException.unsupported("$it 链接需要 P2P 内核，暂不支持") }
         val scripts = listOf(r.click, click).filter { it.isNotBlank() }
-        val ctx = Ctx(r.headers, flag.ifEmpty { r.flag }, scripts, manual)
+        val ctx = Ctx(r.headers, flag.ifEmpty { r.flag }, scripts, manual, first)
         val named = r.playUrl.startsWith("json:") || r.playUrl.startsWith("parse:")
         val flagged = r.playUrl.isEmpty() && flag.isNotEmpty() && config.flags.any { it.equals(flag, true) }
         return when {
@@ -218,7 +218,7 @@ class ParseChain(
     /** A stream of the app's own proxy: only an explicit `parse=1` sends it through the browser. */
     private fun ownProxy(u: String) = u.startsWith("proxy://") || u.startsWith("http://127.0.0.1:") && u.contains("/proxy?")
 
-    private class Ctx(val headers: Map<String, String>, val flag: String, val scripts: List<String>, val manual: (suspend (String) -> Boolean)?)
+    private class Ctx(val headers: Map<String, String>, val flag: String, val scripts: List<String>, val manual: (suspend (String) -> Boolean)?, val origin: String = "")
 
     /** Parse entries for a flag: the ones that name it, else the ones that name none, else all. */
     private fun candidates(type: Int, flag: String): List<TVBoxParse> {
@@ -335,7 +335,17 @@ class ParseChain(
         val note = synchronized(probeNotes) { probeNotes[s.url] } ?: if (wasRejected) "探测分片403" else "未探测"
         val diag = listOf(note, s.diag).filter { it.isNotEmpty() }.joinToString("·")
         val out = chosen + ("X-Idj-Diag" to diag)
-        return ParsedVideo(listOf("" to s.url), out, via, webPage = url, webAds = config.ads, webHeaders = headers, webScripts = scripts.distinct())
+        // Web play must reopen the episode's own play page, never a parse-service page:
+        // a type-0 (browser) parse sniffs `parseUrl + playPage`, and that service page is
+        // a dead end when its plan/key expires (poster wall, no player). The spider's
+        // original address is the page the user can actually watch in a browser.
+        val origin = ctx.origin.takeIf { TVBoxUrl.isHttp(it) && !TVBoxUrl.isVideo(it) }
+        val webPage = origin ?: url
+        val webHeaders = if (origin != null && origin != url) ctx.headers else headers
+        val webScripts = if (origin != null && origin != url)
+            (ctx.scripts + SniffRules.rulesFor(TVBoxUrl.host(origin), config.rules).flatMap { it.script }).distinct()
+        else scripts.distinct()
+        return ParsedVideo(listOf("" to s.url), out, via, webPage = webPage, webAds = config.ads, webHeaders = webHeaders, webScripts = webScripts)
     }
 
     /**
