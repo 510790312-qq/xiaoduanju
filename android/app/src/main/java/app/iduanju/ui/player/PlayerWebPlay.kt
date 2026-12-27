@@ -82,6 +82,7 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
     var progress by remember(req) { mutableIntStateOf(0) }
     var pageError by remember(req) { mutableStateOf<String?>(null) }
     var webStatus by remember(req) { mutableStateOf("加载中") }
+    var pageDiag by remember(req) { mutableStateOf("") }
     var blockedDiag by remember(req) { mutableStateOf("") }
     var consoleDiag by remember(req) { mutableStateOf("") }
     var webView by remember(req) { mutableStateOf<WebView?>(null) }
@@ -160,8 +161,11 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                             javaScriptCanOpenWindowsAutomatically = false
                             setSupportMultipleWindows(false)
                             cacheMode = WebSettings.LOAD_DEFAULT
-                            userAgentString = (req.webHeaders.entries.firstOrNull { it.key.equals("user-agent", true) } ?: req.headers.entries.firstOrNull { it.key.equals("user-agent", true) })?.value
-                                ?: "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+                            // Browser-shaped UA: strip any WebView marker a script header may
+                            // carry; some sites serve a poster-wall shell to wv UAs.
+                            userAgentString = ((req.webHeaders.entries.firstOrNull { it.key.equals("user-agent", true) } ?: req.headers.entries.firstOrNull { it.key.equals("user-agent", true) })?.value
+                                ?: "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36")
+                                .replace("; wv", "").replace("Version/4.0 ", "")
                         }
                         val cm = CookieManager.getInstance()
                         cm.setAcceptCookie(true)
@@ -184,13 +188,23 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                                             "error" -> "页面播放器报错"
                                             else -> "加载中"
                                         }
+                                        // Two untruncated diag lines: a screenshot must show page
+                                        // identity (path shape/title/readyState/DOM counts) and
+                                        // the first JS error, or 器0 cannot be told apart from
+                                        // a redirect to a poster-wall page.
                                         val diag = listOf(
                                             parts.getOrNull(1)?.takeIf { it.isNotEmpty() }?.let { "视频$it" },
                                             parts.getOrNull(2)?.takeIf { it.isNotEmpty() }?.let { "框$it" },
                                             parts.getOrNull(4)?.takeIf { it.isNotEmpty() }?.let { "器$it" },
-                                            parts.getOrNull(3)?.takeIf { it.isNotEmpty() },
+                                            parts.getOrNull(5)?.takeIf { it.isNotEmpty() },
+                                            parts.getOrNull(6)?.takeIf { it.isNotEmpty() }?.let { "body子$it" },
+                                            parts.getOrNull(7)?.takeIf { it.isNotEmpty() }?.let { "关键词$it" },
                                         ).filterNotNull().joinToString(" · ")
                                         webStatus = if (diag.isEmpty()) state else "$state · $diag"
+                                        pageDiag = listOf(
+                                            parts.getOrNull(8)?.takeIf { it.isNotEmpty() },
+                                            parts.getOrNull(3)?.takeIf { it.isNotEmpty() },
+                                        ).filterNotNull().joinToString(" · ")
                                     }
                                 }, delay)
                             }
@@ -219,10 +233,11 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                                 // Page JS errors are the fastest tell for a player that never
                                 // initializes; keep the last one (URLs redacted to host) for
                                 // the status line so a screenshot locates the failure.
-                                if (message?.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) {
+                                if (message?.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR && consoleDiag.isEmpty()) {
+                                    // First error only: later ones are usually fallout.
                                     val clean = (message.message() ?: "")
                                         .replace(Regex("https?://([^/\\s'\"]+)[^\\s'\"]*"), "$1")
-                                        .take(72)
+                                        .take(120)
                                     if (clean.isNotBlank()) consoleDiag = "JS错:$clean"
                                 }
                                 return true
@@ -262,7 +277,21 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                             }
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                 val scheme = request.url.scheme?.lowercase()
-                                return scheme != "http" && scheme != "https" // app links/popups never leave
+                                if (scheme != "http" && scheme != "https") return true // app links/popups never leave
+                                // Main-frame guard: ad/announcement redirects must not carry
+                                // the player page away to a poster-wall landing (device
+                                // 器0·视频0 with the play page gone). Same-host navigation
+                                // (episode links, site redirects) stays allowed.
+                                if (request.isForMainFrame) {
+                                    val target = request.url.host.orEmpty().lowercase()
+                                    val home = android.net.Uri.parse(req.url).host.orEmpty().lowercase()
+                                    fun bare(h: String) = h.removePrefix("www.").removePrefix("m.")
+                                    if (target.isNotEmpty() && home.isNotEmpty() && bare(target) != bare(home)) {
+                                        blockedDiag = "跳转拦·$target"
+                                        return true
+                                    }
+                                }
+                                return false
                             }
                             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                                 pageError = null
@@ -297,7 +326,7 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                         })
                     }
                 },
-                modifier = Modifier.fillMaxSize().padding(top = if (customView == null) 52.dp else 0.dp),
+                modifier = Modifier.fillMaxSize().padding(top = if (customView == null) 78.dp else 0.dp),
             )
         }
         customView?.let { cv ->
@@ -308,7 +337,7 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
         }
         if (customView == null) {
             Row(
-                Modifier.fillMaxWidth().statusBarsPadding().height(52.dp)
+                Modifier.fillMaxWidth().statusBarsPadding().height(78.dp)
                     .background(Color(0xFF14161B).copy(alpha = 0.92f))
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -318,8 +347,12 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                 Column(Modifier.weight(1f)) {
                     Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        listOf("网页播放 · $webStatus", blockedDiag, consoleDiag).filter { it.isNotEmpty() }.joinToString(" · "),
-                        color = IdjDarkColors.accent, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        "网页播放 · $webStatus",
+                        color = IdjDarkColors.accent, fontSize = 11.sp, lineHeight = 13.sp, maxLines = 2,
+                    )
+                    Text(
+                        listOf(pageDiag, blockedDiag, consoleDiag).filter { it.isNotEmpty() }.joinToString(" · "),
+                        color = Color.White.copy(0.65f), fontSize = 10.sp, lineHeight = 12.sp, maxLines = 2,
                     )
                 }
                 WebPill("刷新") { pageError = null; webView?.reload() }
@@ -327,7 +360,7 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                 if (session.episodes.size > 1) WebPill("选集") { showEpisodes = !showEpisodes }
             }
             if (progress in 1..99) {
-                Box(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 52.dp).height(2.dp).background(Color.White.copy(0.12f))) {
+                Box(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 78.dp).height(2.dp).background(Color.White.copy(0.12f))) {
                     Box(Modifier.fillMaxWidth(progress / 100f).fillMaxHeight().background(IdjDarkColors.accent))
                 }
             }
@@ -412,9 +445,12 @@ private const val WEB_PLAY_HELPER = """
   function diag(state){
     var v=document.querySelectorAll('video').length;
     var f=document.querySelectorAll('iframe').length;
-    var t=(document.title||'').slice(0,24);
-    var pl=document.querySelectorAll('.video-player,.art-video-player').length;
-    return state+'|'+v+'|'+f+'|'+t+'|'+pl;
+    var t=(document.title||'').replace(/\|/g,' ').slice(0,40);
+    var pl=document.querySelectorAll('.video-player,.art-video-player,[x-data*=artPlayer],[class*=video-player]').length;
+    var kw=document.querySelectorAll('[class*=player],[id*=player],[class*=art-],video').length;
+    var bodyKids=document.body?document.body.children.length:0;
+    var path=(location.pathname||'').replace(/[A-Za-z0-9_-]{8,}/g,'<id>');
+    return state+'|'+v+'|'+f+'|'+t+'|'+pl+'|'+document.readyState+'|'+bodyKids+'|'+kw+'|'+path;
   }
   try{
     if(!window.__idjWpStyle){
@@ -435,8 +471,8 @@ private const val WEB_PLAY_HELPER = """
       // created). The previous helper pinned the container fullscreen, then its
       // own fullscreen-overlay cleanup hid it and clicked its close button.
       try{
-        if(el.querySelector && el.querySelector('.video-player,.art-video-player,video,canvas')) return true;
-        if(el.closest && el.closest('.video-player,.art-video-player')) return true;
+        if(el.querySelector && el.querySelector('.video-player,.art-video-player,[x-data*=artPlayer],video,canvas')) return true;
+        if(el.closest && el.closest('.video-player,.art-video-player,[x-data*=artPlayer]')) return true;
       }catch(e){}
       return false;
     }
@@ -473,7 +509,7 @@ private const val WEB_PLAY_HELPER = """
           }catch(e){}
         });
         var video=document.querySelector('video');
-        var player=document.querySelector('.video-player,.art-video-player') ||
+        var player=document.querySelector('.video-player,.art-video-player,[x-data*=artPlayer]') ||
           (video ? (video.closest('[class*=player]')||video.parentElement) : null);
         if(player && video){
           // Video exists: pin the player over the page. No ancestor-sibling hiding;
