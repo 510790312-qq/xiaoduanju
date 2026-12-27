@@ -20,6 +20,7 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.datasource.cronet.CronetDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -269,13 +270,15 @@ internal object LongVideoCache {
 }
 
 internal object PlayerSources {
-    fun http(headers: Map<String, String>, lan: Boolean = true, targetUrl: String? = null, altStack: Boolean = false): DataSource.Factory {
+    /** 403 fallback ladder: 0 OkHttp, 1 Cronet (Chrome fingerprint), 2 HttpURLConnection. */
+    fun http(headers: Map<String, String>, lan: Boolean = true, targetUrl: String? = null, httpStack: Int = 0): DataSource.Factory {
         val safe = PlayerHttp.safe(headers)
         val ua = safe.entries.firstOrNull { it.key.equals("user-agent", true) }?.value ?: MacCMS.UA
         val rest = safe.filterKeys { !it.equals("user-agent", true) }
-        // Alt stack (HttpURLConnection/Conscrypt): some CDNs 403 OkHttp's TLS fingerprint while the
-        // browser that sniffed the address got through; same headers, different handshake.
-        if (altStack) return DefaultHttpDataSource.Factory()
+        // Some segment CDNs 403 OkHttp's TLS fingerprint while the browser that sniffed the
+        // address got through; same headers, Chrome's own stack first, then Conscrypt.
+        if (httpStack == 1) cronetFactory(ua, rest)?.let { return it }
+        if (httpStack >= 1) return DefaultHttpDataSource.Factory()
             .setUserAgent(ua)
             .setDefaultRequestProperties(rest)
             .setConnectTimeoutMs(8_000).setReadTimeoutMs(12_000)
@@ -286,8 +289,8 @@ internal object PlayerSources {
             .setDefaultRequestProperties(rest)
     }
 
-    private fun data(context: Context, headers: Map<String, String>, live: Boolean, lan: Boolean, targetUrl: String? = null, longVideo: Boolean = false, altStack: Boolean = false): DataSource.Factory {
-        val http = http(headers, lan, targetUrl, altStack)
+    private fun data(context: Context, headers: Map<String, String>, live: Boolean, lan: Boolean, targetUrl: String? = null, longVideo: Boolean = false, httpStack: Int = 0): DataSource.Factory {
+        val http = http(headers, lan, targetUrl, httpStack)
         val local = DefaultDataSource.Factory(context, http)
         return DataSource.Factory {
             RoutingDataSource(
@@ -306,6 +309,18 @@ internal object PlayerSources {
         }
     }
 
+    private var cronetEngine: org.chromium.net.CronetEngine? = null
+    private val cronetExecutor = java.util.concurrent.Executors.newCachedThreadPool { r -> Thread(r, "cronet").apply { isDaemon = true } }
+
+    /** Lazily built once, only on the 403 ladder; null (native load failure) falls through to HttpURLConnection. */
+    @Synchronized private fun cronetFactory(ua: String, rest: Map<String, String>): DataSource.Factory? =
+        if (android.os.Build.VERSION.SDK_INT < 23) null else runCatching {
+        val engine = cronetEngine ?: org.chromium.net.CronetEngine.Builder(IdjApp.instance)
+            .enableHttp2(true).enableQuic(false).setUserAgent(ua).build().also { cronetEngine = it }
+        CronetDataSource.Factory(engine, cronetExecutor).setUserAgent(ua).setDefaultRequestProperties(rest)
+            .setConnectionTimeoutMs(8_000).setReadTimeoutMs(12_000)
+    }.onFailure { android.util.Log.w("IDJ", "cronet unavailable", it) }.getOrNull()
+
     /** Refused addresses do not come back by retrying; failing at once lets the player switch source. */
     private val errorPolicy = object : DefaultLoadErrorHandlingPolicy() {
         override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
@@ -314,7 +329,7 @@ internal object PlayerSources {
         }
     }
 
-    fun create(context: Context, p: Playable, mediaId: String? = null, longVideo: Boolean = false, altStack: Boolean = false): MediaSource {
+    fun create(context: Context, p: Playable, mediaId: String? = null, longVideo: Boolean = false, httpStack: Int = 0): MediaSource {
         val uri = if (p.uri.startsWith("/")) Uri.fromFile(File(p.uri)) else Uri.parse(p.uri)
         val kind = p.kind ?: if (p.hls) MediaKind.Hls else null
         val item = MediaItem.Builder().setUri(uri)
@@ -331,7 +346,7 @@ internal object PlayerSources {
         // playback on real playlists (reverted); the preparation chunk is the proven path.
         // 长视频不走 LongVideoCache：上游 U17 预取已隔离关闭（见 PlayerSession.startLongVideoPrefetch），
         // 播放保持已验证的 MediaHeadCache 只读路径。
-        return DefaultMediaSourceFactory(data(context, p.headers, p.live, p.lan, p.uri, altStack = altStack), extractors)
+        return DefaultMediaSourceFactory(data(context, p.headers, p.live, p.lan, p.uri, httpStack = httpStack), extractors)
             .setLoadErrorHandlingPolicy(errorPolicy).createMediaSource(item)
     }
 

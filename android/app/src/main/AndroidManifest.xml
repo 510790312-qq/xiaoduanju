@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
+    <!-- Cronet declares minSdk 23; the app keeps 21 and only touches Cronet on API 23+
+         (403 fallback ladder), older devices fall through to HttpURLConnection. -->
+    <uses-sdk tools:overrideLibrary="org.chromium.net" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />

@@ -64,6 +64,14 @@ data class SniffRequest(
     val allowPrivate: Boolean, val timeoutMs: Long = 15_000,
     /** Spider-side check (`manualVideoCheck` sites); null = the built-in rule. */
     val isVideo: (suspend (String) -> Boolean)? = null,
+    /**
+     * Candidate check before the browser is torn down: returns the headers to play with, or
+     * null to reject this address and keep the page playing (muted) for [recoveryMs] so the
+     * site's own player can switch CDN node and request a fresh playlist. Null = accept the
+     * first address at once, as before.
+     */
+    val verify: (suspend (SniffResult) -> Map<String, String>?)? = null,
+    val recoveryMs: Long = 15_000,
 )
 
 data class SniffResult(val url: String, val headers: Map<String, String>)
@@ -261,8 +269,20 @@ class ParseChain(
         if (!TVBoxUrl.isHttp(url)) throw ProviderException.unsupported("无法解析的播放地址：${url.take(60)}")
         val host = TVBoxUrl.host(url)
         val scripts = ctx.scripts + SniffRules.rulesFor(host, config.rules).flatMap { it.script }
-        val s = sniffer.sniff(SniffRequest(url, headers, scripts.distinct(), config.rules, config.ads, allowPrivate, timeoutMs, ctx.manual))
-        return ParsedVideo(listOf("" to s.url), probeSegmentHeaders(s.url, s.headers, url), via)
+        // The candidate is probed while the page is still alive: a playlist whose segments
+        // 403 under every header shape is rejected and the page keeps playing (muted) so the
+        // site's own node-switching can produce a fresh playlist on another CDN host.
+        var accepted: Pair<String, Map<String, String>>? = null
+        val rejected = HashSet<String>()
+        val s = sniffer.sniff(SniffRequest(url, headers, scripts.distinct(), config.rules, config.ads, allowPrivate, timeoutMs, ctx.manual,
+            verify = { c ->
+                probeSegmentHeaders(c.url, c.headers, url)?.also { accepted = c.url to it }
+                    .also { if (it == null) synchronized(rejected) { rejected += c.url } }
+            }))
+        val chosen = accepted?.takeIf { it.first == s.url }?.second
+            ?: if (synchronized(rejected) { s.url in rejected }) SegmentHeaders.variants(s.headers, url, s.url).firstOrNull() ?: s.headers
+            else probeSegmentHeaders(s.url, s.headers, url) ?: SegmentHeaders.variants(s.headers, url, s.url).firstOrNull() ?: s.headers
+        return ParsedVideo(listOf("" to s.url), chosen, via)
     }
 
     /**
@@ -272,8 +292,10 @@ class ParseChain(
      * only on a segment 403 try browser-fetch header variants and hand the player the first
      * shape the CDN accepts. Healthy streams cost one playlist + a capped segment read and
      * keep their headers untouched; any probe failure leaves the original headers in place.
+     * Null only when the first segment 403s under every variant — the caller then keeps the
+     * page playing for a node switch instead of handing the player a refused address.
      */
-    private suspend fun probeSegmentHeaders(url: String, headers: Map<String, String>, page: String): Map<String, String> {
+    private suspend fun probeSegmentHeaders(url: String, headers: Map<String, String>, page: String): Map<String, String>? {
         if (!url.substringBefore('?').endsWith(".m3u8", true)) return headers
         return try {
             val list = http.fetch(NetRequest(url, headers = headers, timeoutMs = 6_000, maxBytes = 1 shl 20))
@@ -288,7 +310,7 @@ class ParseChain(
             for (variant in SegmentHeaders.variants(headers, page, seg)) {
                 if (probe(seg, variant) in 200..299) return variant
             }
-            SegmentHeaders.variants(headers, page, seg).firstOrNull() ?: headers
+            null
         } catch (e: CancellationException) { throw e } catch (e: Exception) { headers }
     }
 

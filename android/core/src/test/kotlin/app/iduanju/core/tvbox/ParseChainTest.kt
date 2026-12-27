@@ -159,4 +159,30 @@ class ParseChainTest {
         assertTrue(v[0].containsKey("Cookie")); assertTrue(!v[1].containsKey("Cookie"))
         assertTrue(!v[2].containsKey("Referer")); assertTrue(v[3]["User-Agent"]!!.contains("Chrome"))
     }
+
+    @Test fun segment403EverywhereRejectsCandidateForNodeSwitch() {
+        bodies["https://bad.example/v.m3u8"] = "#EXTM3U\nhttps://seg.example/0.ts\n"
+        bodies["https://good.example/v.m3u8"] = "#EXTM3U\nhttps://seg2.example/0.ts\n"
+        bodies["https://seg.example/0.ts"] = "ts"; bodies["https://seg2.example/0.ts"] = "ts"
+        segmentGate = { r -> if (r.url.contains("seg.example")) 403 else 200 }
+        val offered = ArrayList<String>()
+        // the browser offers the refused playlist first; rejection keeps it playing and the
+        // site's node switch produces a second playlist whose segments pass
+        sniff = { req ->
+            val first = SniffResult("https://bad.example/v.m3u8", mapOf("Referer" to req.url))
+            offered += first.url
+            if (req.verify?.invoke(first) != null) first else SniffResult("https://good.example/v.m3u8", mapOf("Referer" to req.url)).also {
+                offered += it.url; req.verify?.invoke(it)
+            }
+        }
+        val r = run(chain(), "{\"parse\":1,\"url\":\"https://page.example/play/1\"}")
+        assertEquals("https://good.example/v.m3u8", r.urls.single().second)
+        assertEquals(listOf("https://bad.example/v.m3u8", "https://good.example/v.m3u8"), offered)
+        assertEquals(mapOf("Referer" to "https://page.example/play/1"), r.headers)
+        // no better node appears: the refused address still reaches the player (stack ladder)
+        sniff = { req -> SniffResult("https://bad.example/v.m3u8", mapOf("Referer" to req.url)).also { req.verify?.invoke(it) } }
+        val last = run(chain(), "{\"parse\":1,\"url\":\"https://page.example/play/1\"}")
+        assertEquals("https://bad.example/v.m3u8", last.urls.single().second)
+        assertEquals("cross-site", last.headers["Sec-Fetch-Site"])
+    }
 }

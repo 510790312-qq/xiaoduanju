@@ -30,6 +30,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -54,10 +55,24 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
         val found = CompletableDeferred<SniffResult>()
         val checks = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         var view: WebView? = null
+        var client: Client? = null
         try {
             // assigned before anything can fail: a cancellation or a header the browser refuses must still find it
-            withContext(Dispatchers.Main) { WebView(ctx).let { view = it; open(it, r, found, checks) } }
-            withTimeoutOrNull(r.timeoutMs) { found.await() } ?: throw ProviderException.upstream("解析超时，没有嗅探到播放地址")
+            withContext(Dispatchers.Main) { WebView(ctx).let { view = it; client = open(it, r, found, checks) } }
+            var deadline = System.currentTimeMillis() + r.timeoutMs
+            while (true) {
+                val wait = deadline - System.currentTimeMillis()
+                val hit = if (wait > 0) withTimeoutOrNull(wait) { found.await() } else null
+                if (hit != null) return@withPermit hit
+                // A rejected candidate keeps the page playing for a node switch: the deadline
+                // stretches to the recovery window, then the last candidate is handed back so
+                // the player's own stack ladder still gets its chance.
+                val recovery = client?.recoveryDeadline ?: 0L
+                if (recovery > deadline) { deadline = recovery; continue }
+                client?.lastCandidate?.let { return@withPermit it }
+                throw ProviderException.upstream("解析超时，没有嗅探到播放地址")
+            }
+            @Suppress("UNREACHABLE_CODE") throw ProviderException.upstream("解析超时，没有嗅探到播放地址")
         } finally {
             checks.cancel()
             withContext(NonCancellable + Dispatchers.Main) { view?.let(::close) }
@@ -65,7 +80,7 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun open(view: WebView, r: SniffRequest, found: CompletableDeferred<SniffResult>, checks: CoroutineScope) {
+    private fun open(view: WebView, r: SniffRequest, found: CompletableDeferred<SniffResult>, checks: CoroutineScope): Client {
         view.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -88,10 +103,12 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
             override fun onPermissionRequest(request: android.webkit.PermissionRequest?) { request?.deny() }
             override fun getDefaultVideoPoster(): Bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         }
-        view.webViewClient = Client(r, found, checks)
+        val client = Client(r, found, checks)
+        view.webViewClient = client
         val cookie = r.headers.entries.firstOrNull { it.key.equals("cookie", true) }?.value
         if (cookie != null) cookie.split(';').forEach { CookieManager.getInstance().setCookie(r.url, it.trim()) }
         view.loadUrl(r.url, r.headers.filterKeys { !it.equals("user-agent", true) && !it.equals("cookie", true) })
+        return client
     }
 
     private fun close(view: WebView) {
@@ -111,8 +128,15 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
         private val seen = java.util.Collections.synchronizedSet(HashSet<String>())
         private var scriptsDone = false
         private var pendingScripts: Runnable? = null
+        /** Set when a candidate was rejected: page keeps playing until this wall-clock deadline. */
+        @Volatile var recoveryDeadline = 0L
+        @Volatile var lastCandidate: SniffResult? = null
+        private val verifyGate = kotlinx.coroutines.sync.Mutex()
+        private val muteUntil = System.currentTimeMillis() + r.timeoutMs + r.recoveryMs
+        @Volatile private var viewRef: WebView? = null
 
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            viewRef = view
             val url = request.url.toString()
             val host = request.url.host.orEmpty().lowercase()
             if (found.isCompleted || SniffRules.isAd(host, r.ads) || !reachable(host, request.url.port)) return blocked()
@@ -120,15 +144,21 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
             val manual = r.isVideo
             // Manual checks queue on the spider's one thread: obvious static assets never enter
             // that queue, so the media request is not stuck behind dozens of image/script checks.
-            if (manual != null && !isStaticAsset(url) && seen.add(url)) checks.launch { if (manual(url)) done(url, request.requestHeaders) }
-            else if (manual == null && SniffRules.isVideo(url, page, r.rules)) { done(url, request.requestHeaders); return blocked() }
+            if (manual != null && !isStaticAsset(url) && seen.add(url)) checks.launch { if (manual(url)) candidate(url, request.requestHeaders) }
+            else if (manual == null && SniffRules.isVideo(url, page, r.rules) && seen.add(url)) {
+                candidate(url, request.requestHeaders)
+                // With a verify step the page must really play (muted): blocking the playlist
+                // would stop the site's own player before it can switch CDN node. Without one
+                // the first address wins at once and the request is blocked as before.
+                return if (r.verify == null) blocked() else null
+            }
             return null
         }
 
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val url = request.url.toString()
             if (!url.startsWith("http")) return true // app links never leave the sniffer
-            if (r.isVideo == null && SniffRules.isVideo(url, page, r.rules)) { done(url, request.requestHeaders); return true }
+            if (r.isVideo == null && SniffRules.isVideo(url, page, r.rules) && seen.add(url)) { candidate(url, request.requestHeaders); return r.verify == null }
             return false
         }
 
@@ -145,6 +175,10 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
 
         override fun onPageFinished(view: WebView, url: String) {
             if (url == "about:blank" || found.isCompleted) return
+            viewRef = view
+            // The playlist is let through for verification, so the hidden page may start
+            // playing with sound: keep it muted from the start.
+            if (r.verify != null) playMuted()
             runScripts(view)
         }
 
@@ -163,9 +197,36 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
             return true
         }
 
-        private fun done(url: String, sent: Map<String, String>?) {
+        private fun candidate(url: String, sent: Map<String, String>?) {
             val cookie = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
-            found.complete(SniffResult(url, SniffHeaders.merge(sent, r.headers, page, cookie, PHONE_UA)))
+            val result = SniffResult(url, SniffHeaders.merge(sent, r.headers, page, cookie, PHONE_UA))
+            val verify = r.verify ?: run { found.complete(result); return }
+            checks.launch {
+                verifyGate.withLock {
+                    if (found.isCompleted) return@withLock
+                    val accepted = runCatching { verify(result) }.getOrNull()
+                    if (accepted != null) found.complete(result) else {
+                        // Segments refused under every header shape: keep the page playing
+                        // (muted) so the site player measures the bad node and re-requests a
+                        // playlist from another host; each new address is probed in turn.
+                        lastCandidate = result
+                        if (recoveryDeadline == 0L) {
+                            recoveryDeadline = System.currentTimeMillis() + r.recoveryMs
+                            main.post { playMuted() }
+                        }
+                    }
+                }
+            }
+        }
+
+        /** Keep every media element muted and playing while sniffing/recovering; repeats as elements appear. */
+        private fun playMuted() {
+            if (found.isCompleted) return
+            viewRef?.evaluateJavascript(
+                "document.querySelectorAll('video,audio').forEach(function(v){v.muted=true;v.volume=0;var p=v.play();if(p&&p.catch)p.catch(function(){})})",
+                null,
+            )
+            if (System.currentTimeMillis() < muteUntil) main.postDelayed({ playMuted() }, 1_500)
         }
 
         /** Same address policy as every other TVBox request; names are resolved on this (non-main) interception thread. */

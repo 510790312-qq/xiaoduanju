@@ -297,9 +297,9 @@ class PlayerSession internal constructor(
     private val triedLines = HashSet<Int>()
     private var refreshed = false
     private var resniffed = false
-    /** 403 on the OkHttp stack: retry once per address through HttpURLConnection (different TLS fingerprint). */
-    private var altStack = false
-    private var altStackTriedFor: String? = null
+    /** 403 stack ladder per address: 0 OkHttp -> 1 Cronet (Chrome fingerprint) -> 2 HttpURLConnection. */
+    private var httpStack = 0
+    private var stackTriedFor: String? = null
     private var liveRetries = 0
     /** Uninterrupted playback since the last load or stall. */
     private var steadyMs = 0L
@@ -645,7 +645,7 @@ class PlayerSession internal constructor(
         seamlessAuto: Boolean = false,
     ) {
         loadJob?.cancel(); watchJob?.cancel(); stallJob?.cancel(); prefetchJob?.cancel(); streamsJob?.cancel()
-        if (switching) { altStack = false; altStackTriedFor = null }
+        if (switching) { httpStack = 0; stackTriedFor = null }
         val ep = episode ?: return
         EpisodeCache.abandon(ep.vid)
         mediaReady = false
@@ -725,7 +725,7 @@ class PlayerSession internal constructor(
         p.note?.let { android.util.Log.i("IDJ", "hls: $it") }
         CencStore.focus(p.uri.takeIf { it.startsWith("$CENC_SCHEME://") }?.removePrefix("$CENC_SCHEME://"))
         // 不传 longVideo：播放走已验证的 MediaHeadCache 只读路径（U17 预取隔离，见 startLongVideoPrefetch）。
-        val source = PlayerSources.create(ctx, p, mediaId = mediaIdFor(lineIndex, epIndex, ep), altStack = altStack)
+        val source = PlayerSources.create(ctx, p, mediaId = mediaIdFor(lineIndex, epIndex, ep), httpStack = httpStack)
         if (startAt > 0L) player.setMediaSource(source, startAt) else player.setMediaSource(source)
         mediaReady = true
         player.setPlaybackSpeed(if (live) 1f else if (holding || holdLocked) holdSpeed else speed)
@@ -1037,14 +1037,15 @@ class PlayerSession internal constructor(
         }
         val httpEx = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
         val http = httpEx?.responseCode
-        // 403 with correct headers can be the CDN refusing OkHttp's TLS fingerprint (the sniffing
-        // browser got through): replay the same address once through HttpURLConnection.
+        // 403 with correct headers can be the CDN refusing the stack's TLS fingerprint (the
+        // sniffing browser got through): replay the same address down the stack ladder —
+        // Cronet (Chrome's own stack) first, then HttpURLConnection — before re-resolving.
         val cur = playable
-        if (http == 403 && !altStack && cur != null && !channelList && altStackTriedFor != cur.uri) {
-            altStack = true
-            altStackTriedFor = cur.uri
+        if (http == 403 && cur != null && !channelList && (httpStack < 2 || stackTriedFor != cur.uri)) {
+            if (stackTriedFor != cur.uri) { httpStack = 0; stackTriedFor = cur.uri }
+            httpStack++
             val at = player.currentPosition.coerceAtLeast(0L)
-            val src = PlayerSources.create(ctx, cur, mediaId = episode?.let { mediaIdFor(lineIndex, epIndex, it) }, altStack = true)
+            val src = PlayerSources.create(ctx, cur, mediaId = episode?.let { mediaIdFor(lineIndex, epIndex, it) }, httpStack = httpStack)
             if (at > 0L) player.setMediaSource(src, at) else player.setMediaSource(src)
             mediaReady = true
             beforePrepare()

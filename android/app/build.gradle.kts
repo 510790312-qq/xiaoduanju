@@ -28,7 +28,7 @@ android {
         targetSdk = 35
         // X短剧独立版本线从 1.0.0 起；versionCode 保持递增（上一包 149），
         // 否则已装 x.duanj.dj 的设备会因降级拒绝覆盖安装。
-        versionCode = 178
+        versionCode = 179
         versionName = "1.0.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 瘦身：默认只打 arm64-v8a（双 ABI 原生库+Chaquopy 约占 30MB）；32 位设备/模拟器用
@@ -187,6 +187,11 @@ dependencies {
     implementation("androidx.media3:media3-datasource-rtmp:1.5.1")
     // OkHttp (HTTP/2) for player requests: some CDNs behind Cloudflare 403 HttpURLConnection (HTTP/1.1 only)
     implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
+    // Cronet (Chrome TLS/HTTP2 fingerprint) as the 403 fallback stack: some segment CDNs
+    // refuse OkHttp/HttpURLConnection handshakes while the sniffing browser got through.
+    // Embedded (no GMS on many CN ROMs); arm64 .so adds ~3.4MB compressed.
+    implementation("androidx.media3:media3-datasource-cronet:1.5.1")
+    implementation("org.chromium.net:cronet-embedded:141.7340.3")
     // Haze (Apache-2.0): backdrop blur for sticky bars/sheets
     implementation("dev.chrisbanes.haze:haze:1.5.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")

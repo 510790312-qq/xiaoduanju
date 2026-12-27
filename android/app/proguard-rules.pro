@@ -38,6 +38,10 @@
 -keep class androidx.media3.exoplayer.rtsp.** { *; }
 -keep class androidx.media3.datasource.rtmp.** { *; }
 -keep class androidx.media3.decoder.ffmpeg.** { *; }
+# Cronet：JNI 入口与注解类名被 native 侧按名查找，整包保（consumer rules 之外再兜底）
+-keep class org.chromium.net.** { *; }
+-dontwarn internal.org.chromium.**
+-dontwarn org.chromium.base.**
 
 # ML Kit / GMS：靠各自 consumer rules 保 JNI/模型入口，不再整包 keep。
 
