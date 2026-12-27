@@ -168,8 +168,35 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                             hs.entries.firstOrNull { it.key.equals("cookie", true) }?.value
                                 ?.split(';')?.forEach { cm.setCookie(req.url, it.trim()) }
                         }
+                        fun injectHelper(view: WebView) {
+                            // Inject early and repeatedly: onPageFinished can be delayed for a
+                            // long time by ad/analytics subresources, which left the page
+                            // untouched (poster wall + announcement + banner) on device.
+                            listOf(300L, 1_000L, 2_000L, 3_500L, 5_000L, 8_000L, 12_000L, 20_000L).forEach { delay ->
+                                view.postDelayed({
+                                    if (webView === view) view.evaluateJavascript(WEB_PLAY_HELPER) { r ->
+                                        val parts = r?.trim('"')?.split('|').orEmpty()
+                                        val state = when (parts.getOrNull(0)) {
+                                            "playing" -> "播放中"
+                                            "paused" -> "已暂停，点页面播放"
+                                            "error" -> "页面播放器报错"
+                                            else -> "加载中"
+                                        }
+                                        val diag = listOf(
+                                            parts.getOrNull(1)?.takeIf { it.isNotEmpty() }?.let { "视频$it" },
+                                            parts.getOrNull(2)?.takeIf { it.isNotEmpty() }?.let { "框$it" },
+                                            parts.getOrNull(3)?.takeIf { it.isNotEmpty() },
+                                        ).filterNotNull().joinToString(" · ")
+                                        webStatus = if (diag.isEmpty()) state else "$state · $diag"
+                                    }
+                                }, delay)
+                            }
+                        }
                         webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) { progress = newProgress }
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                progress = newProgress
+                                if (newProgress >= 60 && view != null) injectHelper(view)
+                            }
                             override fun onShowCustomView(view: View, callback: CustomViewCallback) {
                                 if (customView != null) { callback.onCustomViewHidden(); return }
                                 customView = view; customCallback = callback
@@ -203,7 +230,10 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                                 val scheme = request.url.scheme?.lowercase()
                                 return scheme != "http" && scheme != "https" // app links/popups never leave
                             }
-                            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) { pageError = null }
+                            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                                pageError = null
+                                if (url != "about:blank") injectHelper(view)
+                            }
                             override fun onPageFinished(view: WebView, url: String) {
                                 if (url == "about:blank") return
                                 // Same click scripts the sniffer ran, then the helper: hide in-page
@@ -213,18 +243,7 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                                 req.webScripts.forEachIndexed { i, s ->
                                     view.postDelayed({ if (webView === view) view.evaluateJavascript(s, null) }, 300L * i)
                                 }
-                                listOf(400L, 1_500L, 3_000L, 5_000L, 8_000L, 12_000L).forEach { delay ->
-                                    view.postDelayed({
-                                        if (webView === view) view.evaluateJavascript(WEB_PLAY_HELPER) { r ->
-                                            webStatus = when {
-                                                r?.contains("playing") == true -> "播放中"
-                                                r?.contains("paused") == true -> "已暂停，点页面播放"
-                                                r?.contains("error") == true -> "页面播放器报错"
-                                                else -> "加载中"
-                                            }
-                                        }
-                                    }, delay)
-                                }
+                                injectHelper(view)
                             }
                             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                                 if (request.isForMainFrame) pageError = "网页加载失败（${error.errorCode}），可刷新或返回重试原生"
@@ -261,7 +280,7 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                 WebPill("返回") { session.closeWebPlay() }
                 Column(Modifier.weight(1f)) {
                     Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("网页播放 · $webStatus", color = IdjDarkColors.accent, fontSize = 11.sp, maxLines = 1)
+                    Text("网页播放 · $webStatus", color = IdjDarkColors.accent, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 WebPill("刷新") { pageError = null; webView?.reload() }
                 WebPill(if (landscape) "竖屏" else "横屏") { setLandscape(activity, ui, !landscape) }
@@ -350,40 +369,104 @@ private fun WebPill(text: String, onClick: () -> Unit) {
  */
 private const val WEB_PLAY_HELPER = """
 (function(){
+  function diag(state){
+    var v=document.querySelectorAll('video').length;
+    var f=document.querySelectorAll('iframe').length;
+    var t=(document.title||'').slice(0,24);
+    return state+'|'+v+'|'+f+'|'+t;
+  }
   try{
-    var vw=window.innerWidth, vh=window.innerHeight;
-    document.querySelectorAll('iframe').forEach(function(f){
-      try{ var s=f.src||''; if(s && s.indexOf(location.host)<0) f.style.display='none'; }catch(e){}
-    });
-    document.querySelectorAll('body *').forEach(function(el){
+    if(!window.__idjWpStyle){
+      var st=document.createElement('style'); st.id='idj-wp-style';
+      st.textContent='#site-announcement{display:none!important}';
+      (document.head||document.documentElement).appendChild(st);
+      window.__idjWpStyle=1;
+    }
+    function clean(){
       try{
-        if(el.querySelector && el.querySelector('video')) return;
-        var cs=getComputedStyle(el); if(cs.position!=='fixed') return;
-        var r=el.getBoundingClientRect(); if(r.width<vw*0.6||r.height<24) return;
-        var bottomBanner=r.bottom>vh-8 && r.height<vh*0.35;
-        var fullOverlay=r.width>vw*0.85 && r.height>vh*0.6;
-        if(bottomBanner){ el.style.display='none'; return; }
-        if(fullOverlay){
-          var btn=el.querySelector('button,[class*=close],[aria-label*=关闭]');
-          if(btn) btn.click();
-          el.style.display='none';
+        var ann=document.getElementById('site-announcement');
+        if(ann) ann.style.setProperty('display','none','important');
+        document.querySelectorAll('iframe').forEach(function(fr){
+          try{ var src=fr.src||''; if(src && src.indexOf(location.host)<0) fr.style.display='none'; }catch(e){}
+        });
+        var vw=window.innerWidth, vh=window.innerHeight;
+        document.querySelectorAll('body *').forEach(function(el){
+          try{
+            if(el.querySelector && el.querySelector('video')) return;
+            var cs=getComputedStyle(el); if(cs.position!=='fixed') return;
+            var r=el.getBoundingClientRect(); if(r.width<vw*0.6||r.height<24) return;
+            if(r.bottom>vh-8 && r.height<vh*0.35){ el.style.setProperty('display','none','important'); return; }
+            if(r.width>vw*0.85 && r.height>vh*0.6){
+              var btn=el.querySelector('button,[class*=close]');
+              if(btn) btn.click();
+              el.style.setProperty('display','none','important');
+            }
+          }catch(e){}
+        });
+        // Click skip/close affordances (preroll ads, announcements).
+        document.querySelectorAll('button,[class*=skip],[class*=close]').forEach(function(b){
+          try{
+            var tx=(b.textContent||'').trim();
+            if(tx.indexOf('跳过')>=0 || /^skip/i.test(tx)) b.click();
+          }catch(e){}
+        });
+        var video=document.querySelector('video');
+        var player=document.querySelector('.video-player,.art-video-player') ||
+          (video ? (video.closest('[class*=player]')||video.parentElement) : null);
+        if(player){
+          // Player-only fullscreen: hide every ancestor sibling, pin player to viewport.
+          var node=player;
+          while(node && node!==document.body){
+            var parent=node.parentElement;
+            if(parent){
+              for(var i=0;i<parent.children.length;i++){
+                var sib=parent.children[i];
+                if(sib!==node && sib.tagName!=='SCRIPT' && sib.tagName!=='STYLE')
+                  sib.style.setProperty('display','none','important');
+              }
+            }
+            node=parent;
+          }
+          player.style.setProperty('position','fixed','important');
+          player.style.setProperty('left','0','important');
+          player.style.setProperty('top','0','important');
+          player.style.setProperty('width','100vw','important');
+          player.style.setProperty('height','100vh','important');
+          player.style.setProperty('z-index','2147483646','important');
+          player.style.setProperty('background','#000','important');
+          if(video){
+            video.style.setProperty('width','100%','important');
+            video.style.setProperty('height','100%','important');
+          }
         }
+        if(!video){
+          var playBtn=document.querySelector('.art-state,.art-play,[class*=play-btn],[class*=playBtn]');
+          if(playBtn) playBtn.click();
+          return;
+        }
+        try{ video.muted=false; video.volume=1; var p=video.play(); if(p&&p.catch)p.catch(function(){}); }catch(e){}
       }catch(e){}
-    });
-    var player=document.querySelector('.video-player,.art-video-player,video');
-    if(player){ try{ player.scrollIntoView({block:'start'}); }catch(e){} }
+    }
+    clean();
+    if(!window.__idjWpWatch){
+      window.__idjWpWatch=1;
+      var n=0;
+      var timer=setInterval(function(){ clean(); if(++n>120) clearInterval(timer); },500);
+      try{
+        var mo=new MutationObserver(function(){ clean(); });
+        mo.observe(document.documentElement,{childList:true,subtree:true});
+        setTimeout(function(){ try{mo.disconnect();}catch(e){} },60000);
+      }catch(e){}
+    }
     var v=document.querySelector('video');
     if(!v){
-      var playBtn=document.querySelector('.art-state,.art-play,[class*=play-btn],[class*=playBtn]');
-      if(playBtn) playBtn.click();
       var err=document.getElementById('player-error-overlay');
-      if(err && getComputedStyle(err).display!=='none') return 'error';
-      return 'none';
+      if(err && getComputedStyle(err).display!=='none') return diag('error');
+      return diag('none');
     }
-    try{ v.muted=false; v.volume=1; var p=v.play(); if(p&&p.catch)p.catch(function(){}); }catch(e){}
     var err2=document.getElementById('player-error-overlay');
-    if(err2 && getComputedStyle(err2).display!=='none' && v.paused) return 'error';
-    return v.paused ? 'paused' : 'playing';
-  }catch(e){ return 'none'; }
+    if(err2 && getComputedStyle(err2).display!=='none' && v.paused) return diag('error');
+    return diag(v.paused?'paused':'playing');
+  }catch(e){ return diag('none'); }
 })()
 """
