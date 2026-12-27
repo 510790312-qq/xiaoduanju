@@ -141,18 +141,14 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
         private val muteUntil = System.currentTimeMillis() + r.timeoutMs + r.recoveryMs
         @Volatile private var viewRef: WebView? = null
         private val segHosts = java.util.Collections.synchronizedSet(HashSet<String>())
-        @Volatile private var segRequests = 0
-        @Volatile private var seg403 = 0
         @Volatile private var candidates = 0
-        @Volatile private var rejectedCount = 0
 
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             viewRef = view
             val url = request.url.toString()
             val host = request.url.host.orEmpty().lowercase()
-            // Count in-page segments before any early block: once a candidate completes,
-            // later segment requests are blocked here and used to vanish from the diag.
-            if (url.startsWith("http") && isSegment(url)) { segRequests++; if (host.isNotEmpty()) segHosts += host }
+            // Remember segment hosts for the cookie re-read in finish().
+            if (url.startsWith("http") && isSegment(url) && host.isNotEmpty()) segHosts += host
             if (found.isCompleted || SniffRules.isAd(host, r.ads) || !reachable(host, request.url.port)) return blocked()
             if (!url.startsWith("http")) return null
             val manual = r.isVideo
@@ -204,10 +200,6 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
             r.scripts.forEachIndexed { i, s -> main.postDelayed({ if (!found.isCompleted) view.evaluateJavascript(s, null) }, 300L * i) }
         }
 
-        override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
-            if (errorResponse.statusCode == 403 && isSegment(request.url.toString())) seg403++
-        }
-
         /** Segment shapes incl. image-disguised ones, which only count once a playlist candidate exists. */
         private fun isSegment(url: String): Boolean {
             val path = url.substringBefore('?').substringBefore('#').lowercase()
@@ -238,7 +230,6 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
                         // Segments refused under every header shape: keep the page playing
                         // (muted) so the site player measures the bad node and re-requests a
                         // playlist from another host; each new address is probed in turn.
-                        rejectedCount++
                         lastCandidate = result
                         if (recoveryDeadline == 0L) {
                             recoveryDeadline = System.currentTimeMillis() + r.recoveryMs
@@ -265,8 +256,7 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
         /**
          * The candidate captured cookies before the page fetched any segment; CDNs that
          * bind segments to the browser session set theirs during page playback. Re-read
-         * the jar for the playlist and every segment host seen, and report what the page
-         * itself experienced so a player 403 can be told apart from a page 403.
+         * the jar for the playlist and every segment host seen.
          */
         fun finish(result: SniffResult): SniffResult {
             val cm = CookieManager.getInstance()
@@ -281,8 +271,7 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
             }
             val headers = if (cookies.isEmpty()) result.headers
                 else result.headers.filterKeys { !it.equals("cookie", true) } + ("Cookie" to cookies.joinToString("; "))
-            val diag = "清单候选$candidates·拒$rejectedCount·页内分片$segRequests·页内403 $seg403"
-            return result.copy(headers = headers, diag = diag)
+            return result.copy(headers = headers)
         }
 
         /** Same address policy as every other TVBox request; names are resolved on this (non-main) interception thread. */

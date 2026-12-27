@@ -262,7 +262,6 @@ private fun PlayerStage(
         nextDrama.CountdownCard(!ui.locked, ui.panel != null, backdrop, Modifier.align(Alignment.Center).padding(horizontal = 24.dp))
         if (session.channelList) ChannelDrawer(session, ui, dims, ui.channelDrawer && !ui.locked, backdrop, Modifier.align(Alignment.CenterEnd))
         PanelHost(session, ui, enhance, nextDrama, translate, dims, inPip, null, onSwitchSeries, onCopyTitle)
-        if (session.webPlay != null) WebPlayOverlay(session, ui, activity, label, dims.landscape)
     }
 }
 

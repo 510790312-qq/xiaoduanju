@@ -572,10 +572,7 @@ private fun ErrorCard(session: PlayerSession, message: String, backdrop: GlassBa
                         Text("换线路", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
-                GlassButton(if (session.canWebPlay) "重试原生" else "重试", tone = if (session.canWebPlay) ButtonTone.Glass else ButtonTone.Primary, size = ButtonSize.Regular, colors = pc) { session.retry() }
-            }
-            if (session.canWebPlay) {
-                GlassButton("网页播放", tone = ButtonTone.Primary, size = ButtonSize.Regular, colors = pc) { session.openWebPlay() }
+                GlassButton("重试", tone = ButtonTone.Primary, size = ButtonSize.Regular, colors = pc) { session.retry() }
             }
         }
     }

@@ -36,11 +36,6 @@ data class Playable(
     val sniffed: Boolean = false,
     /** May lead into the local network. */
     val lan: Boolean = true,
-    /** Sniffed play page (TVBox only): web-play fallback when native playback is refused. */
-    val webPage: String = "",
-    val webAds: List<String> = emptyList(),
-    val webHeaders: Map<String, String> = emptyMap(),
-    val webScripts: List<String> = emptyList(),
 )
 
 /**
@@ -189,7 +184,7 @@ object EpisodeCache {
             onStatus("解析播放列表…")
             localPlaylist(vid, s)?.let { return@withContext it.copy(sniffed = sniffed) }
         }
-        Playable(s.url, s.quality, s.codec, false, hls = kind == MediaKind.Hls, headers = s.headers, kind = kind, subtitles = s.subtitles, live = live, sniffed = sniffed, lan = s.lan, webPage = s.webPage, webAds = s.webAds, webHeaders = s.webHeaders, webScripts = s.webScripts)
+        Playable(s.url, s.quality, s.codec, false, hls = kind == MediaKind.Hls, headers = s.headers, kind = kind, subtitles = s.subtitles, live = live, sniffed = sniffed, lan = s.lan)
     }
 
     private fun hexToBytes(hex: String): ByteArray? {
@@ -239,7 +234,7 @@ object EpisodeCache {
         val f = File(dir(), safeName(vid) + "-" + md5(s.url).take(8) + ".m3u8")
         f.writeText(text)
         val note = if (prep.removed > 0) "已去广告 ${prep.removed} 段 · ${prep.removedSeconds.toInt()}s" else null
-        return Playable(f.absolutePath, s.quality, s.codec, false, hls = true, headers = s.headers, note = note, kind = MediaKind.Hls, subtitles = s.subtitles, lan = s.lan, webPage = s.webPage, webAds = s.webAds, webHeaders = s.webHeaders, webScripts = s.webScripts)
+        return Playable(f.absolutePath, s.quality, s.codec, false, hls = true, headers = s.headers, note = note, kind = MediaKind.Hls, subtitles = s.subtitles, lan = s.lan)
     }
 
     private fun openCenc(vid: String, s: HGStream): Playable {

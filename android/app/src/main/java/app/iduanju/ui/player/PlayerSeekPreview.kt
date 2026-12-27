@@ -177,7 +177,7 @@ class SeekPreviewExtractor {
             when {
                 src.url.startsWith("/") -> r.setDataSource(src.url)
                 src.url.startsWith("file://") -> r.setDataSource(android.net.Uri.parse(src.url).path)
-                else -> r.setDataSource(src.url, src.headers.filterKeys { !it.equals("x-idj-diag", true) })
+                else -> r.setDataSource(src.url, src.headers)
             }
             retriever = r
             openFailed = false

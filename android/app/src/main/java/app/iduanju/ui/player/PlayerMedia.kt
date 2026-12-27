@@ -20,7 +20,6 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
-import androidx.media3.datasource.cronet.CronetDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -113,7 +112,7 @@ internal object PlayerHttp {
 
     /** Header values come from configs; OkHttp rejects control / non-ASCII characters, and the player sets its own ranges. */
     fun safe(headers: Map<String, String>): Map<String, String> = headers.entries
-        .filter { (k, _) -> k.isNotBlank() && !k.equals("range", true) && !k.equals("x-idj-diag", true) && k.all { it.code in 0x21..0x7e && it != ':' } }
+        .filter { (k, _) -> k.isNotBlank() && !k.equals("range", true) && k.all { it.code in 0x21..0x7e && it != ':' } }
         .associate { (k, v) ->
             k to v.trim().filter { it == '\t' || it.code >= 0x20 && it.code != 0x7f }
                 .map { if (it.code <= 0x7e) it.toString() else Uri.encode(it.toString()) }.joinToString("")
@@ -282,14 +281,13 @@ internal object LongVideoCache {
 }
 
 internal object PlayerSources {
-    /** 403 fallback ladder: 0 OkHttp, 1 Cronet (Chrome fingerprint), 2 HttpURLConnection. */
+    /** 403 fallback: 0 OkHttp, 1 HttpURLConnection (different TLS stack). */
     fun http(headers: Map<String, String>, lan: Boolean = true, targetUrl: String? = null, httpStack: Int = 0): DataSource.Factory {
         val safe = PlayerHttp.safe(headers)
         val ua = safe.entries.firstOrNull { it.key.equals("user-agent", true) }?.value ?: MacCMS.UA
         val rest = safe.filterKeys { !it.equals("user-agent", true) }
         // Some segment CDNs 403 OkHttp's TLS fingerprint while the browser that sniffed the
-        // address got through; same headers, Chrome's own stack first, then Conscrypt.
-        if (httpStack == 1) cronetFactory(ua, rest)?.let { return it }
+        // address got through; same headers over Conscrypt instead.
         if (httpStack >= 1) return DefaultHttpDataSource.Factory()
             .setUserAgent(ua)
             .setDefaultRequestProperties(rest)
@@ -321,22 +319,6 @@ internal object PlayerSources {
         }
     }
 
-    private var cronetEngine: org.chromium.net.CronetEngine? = null
-    private val cronetExecutor = java.util.concurrent.Executors.newCachedThreadPool { r -> Thread(r, "cronet").apply { isDaemon = true } }
-
-    /** Lazily built once, only on the 403 ladder; null (native load failure) falls through to HttpURLConnection. */
-    @Synchronized private fun cronetFactory(ua: String, rest: Map<String, String>): DataSource.Factory? =
-        if (android.os.Build.VERSION.SDK_INT < 23) null else runCatching {
-        val engine = cronetEngine ?: org.chromium.net.CronetEngine.Builder(IdjApp.instance)
-            .enableHttp2(true).enableQuic(false).setUserAgent(ua).build().also { cronetEngine = it }
-        CronetDataSource.Factory(engine, cronetExecutor).setUserAgent(ua).setDefaultRequestProperties(rest)
-            .setConnectionTimeoutMs(8_000).setReadTimeoutMs(12_000)
-    }.onFailure { cronetError = it.javaClass.simpleName; android.util.Log.w("IDJ", "cronet unavailable", it) }
-        .onSuccess { cronetError = null }.getOrNull()
-
-    /** Last Cronet engine outcome for the 403 error card: null = built, else failure kind. */
-    @Volatile var cronetError: String? = "未试"
-        private set
 
     /** Refused addresses do not come back by retrying; failing at once lets the player switch source. */
     private val errorPolicy = object : DefaultLoadErrorHandlingPolicy() {

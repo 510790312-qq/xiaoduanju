@@ -74,7 +74,7 @@ data class SniffRequest(
     val recoveryMs: Long = 15_000,
 )
 
-data class SniffResult(val url: String, val headers: Map<String, String>, val diag: String = "")
+data class SniffResult(val url: String, val headers: Map<String, String>)
 
 /**
  * Headers the player must replay for a sniffed address. The browser's request-header map omits
@@ -129,17 +129,7 @@ interface JarParsers {
     suspend fun mix(key: String, name: String, flag: String, jxs: LinkedHashMap<String, HashMap<String, String>>, url: String): JSONObject?
 }
 
-data class ParsedVideo(
-    val urls: List<Pair<String, String>>, val headers: Map<String, String>, val via: String = "",
-    /** Play page the address was sniffed from (empty for direct/JSON results): the web-play fallback opens it. */
-    val webPage: String = "",
-    /** Config ad hosts, reused to block ads/popups in web play. */
-    val webAds: List<String> = emptyList(),
-    /** Script headers for loading the play page itself (segment headers must not be reused there). */
-    val webHeaders: Map<String, String> = emptyMap(),
-    /** Config click scripts the sniffer ran on the play page; web play runs them too. */
-    val webScripts: List<String> = emptyList(),
-)
+data class ParsedVideo(val urls: List<Pair<String, String>>, val headers: Map<String, String>, val via: String = "")
 
 
 /** Browser-fetch header shapes for segment CDNs that refuse the player's plain header set. */
@@ -166,7 +156,7 @@ object SegmentHeaders {
 
     /**
      * Browser-automatic fetch headers the WebView request map never exposes (Sec-Fetch-*) and
-     * neither OkHttp nor Cronet adds on its own: a sniffed stream replayed without them does
+     * OkHttp does not add on its own: a sniffed stream replayed without them does
      * not look like the browser fetch that found it. Fill only what is missing; Origin stays
      * out (the 403 variants add it) so healthy streams change as little as possible.
      */
@@ -198,7 +188,7 @@ class ParseChain(
         val first = r.urls.firstOrNull()?.second ?: throw ProviderException.upstream(r.message.ifEmpty { "站点没有返回播放地址" })
         TVBoxUrl.p2p(first)?.let { throw ProviderException.unsupported("$it 链接需要 P2P 内核，暂不支持") }
         val scripts = listOf(r.click, click).filter { it.isNotBlank() }
-        val ctx = Ctx(r.headers, flag.ifEmpty { r.flag }, scripts, manual, first)
+        val ctx = Ctx(r.headers, flag.ifEmpty { r.flag }, scripts, manual)
         val named = r.playUrl.startsWith("json:") || r.playUrl.startsWith("parse:")
         val flagged = r.playUrl.isEmpty() && flag.isNotEmpty() && config.flags.any { it.equals(flag, true) }
         return when {
@@ -218,7 +208,7 @@ class ParseChain(
     /** A stream of the app's own proxy: only an explicit `parse=1` sends it through the browser. */
     private fun ownProxy(u: String) = u.startsWith("proxy://") || u.startsWith("http://127.0.0.1:") && u.contains("/proxy?")
 
-    private class Ctx(val headers: Map<String, String>, val flag: String, val scripts: List<String>, val manual: (suspend (String) -> Boolean)?, val origin: String = "")
+    private class Ctx(val headers: Map<String, String>, val flag: String, val scripts: List<String>, val manual: (suspend (String) -> Boolean)?)
 
     /** Parse entries for a flag: the ones that name it, else the ones that name none, else all. */
     private fun candidates(type: Int, flag: String): List<TVBoxParse> {
@@ -301,12 +291,10 @@ class ParseChain(
         // site's own node-switching can produce a fresh playlist on another CDN host.
         var accepted: Triple<String, Map<String, String>, Boolean>? = null
         val rejected = HashSet<String>()
-        val probeNotes = HashMap<String, String>()
         val s = sniffer.sniff(SniffRequest(url, headers, scripts.distinct(), config.rules, config.ads, allowPrivate, timeoutMs, ctx.manual,
             verify = { c ->
                 val enriched = SegmentHeaders.browserDefaults(c.headers, url, c.url)
-                val (picked, note) = probeSegmentHeaders(c.url, enriched, url)
-                synchronized(probeNotes) { probeNotes[c.url] = note }
+                val picked = probeSegmentHeaders(c.url, enriched, url).first
                 picked?.also { accepted = Triple(c.url, it, c.headers.keys.any { k -> k.equals("cookie", true) }) }
                     .also { if (it == null) synchronized(rejected) { rejected += c.url } }
             }))
@@ -315,10 +303,8 @@ class ParseChain(
         var chosen = acc?.second
             ?: if (wasRejected) SegmentHeaders.variants(SegmentHeaders.browserDefaults(s.headers, url, s.url), url, s.url).firstOrNull() ?: s.headers
             else {
-                // Sniffer that never ran verify (or a candidate it accepted silently): probe now
-                // and record the outcome, or the diag would claim 未探测 for a probed stream.
-                val (picked, note) = probeSegmentHeaders(s.url, SegmentHeaders.browserDefaults(s.headers, url, s.url), url)
-                synchronized(probeNotes) { probeNotes[s.url] = note }
+                // Sniffer that never ran verify (or a candidate it accepted silently): probe now.
+                val picked = probeSegmentHeaders(s.url, SegmentHeaders.browserDefaults(s.headers, url, s.url), url).first
                 picked ?: SegmentHeaders.variants(SegmentHeaders.browserDefaults(s.headers, url, s.url), url, s.url).firstOrNull() ?: s.headers
             }
         // The sniffer re-reads the cookie jar after page playback (finish); an accepted
@@ -329,23 +315,7 @@ class ParseChain(
         if (!freshCookie.isNullOrEmpty() && !droppedCookie) {
             chosen = chosen.filterKeys { !it.equals("cookie", true) } + ("Cookie" to freshCookie)
         }
-        // Always carry what the sniff saw (probe outcome + in-page segment counts), not only
-        // for rejected candidates: a probe that passed or errored can still 403 in the player,
-        // and the error card must say which stages ran (filtered out before any request).
-        val note = synchronized(probeNotes) { probeNotes[s.url] } ?: if (wasRejected) "探测分片403" else "未探测"
-        val diag = listOf(note, s.diag).filter { it.isNotEmpty() }.joinToString("·")
-        val out = chosen + ("X-Idj-Diag" to diag)
-        // Web play must reopen the episode's own play page, never a parse-service page:
-        // a type-0 (browser) parse sniffs `parseUrl + playPage`, and that service page is
-        // a dead end when its plan/key expires (poster wall, no player). The spider's
-        // original address is the page the user can actually watch in a browser.
-        val origin = ctx.origin.takeIf { TVBoxUrl.isHttp(it) && !TVBoxUrl.isVideo(it) }
-        val webPage = origin ?: url
-        val webHeaders = if (origin != null && origin != url) ctx.headers else headers
-        val webScripts = if (origin != null && origin != url)
-            (ctx.scripts + SniffRules.rulesFor(TVBoxUrl.host(origin), config.rules).flatMap { it.script }).distinct()
-        else scripts.distinct()
-        return ParsedVideo(listOf("" to s.url), out, via, webPage = webPage, webAds = config.ads, webHeaders = webHeaders, webScripts = webScripts)
+        return ParsedVideo(listOf("" to s.url), chosen, via)
     }
 
     /**

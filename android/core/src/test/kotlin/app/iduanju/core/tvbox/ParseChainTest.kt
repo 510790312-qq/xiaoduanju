@@ -54,10 +54,6 @@ class ParseChainTest {
     @Test fun pagesAreSniffedWithRulesClickAndHeaders() {
         val c = chain(""""rules":[{"hosts":["page.example"],"regex":["\\.php\\?v="],"exclude":["ad\\."],"script":["document.x()"]}],"ads":["ad.example"]""")
         val r = run(c, """{"parse":1,"url":"https://page.example/1.html","header":{"User-Agent":"U"},"click":"a()"}""", "", "b()")
-        // web-play fallback reopens the page exactly as sniffed: script headers + click scripts
-        assertEquals("https://page.example/1.html", r.webPage)
-        assertEquals("U", r.webHeaders["User-Agent"])
-        assertEquals(listOf("a()", "b()", "document.x()"), r.webScripts)
         val s = sniffs.single()
         assertEquals("https://page.example/1.html", s.url); assertEquals("U", s.headers["User-Agent"]); assertEquals(listOf("a()", "b()", "document.x()"), s.scripts); assertEquals(listOf("ad.example"), s.ads)
         assertTrue(SniffRules.isVideo("https://cdn.example/x.php?v=1", s.url, s.rules)); assertEquals(false, SniffRules.isVideo("https://ad.example/ad.m3u8", s.url, s.rules)); assertEquals(false, SniffRules.isVideo("https://cdn.example/x.js", s.url, s.rules))
@@ -154,13 +150,11 @@ class ParseChainTest {
         // enriched shape already passes; Origin only joins via the 403 variants
         assertEquals("cross-site", r.headers["Sec-Fetch-Site"])
         assertEquals("empty", r.headers["Sec-Fetch-Dest"])
-        // healthy segment: no variant probing; browser-automatic headers filled, diag + web page carried
+        // healthy segment: no variant probing; browser-automatic headers filled
         segmentGate = null; requests.clear()
         val ok = run(chain(), "{\"parse\":1,\"url\":\"https://page.example/play/1\"}")
         assertEquals("https://page.example/play/1", ok.headers["Referer"])
         assertEquals("empty", ok.headers["Sec-Fetch-Dest"]); assertEquals("cors", ok.headers["Sec-Fetch-Mode"])
-        assertTrue(ok.headers["X-Idj-Diag"]!!.contains("探测通过"))
-        assertEquals("https://page.example/play/1", ok.webPage)
         assertEquals(1, requests.count { it.url.contains("seg.example") })
         // variants drop cookie/referer progressively and end with a Chrome UA shape
         val v = SegmentHeaders.variants(mapOf("User-Agent" to "UA1", "Referer" to "https://site.example/", "Cookie" to "a=b"),
@@ -170,18 +164,12 @@ class ParseChainTest {
         assertTrue(!v[2].containsKey("Referer")); assertTrue(v[3]["User-Agent"]!!.contains("Chrome"))
     }
 
-    @Test fun sniffDiagAlwaysCarriedEvenWhenProbeCannotTell() {
-        // playlist fetch fails in the probe: candidate is accepted, but the diag must still
-        // reach the player so a later 403 card shows probe outcome + in-page segment counts
-        sniff = { SniffResult("https://sniffed.example/v.m3u8", mapOf("Referer" to it.url), diag = "清单候选1·拒0·页内分片7·页内403 0") }
+    @Test fun sniffAcceptedWhenProbeCannotTell() {
+        // playlist fetch fails in the probe: candidate is still accepted with its headers
+        sniff = { SniffResult("https://sniffed.example/v.m3u8", mapOf("Referer" to it.url)) }
         val r = run(chain(), "{\"parse\":1,\"url\":\"https://page.example/play/1\"}")
-        val diag = r.headers["X-Idj-Diag"]!!
-        assertTrue(diag.contains("页内分片7") && diag.contains("页内403 0"))
-        assertEquals("https://page.example/play/1", r.webPage)
-        // direct (non-sniffed) results never offer web play
-        val direct = run(chain(), "{\"parse\":0,\"url\":\"https://v.example/a.m3u8\"}")
-        assertEquals("", direct.webPage)
-        assertTrue(direct.headers.keys.none { it.equals("x-idj-diag", true) })
+        assertEquals("https://sniffed.example/v.m3u8", r.urls.single().second)
+        assertEquals("https://page.example/play/1", r.headers["Referer"])
     }
 
     @Test fun segment403EverywhereRejectsCandidateForNodeSwitch() {
@@ -203,23 +191,17 @@ class ParseChainTest {
         assertEquals("https://good.example/v.m3u8", r.urls.single().second)
         assertEquals(listOf("https://bad.example/v.m3u8", "https://good.example/v.m3u8"), offered)
         assertEquals("https://page.example/play/1", r.headers["Referer"])
-        assertTrue(r.headers["X-Idj-Diag"]!!.contains("探测通过"))
         // no better node appears: the refused address still reaches the player (stack ladder)
         sniff = { req -> SniffResult("https://bad.example/v.m3u8", mapOf("Referer" to req.url)).also { req.verify?.invoke(it) } }
         val last = run(chain(), "{\"parse\":1,\"url\":\"https://page.example/play/1\"}")
         assertEquals("https://bad.example/v.m3u8", last.urls.single().second)
         assertEquals("cross-site", last.headers["Sec-Fetch-Site"])
-        assertTrue(last.headers["X-Idj-Diag"]!!.contains("探测分片403"))
-        assertEquals("https://page.example/play/1", last.webPage)
     }
 
-    @Test fun webParseSniffKeepsEpisodePageForWebPlay() {
-        // a type-0 browser parse sniffs the parse-service page; web play must reopen the
-        // episode's own play page with the spider headers, not the dead parse page
-        val parses = """"flags":["qq"],"parses":[{"name":"网","type":0,"url":"https://jiexi.example/?u="}]"""
-        val r = run(chain(parses), """{"parse":1,"url":"https://page.example/play/1","header":{"User-Agent":"U"}}""")
+    @Test fun webParseSniffsParseServicePage() {
+        // a type-0 browser parse sniffs `parseUrl + playPage`
+        val parses = "\"flags\":[\"qq\"],\"parses\":[{\"name\":\"网\",\"type\":0,\"url\":\"https://jiexi.example/?u=\"}]"
+        run(chain(parses), "{\"parse\":1,\"url\":\"https://page.example/play/1\",\"header\":{\"User-Agent\":\"U\"}}")
         assertEquals("https://jiexi.example/?u=https://page.example/play/1", sniffs.single().url)
-        assertEquals("https://page.example/play/1", r.webPage)
-        assertEquals("U", r.webHeaders["User-Agent"])
     }
 }
