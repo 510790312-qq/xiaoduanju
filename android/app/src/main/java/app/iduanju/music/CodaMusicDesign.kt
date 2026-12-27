@@ -1245,8 +1245,14 @@ fun CodaCoverFlowStage(
     }
 }
 
-// ==================== 右侧音量图标 + 竖向滑杆（上拉加、下拉减） ====================
+// ==================== 右侧隐藏音量手势（无图标，上下滑调音量） ====================
 
+/**
+ * Invisible right-edge strip: swipe up raises, swipe down lowers the system media
+ * volume; a transient percentage pill shows while sliding. No icon at rest.
+ * The strip is narrow and sits over the centre stage only, so lyric scrolling,
+ * scrubbing and cover taps elsewhere are untouched.
+ */
 @Composable
 fun CodaVolumeSideControl(modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
@@ -1259,9 +1265,10 @@ fun CodaVolumeSideControl(modifier: Modifier = Modifier) {
     }
 
     var volume by remember { mutableFloatStateOf(readVolume()) }
-    var expanded by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
-    var trackHeightPx by remember { mutableIntStateOf(1) }
+    var showHint by remember { mutableStateOf(false) }
+    var startVolume by remember { mutableFloatStateOf(0f) }
+    var dragAccum by remember { mutableFloatStateOf(0f) }
 
     DisposableEffect(ctx) {
         val receiver = object : BroadcastReceiver() {
@@ -1281,6 +1288,13 @@ fun CodaVolumeSideControl(modifier: Modifier = Modifier) {
         onDispose { runCatching { ctx.unregisterReceiver(receiver) } }
     }
 
+    LaunchedEffect(showHint, dragging) {
+        if (showHint && !dragging) {
+            kotlinx.coroutines.delay(1_200)
+            showHint = false
+        }
+    }
+
     fun applyVolume(frac: Float) {
         val clamped = frac.coerceIn(0f, 1f)
         volume = clamped
@@ -1288,99 +1302,70 @@ fun CodaVolumeSideControl(modifier: Modifier = Modifier) {
         runCatching { am?.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0) }
     }
 
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    Box(
+        modifier = modifier
+            .width(44.dp)
+            .fillMaxHeight()
+            .pointerInput(maxVol) {
+                // ~320dp of travel spans the full volume range.
+                val rangePx = 320.dp.toPx()
+                detectVerticalDragGestures(
+                    onDragStart = {
+                        dragging = true
+                        showHint = true
+                        startVolume = readVolume()
+                        volume = startVolume
+                        dragAccum = 0f
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        dragAccum += dragAmount
+                        applyVolume(startVolume - dragAccum / rangePx)
+                    },
+                    onDragEnd = { dragging = false },
+                    onDragCancel = { dragging = false },
+                )
+            },
+        contentAlignment = Alignment.CenterEnd,
     ) {
-        if (expanded) {
+        if (showHint) {
             Column(
                 modifier = Modifier
+                    .padding(end = 10.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    .background(Color.Black.copy(alpha = 0.45f))
-                    .padding(vertical = 14.dp, horizontal = 10.dp),
+                    .background(Color.Black.copy(alpha = 0.5f))
+                    .padding(vertical = 12.dp, horizontal = 9.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                    contentDescription = "增大音量",
-                    tint = Color.White.copy(alpha = 0.75f),
-                    modifier = Modifier.size(16.dp).clickable { applyVolume(volume + 1f / maxVol) },
+                    imageVector = when {
+                        volume <= 0.01f -> Icons.AutoMirrored.Rounded.VolumeMute
+                        volume < 0.5f -> Icons.AutoMirrored.Rounded.VolumeDown
+                        else -> Icons.AutoMirrored.Rounded.VolumeUp
+                    },
+                    contentDescription = "音量",
+                    tint = Color.White.copy(alpha = 0.9f),
+                    modifier = Modifier.size(18.dp),
                 )
                 Box(
-                    modifier = Modifier
-                        .width(28.dp)
-                        .height(170.dp)
-                        .onSizeChanged { if (it.height > 0) trackHeightPx = it.height }
-                        .pointerInput(maxVol) {
-                            detectTapGestures { offset ->
-                                applyVolume(1f - offset.y / trackHeightPx.toFloat())
-                            }
-                        }
-                        .pointerInput(maxVol) {
-                            detectVerticalDragGestures(
-                                onDragStart = { offset ->
-                                    dragging = true
-                                    applyVolume(1f - offset.y / trackHeightPx.toFloat())
-                                },
-                                onVerticalDrag = { change, _ ->
-                                    change.consume()
-                                    applyVolume(1f - change.position.y / trackHeightPx.toFloat())
-                                },
-                                onDragEnd = { dragging = false },
-                                onDragCancel = { dragging = false },
-                            )
-                        },
-                    contentAlignment = Alignment.BottomCenter,
+                    Modifier
+                        .width(6.dp)
+                        .height(110.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.22f)),
                 ) {
                     Box(
                         Modifier
-                            .width(if (dragging) 9.dp else 6.dp)
-                            .fillMaxHeight()
+                            .fillMaxWidth()
+                            .fillMaxHeight(volume.coerceIn(0f, 1f))
+                            .align(Alignment.BottomCenter)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.22f)),
-                    ) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .fillMaxHeight(volume.coerceIn(0f, 1f))
-                                .align(Alignment.BottomCenter)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = if (dragging) 1f else 0.9f)),
-                        )
-                    }
+                            .background(Color.White.copy(alpha = 0.95f)),
+                    )
                 }
-                Icon(
-                    imageVector = if (volume <= 0.01f) Icons.AutoMirrored.Rounded.VolumeMute else Icons.AutoMirrored.Rounded.VolumeDown,
-                    contentDescription = "减小音量",
-                    tint = Color.White.copy(alpha = 0.75f),
-                    modifier = Modifier.size(16.dp).clickable { applyVolume(volume - 1f / maxVol) },
-                )
-                Text("${(volume * 100).roundToInt()}%", color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp)
+                Text("${(volume * 100).roundToInt()}%", color = Color.White.copy(alpha = 0.9f), fontSize = 11.sp)
             }
-        }
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = if (expanded) 0.28f else 0.14f))
-                .clickable {
-                    if (!expanded) volume = readVolume()
-                    expanded = !expanded
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = when {
-                    volume <= 0.01f -> Icons.AutoMirrored.Rounded.VolumeMute
-                    volume < 0.5f -> Icons.AutoMirrored.Rounded.VolumeDown
-                    else -> Icons.AutoMirrored.Rounded.VolumeUp
-                },
-                contentDescription = "音量",
-                tint = Color.White.copy(alpha = 0.9f),
-                modifier = Modifier.size(20.dp),
-            )
         }
     }
 }

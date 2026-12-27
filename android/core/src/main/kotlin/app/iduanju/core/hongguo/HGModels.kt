@@ -165,6 +165,8 @@ data class HGStream(
     val webPage: String = "",
     /** Config ad hosts for blocking ads/popups in web play. */
     val webAds: List<String> = emptyList(),
+    val webHeaders: Map<String, String> = emptyMap(),
+    val webScripts: List<String> = emptyList(),
 ) {
     val id: String get() = streamId
 }

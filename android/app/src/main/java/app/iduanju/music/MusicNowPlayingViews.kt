@@ -930,12 +930,10 @@ fun MusicNowPlayingOverlay(
                                             modifier = Modifier.size(22.dp),
                                         )
                                     }
-                                    IconButton(
-                                        onClick = {
-                                            portraitPanel = if (portraitPanel == NowPlayingPortraitPanel.QUEUE) {
-                                                NowPlayingPortraitPanel.ARTWORK
-                                            } else NowPlayingPortraitPanel.QUEUE
-                                        },
+                                    // 歌词模式播放列表只在右下音译旁（build170 定版），顶栏不重复；
+                                    // 队列模式保留此钮作切回封面。封面模式在喜欢旁，不受影响。
+                                    if (portraitPanel == NowPlayingPortraitPanel.QUEUE) IconButton(
+                                        onClick = { portraitPanel = NowPlayingPortraitPanel.ARTWORK },
                                         modifier = Modifier.size(36.dp),
                                     ) {
                                         Icon(
@@ -1008,9 +1006,9 @@ fun MusicNowPlayingOverlay(
                                         )
                                     }
                                 }
-                                // 右侧音量图标：点击弹出竖向滑杆（上拉加、下拉减）
+                                // 右侧隐藏音量手势：无图标，右侧窄区上下滑调音量
                                 CodaVolumeSideControl(
-                                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 10.dp),
+                                    modifier = Modifier.align(Alignment.CenterEnd),
                                 )
                             }
 

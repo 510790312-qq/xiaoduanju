@@ -135,6 +135,10 @@ data class ParsedVideo(
     val webPage: String = "",
     /** Config ad hosts, reused to block ads/popups in web play. */
     val webAds: List<String> = emptyList(),
+    /** Script headers for loading the play page itself (segment headers must not be reused there). */
+    val webHeaders: Map<String, String> = emptyMap(),
+    /** Config click scripts the sniffer ran on the play page; web play runs them too. */
+    val webScripts: List<String> = emptyList(),
 )
 
 
@@ -331,7 +335,7 @@ class ParseChain(
         val note = synchronized(probeNotes) { probeNotes[s.url] } ?: if (wasRejected) "探测分片403" else "未探测"
         val diag = listOf(note, s.diag).filter { it.isNotEmpty() }.joinToString("·")
         val out = chosen + ("X-Idj-Diag" to diag)
-        return ParsedVideo(listOf("" to s.url), out, via, webPage = url, webAds = config.ads)
+        return ParsedVideo(listOf("" to s.url), out, via, webPage = url, webAds = config.ads, webHeaders = headers, webScripts = scripts.distinct())
     }
 
     /**

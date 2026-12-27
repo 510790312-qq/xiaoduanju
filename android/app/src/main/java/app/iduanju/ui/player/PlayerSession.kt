@@ -45,7 +45,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Sniffed play page opened in a real WebView when native playback is refused (403 ladder exhausted). */
-data class WebPlayRequest(val url: String, val headers: Map<String, String>, val ads: List<String>, val epIndex: Int, val vid: String)
+data class WebPlayRequest(val url: String, val headers: Map<String, String>, val ads: List<String>, val epIndex: Int, val vid: String, val webHeaders: Map<String, String> = emptyMap(), val webScripts: List<String> = emptyList())
 
 /** A resolved video queue whose owner manages chapter loading and the player lifetime. */
 class VideoQueueSession(val player: ExoPlayer, val detail: HGSeriesDetail, val index: Int,
@@ -1027,7 +1027,7 @@ class PlayerSession internal constructor(
         recordProgress(force = true)
         player.pause()
         hint = null
-        webPlay = WebPlayRequest(p.webPage, p.headers, p.webAds, epIndex, episode?.vid.orEmpty())
+        webPlay = WebPlayRequest(p.webPage, p.headers, p.webAds, epIndex, episode?.vid.orEmpty(), p.webHeaders, p.webScripts)
     }
 
     /** Leave web play back to the error card (重试原生 / 网页播放 / 选集 context kept). */

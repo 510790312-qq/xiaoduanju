@@ -81,6 +81,7 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
     var customCallback by remember(req) { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     var progress by remember(req) { mutableIntStateOf(0) }
     var pageError by remember(req) { mutableStateOf<String?>(null) }
+    var webStatus by remember(req) { mutableStateOf("加载中") }
     var webView by remember(req) { mutableStateOf<WebView?>(null) }
     var forcedLandscape by remember(req) { mutableStateOf(false) }
 
@@ -148,8 +149,8 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                             domStorageEnabled = true
                             mediaPlaybackRequiresUserGesture = false
                             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                            loadWithOverviewMode = true
-                            useWideViewPort = true
+                            loadWithOverviewMode = false
+                            useWideViewPort = false
                             builtInZoomControls = false
                             displayZoomControls = false
                             allowFileAccess = false
@@ -157,14 +158,16 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                             javaScriptCanOpenWindowsAutomatically = false
                             setSupportMultipleWindows(false)
                             cacheMode = WebSettings.LOAD_DEFAULT
-                            userAgentString = req.headers.entries.firstOrNull { it.key.equals("user-agent", true) }?.value
+                            userAgentString = (req.webHeaders.entries.firstOrNull { it.key.equals("user-agent", true) } ?: req.headers.entries.firstOrNull { it.key.equals("user-agent", true) })?.value
                                 ?: "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
                         }
                         val cm = CookieManager.getInstance()
                         cm.setAcceptCookie(true)
                         cm.setAcceptThirdPartyCookies(this, true)
-                        req.headers.entries.firstOrNull { it.key.equals("cookie", true) }?.value
-                            ?.split(';')?.forEach { cm.setCookie(req.url, it.trim()) }
+                        listOf(req.webHeaders, req.headers).forEach { hs ->
+                            hs.entries.firstOrNull { it.key.equals("cookie", true) }?.value
+                                ?.split(';')?.forEach { cm.setCookie(req.url, it.trim()) }
+                        }
                         webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(view: WebView?, newProgress: Int) { progress = newProgress }
                             override fun onShowCustomView(view: View, callback: CustomViewCallback) {
@@ -188,8 +191,11 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                         webViewClient = object : WebViewClient() {
                             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                                 val host = request.url.host.orEmpty().lowercase()
-                                // Same ad rules as sniffing; media/data/blob requests pass untouched.
-                                return if (host.isNotEmpty() && SniffRules.isAd(host, req.ads)) {
+                                val dest = request.requestHeaders.entries.firstOrNull { it.key.equals("sec-fetch-dest", true) }?.value
+                                val pageHost = runCatching { java.net.URI(req.url).host.orEmpty().lowercase() }.getOrDefault("")
+                                // Config ad rules plus cross-origin ad frames; media/data/blob pass untouched.
+                                return if (host.isNotEmpty() && (SniffRules.isAd(host, req.ads) ||
+                                        (dest == "iframe" && pageHost.isNotEmpty() && host != pageHost && !host.endsWith(".$pageHost")))) {
                                     WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                                 } else null
                             }
@@ -199,13 +205,26 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                             }
                             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) { pageError = null }
                             override fun onPageFinished(view: WebView, url: String) {
-                                // Autoplay with sound (gesture requirement is off); retry as the
-                                // site player builds its media element. A tap on the page still works.
-                                val play = "document.querySelectorAll('video').forEach(function(v){" +
-                                    "try{v.muted=false;v.volume=1;var p=v.play();if(p&&p.catch)p.catch(function(){})}catch(e){}})"
-                                view.evaluateJavascript(play, null)
-                                view.postDelayed({ if (webView === view) view.evaluateJavascript(play, null) }, 1_500)
-                                view.postDelayed({ if (webView === view) view.evaluateJavascript(play, null) }, 4_000)
+                                if (url == "about:blank") return
+                                // Same click scripts the sniffer ran, then the helper: hide in-page
+                                // ad banners/announcement overlays (config host rules cannot see
+                                // same-page DOM ads), scroll the player into view and autoplay
+                                // with sound, retrying while the site player builds itself.
+                                req.webScripts.forEachIndexed { i, s ->
+                                    view.postDelayed({ if (webView === view) view.evaluateJavascript(s, null) }, 300L * i)
+                                }
+                                listOf(400L, 1_500L, 3_000L, 5_000L, 8_000L, 12_000L).forEach { delay ->
+                                    view.postDelayed({
+                                        if (webView === view) view.evaluateJavascript(WEB_PLAY_HELPER) { r ->
+                                            webStatus = when {
+                                                r?.contains("playing") == true -> "播放中"
+                                                r?.contains("paused") == true -> "已暂停，点页面播放"
+                                                r?.contains("error") == true -> "页面播放器报错"
+                                                else -> "加载中"
+                                            }
+                                        }
+                                    }, delay)
+                                }
                             }
                             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                                 if (request.isForMainFrame) pageError = "网页加载失败（${error.errorCode}），可刷新或返回重试原生"
@@ -216,7 +235,10 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                                 return true
                             }
                         }
-                        loadUrl(req.url)
+                        loadUrl(req.url, req.webHeaders.filterKeys {
+                            !it.equals("user-agent", true) && !it.equals("cookie", true) &&
+                                !it.startsWith("sec-", true) && !it.equals("x-idj-diag", true)
+                        })
                     }
                 },
                 modifier = Modifier.fillMaxSize().padding(top = if (customView == null) 52.dp else 0.dp),
@@ -239,7 +261,7 @@ internal fun WebPlayOverlay(session: PlayerSession, ui: PlayerUi, activity: Acti
                 WebPill("返回") { session.closeWebPlay() }
                 Column(Modifier.weight(1f)) {
                     Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("网页播放", color = IdjDarkColors.accent, fontSize = 11.sp, maxLines = 1)
+                    Text("网页播放 · $webStatus", color = IdjDarkColors.accent, fontSize = 11.sp, maxLines = 1)
                 }
                 WebPill("刷新") { pageError = null; webView?.reload() }
                 WebPill(if (landscape) "竖屏" else "横屏") { setLandscape(activity, ui, !landscape) }
@@ -318,3 +340,50 @@ private fun WebPill(text: String, onClick: () -> Unit) {
         Text(text, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
+
+/**
+ * In-page helper for web play: config ad-host rules cannot hide same-page DOM banners,
+ * announcement modals or app-download bars, and the player can sit below the fold behind
+ * them. Hide fixed bottom banners and full-screen overlays without a video, close
+ * announcement dialogs, scroll the player into view, click its play affordance and play
+ * unmuted. Returns playing/paused/error/none for the chrome status line.
+ */
+private const val WEB_PLAY_HELPER = """
+(function(){
+  try{
+    var vw=window.innerWidth, vh=window.innerHeight;
+    document.querySelectorAll('iframe').forEach(function(f){
+      try{ var s=f.src||''; if(s && s.indexOf(location.host)<0) f.style.display='none'; }catch(e){}
+    });
+    document.querySelectorAll('body *').forEach(function(el){
+      try{
+        if(el.querySelector && el.querySelector('video')) return;
+        var cs=getComputedStyle(el); if(cs.position!=='fixed') return;
+        var r=el.getBoundingClientRect(); if(r.width<vw*0.6||r.height<24) return;
+        var bottomBanner=r.bottom>vh-8 && r.height<vh*0.35;
+        var fullOverlay=r.width>vw*0.85 && r.height>vh*0.6;
+        if(bottomBanner){ el.style.display='none'; return; }
+        if(fullOverlay){
+          var btn=el.querySelector('button,[class*=close],[aria-label*=关闭]');
+          if(btn) btn.click();
+          el.style.display='none';
+        }
+      }catch(e){}
+    });
+    var player=document.querySelector('.video-player,.art-video-player,video');
+    if(player){ try{ player.scrollIntoView({block:'start'}); }catch(e){} }
+    var v=document.querySelector('video');
+    if(!v){
+      var playBtn=document.querySelector('.art-state,.art-play,[class*=play-btn],[class*=playBtn]');
+      if(playBtn) playBtn.click();
+      var err=document.getElementById('player-error-overlay');
+      if(err && getComputedStyle(err).display!=='none') return 'error';
+      return 'none';
+    }
+    try{ v.muted=false; v.volume=1; var p=v.play(); if(p&&p.catch)p.catch(function(){}); }catch(e){}
+    var err2=document.getElementById('player-error-overlay');
+    if(err2 && getComputedStyle(err2).display!=='none' && v.paused) return 'error';
+    return v.paused ? 'paused' : 'playing';
+  }catch(e){ return 'none'; }
+})()
+"""

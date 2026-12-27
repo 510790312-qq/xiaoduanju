@@ -53,7 +53,11 @@ class ParseChainTest {
 
     @Test fun pagesAreSniffedWithRulesClickAndHeaders() {
         val c = chain(""""rules":[{"hosts":["page.example"],"regex":["\\.php\\?v="],"exclude":["ad\\."],"script":["document.x()"]}],"ads":["ad.example"]""")
-        run(c, """{"parse":1,"url":"https://page.example/1.html","header":{"User-Agent":"U"},"click":"a()"}""", "", "b()")
+        val r = run(c, """{"parse":1,"url":"https://page.example/1.html","header":{"User-Agent":"U"},"click":"a()"}""", "", "b()")
+        // web-play fallback reopens the page exactly as sniffed: script headers + click scripts
+        assertEquals("https://page.example/1.html", r.webPage)
+        assertEquals("U", r.webHeaders["User-Agent"])
+        assertEquals(listOf("a()", "b()", "document.x()"), r.webScripts)
         val s = sniffs.single()
         assertEquals("https://page.example/1.html", s.url); assertEquals("U", s.headers["User-Agent"]); assertEquals(listOf("a()", "b()", "document.x()"), s.scripts); assertEquals(listOf("ad.example"), s.ads)
         assertTrue(SniffRules.isVideo("https://cdn.example/x.php?v=1", s.url, s.rules)); assertEquals(false, SniffRules.isVideo("https://ad.example/ad.m3u8", s.url, s.rules)); assertEquals(false, SniffRules.isVideo("https://cdn.example/x.js", s.url, s.rules))
