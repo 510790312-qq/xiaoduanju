@@ -146,6 +146,7 @@ internal fun BoxScope.PanelHost(
                         PlayerPanel.Danmaku -> DanmakuSettingsSheet(pc = IdjDarkColors, onDismiss = { ui.panel = null }, onReset = { session.hint = "弹幕设置已重置" })
                         PlayerPanel.Channels -> ChannelList(session, Modifier.fillMaxWidth().weight(1f, fill = false)) { session.select(it) }
                         PlayerPanel.Guide -> GuidePanel(session, Modifier.fillMaxWidth().weight(1f, fill = false)) { ui.panel = null }
+                        PlayerPanel.Download -> DownloadPanel(session)
                         null -> Unit
                     }
                 }
@@ -156,7 +157,7 @@ internal fun BoxScope.PanelHost(
 
 private fun panelName(p: PlayerPanel?): String = when (p) {
     PlayerPanel.Episodes -> "选集"; PlayerPanel.Speed -> "倍速"; PlayerPanel.Quality -> "画质"; PlayerPanel.Tracks -> "音轨字幕"; PlayerPanel.Translate -> "字幕 / 声音翻译"
-    PlayerPanel.More -> "更多设置"; PlayerPanel.Danmaku -> "弹幕设置"; PlayerPanel.Channels -> "频道"; PlayerPanel.Guide -> "节目单"; null -> ""
+    PlayerPanel.More -> "更多设置"; PlayerPanel.Danmaku -> "弹幕设置"; PlayerPanel.Channels -> "频道"; PlayerPanel.Guide -> "节目单"; PlayerPanel.Download -> "下载"; null -> ""
 }
 
 @Composable

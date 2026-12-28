@@ -194,6 +194,8 @@ class PlayerSession internal constructor(
     var quality by mutableStateOf<String?>(null)
         private set
     private var playable: Playable? = null
+    /** The resolved stream of the current episode, for the download entry (read-only; playback untouched). */
+    val currentPlayable: Playable? get() = playable
 
     // ── state shown by the chrome ───────────────────────────────────────────────────────────────────────
 

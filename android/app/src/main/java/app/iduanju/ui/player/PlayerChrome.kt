@@ -119,6 +119,18 @@ internal fun TopBar(
                 Spacer(Modifier.width(12.dp))
             } else Spacer(Modifier.weight(1f))
             Row(horizontalArrangement = Arrangement.spacedBy(if (dims.tablet) 10.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (!session.live) {
+                    val downloadTasks by app.iduanju.download.VideoDownloadManager.tasks.collectAsState()
+                    val downloading = downloadTasks.any {
+                        it.state == app.iduanju.download.VideoDownloadState.DOWNLOADING ||
+                            it.state == app.iduanju.download.VideoDownloadState.REMUXING ||
+                            it.state == app.iduanju.download.VideoDownloadState.QUEUED
+                    }
+                    CircleBtn(Icons.Filled.Download, "下载本集", enabled, dims.button, dims.buttonIcon,
+                        tint = if (downloading || ui.panel == PlayerPanel.Download) pc.accent else Color.White) {
+                        ui.toggle(PlayerPanel.Download)
+                    }
+                }
                 CircleBtn(Icons.Filled.PictureInPictureAlt, "画中画", enabled, dims.button, dims.buttonIcon, onClick = onPip)
                 if (!session.queued) {
                     if (session.channelList) {
@@ -419,6 +431,16 @@ private fun VodControls(session: PlayerSession, ui: PlayerUi, translate: Transla
         LandChip(Icons.Filled.HighQuality, "画质", quality, ui.panel == PlayerPanel.Quality, enabled) { ui.toggle(PlayerPanel.Quality) }
         LandChip(Icons.Filled.Subtitles, "弹幕", if (dm) (if (ui.danmaku) "开" else "关") else null, dm && ui.danmaku, enabled && dm) { danmaku() }
         LandChip(Icons.Filled.ClosedCaption, "音轨字幕", null, ui.panel == PlayerPanel.Tracks, enabled) { ui.toggle(PlayerPanel.Tracks) }
+        val downloadTasks by app.iduanju.download.VideoDownloadManager.tasks.collectAsState()
+        val activeDownload = downloadTasks.firstOrNull {
+            it.state == app.iduanju.download.VideoDownloadState.DOWNLOADING ||
+                it.state == app.iduanju.download.VideoDownloadState.REMUXING
+        }
+        LandChip(
+            Icons.Filled.Download, "下载",
+            activeDownload?.let { "${(it.progress * 100).toInt()}%" },
+            ui.panel == PlayerPanel.Download || activeDownload != null, enabled,
+        ) { ui.toggle(PlayerPanel.Download) }
     }
 }
 
