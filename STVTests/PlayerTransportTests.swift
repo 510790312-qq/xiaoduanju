@@ -1392,6 +1392,31 @@ import QuartzCore
         XCTAssertEqual(foldedResolved.height, 678, accuracy: 0.5)
         XCTAssertLessThan(foldedResolved.height, 740)
     }
+
+    func testStreamRequiresMPVDoesNotMisclassifyAVC1HVC1OrByteVC1() {
+        func stream(_ codec: String) -> HGStream {
+            HGStream(streamId: codec, quality: "1080P", url: "https://example.com/v.mp4", key: "", codec: codec, kind: .mp4Cenc)
+        }
+        // Standard H.264 / HEVC codecs containing "vc1" must stay on AVPlayer so native PiP works.
+        for codec in ["bytevc1", "avc1", "avc1.640028", "hvc1", "hvc1.1.6.L120.90", "hevc", "h264"] {
+            XCTAssertFalse(
+                PlayerEngineSettings.streamRequiresMPV(stream(codec), container: .mp4),
+                "\(codec) must not be routed to MPV"
+            )
+            XCTAssertEqual(
+                PlayerEngineSettings.order(.mp4, preferred: .auto, stream: stream(codec)).first,
+                .avplayer,
+                "\(codec) should prefer AVPlayer in auto mode"
+            )
+        }
+        // Genuine VC-1 and other unsupported codecs still route to MPV.
+        for codec in ["vc1", "vc-1", "wvc1", "vp9", "vp09.00.10.08", "wmv3", "mpeg2video"] {
+            XCTAssertTrue(
+                PlayerEngineSettings.streamRequiresMPV(stream(codec), container: .mp4),
+                "\(codec) should still route to MPV"
+            )
+        }
+    }
 }
 
 @MainActor private final class TestPlayerEngine: PlayerEngine {
