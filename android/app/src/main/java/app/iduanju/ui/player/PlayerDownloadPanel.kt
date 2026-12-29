@@ -88,13 +88,7 @@ internal fun DownloadPanel(session: PlayerSession) {
         session.hint = message
     }
 
-    // Android 9 and below need storage permission for the public Downloads folder;
     // Android 13+ needs notification permission for progress/completion notices (optional).
-    val storageLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) startDownload() else session.hint = "需要存储权限才能保存到 Downloads/X短剧"
-    }
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { }
@@ -105,14 +99,7 @@ internal fun DownloadPanel(session: PlayerSession) {
         ) {
             notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        if (Build.VERSION.SDK_INT < 29 &&
-            ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            storageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        } else {
-            startDownload()
-        }
+        startDownload()
     }
 
     PanelTitle("下载", "MP4 · Downloads/X短剧")

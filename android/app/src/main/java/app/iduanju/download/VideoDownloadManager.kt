@@ -1069,13 +1069,10 @@ object VideoDownloadManager {
             }
             return name to uri.toString()
         }
-        // Android 9 and below: public Downloads folder + media scan (WRITE_EXTERNAL_STORAGE granted in UI).
-        @Suppress("DEPRECATION")
-        val dir = File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            "X短剧",
-        )
-        if (!dir.exists() && !dir.mkdirs()) throw DownloadFailed("保存失败：无法创建 Downloads/X短剧 文件夹")
+        // Android 9 and below: app-specific Downloads folder, no storage permission needed.
+        val base = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: ctx.filesDir
+        val dir = File(base, "X短剧")
+        if (!dir.exists() && !dir.mkdirs()) throw DownloadFailed("保存失败：无法创建下载文件夹")
         val existing = dir.list()?.toSet().orEmpty()
         val name = dedupeFileName(task.fileName, existing)
         val dest = File(dir, name)

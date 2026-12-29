@@ -16,9 +16,8 @@
     <!-- 原声识别: system AudioPlaybackCapture needs RECORD_AUDIO + a mediaProjection foreground service -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
-    <!-- 视频下载前台服务（dataSync）与 Android 9 及以下保存到公共 Downloads -->
+    <!-- 视频下载前台服务（dataSync）；保存走 MediaStore（Android 10+）/应用目录（更早），不申请存储权限 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 检查更新: hand the downloaded APK to the system installer -->
