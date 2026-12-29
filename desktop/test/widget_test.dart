@@ -144,6 +144,11 @@ void main() {
       final status = await core.invoke('core.status') as Map<String, dynamic>;
       expect(status['appVersion'], expectedVersion);
       expect(status['pluginCount'], 0); // Clean zero-builtin shell!
+      const legacy = '{"plugins":[],"cms":[{"name":"legacy"}]}';
+      final file = File('${tmp.path}/subscription.json')..writeAsStringSync(legacy);
+      final cmsError = throwsA(isA<RpcException>().having((e) => e.message, 'message', contains('CMS')));
+      await expectLater(core.invoke('plugin.install_file', {'path': file.path}), cmsError);
+      await expectLater(core.invoke('plugin.install_text', {'text': legacy, 'originUrl': 'paste'}), cmsError);
     } finally {
       tmp.deleteSync(recursive: true);
     }

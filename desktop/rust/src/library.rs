@@ -62,6 +62,11 @@ pub struct PersistedState {
     pub history: Vec<WatchProgress>,
     #[serde(default)]
     pub favorites: Vec<FavoriteMedia>,
+    /// Raw portable IDs, so a later push without a remote archive still carries iOS deletions.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin_history_deletions: BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin_favorite_deletions: BTreeMap<String, i64>,
     #[serde(default)]
     pub music_favorites: Vec<MusicTrack>,
     #[serde(default)]
@@ -98,6 +103,8 @@ impl Default for PersistedState {
             tvbox_configs: Vec::new(),
             history: Vec::new(),
             favorites: Vec::new(),
+            plugin_history_deletions: BTreeMap::new(),
+            plugin_favorite_deletions: BTreeMap::new(),
             music_favorites: Vec::new(),
             music_local_playlists: Vec::new(),
             deleted_music_playlists: BTreeMap::new(),
@@ -932,6 +939,18 @@ impl LibraryStore {
                         true,
                     );
                 }
+                export_plugin_deletions(
+                    pobj,
+                    "progress",
+                    "progressMeta",
+                    &self.state.plugin_history_deletions,
+                );
+                export_plugin_deletions(
+                    pobj,
+                    "favorites",
+                    "favoritesMeta",
+                    &self.state.plugin_favorite_deletions,
+                );
                 pobj.insert("novelShelf".into(), json!(portable_novels));
                 write_portable(pobj, fragment, tombstones);
                 if !portable_accounts.is_empty() {
@@ -1048,6 +1067,10 @@ impl LibraryStore {
                     self.state.account_profiles.entry(pid.clone()).or_insert(prof);
                 }
             }
+            let deleted = merge_plugin_deletions(
+                &mut self.state.plugin_history_deletions,
+                &portable["progressMeta"]["deleted"],
+            );
             if let Some(arr) = portable.get("progress").and_then(|v| v.as_array()) {
                 for item in arr {
                     let raw_sid = item.get("sid").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -1056,6 +1079,9 @@ impl LibraryStore {
                     }
                     let (sid, plugin_id) = normalize_desktop_sid(&raw_sid, "");
                     let updated = item.get("updatedAtMs").and_then(|v| v.as_i64()).unwrap_or(0);
+                    if deleted.get(&sid).is_some_and(|ts| updated <= *ts) {
+                        continue;
+                    }
                     let entry = WatchProgress {
                         sid: sid.clone(),
                         plugin_id,
@@ -1093,9 +1119,9 @@ impl LibraryStore {
                     }
                 }
             }
-            if let Some(meta) = portable.get("progressMeta").and_then(|v| v.as_object()) {
+            {
+                let meta = &portable["progressMeta"];
                 let cleared_at = meta.get("clearedAt").and_then(|v| v.as_i64()).unwrap_or(0);
-                let deleted = parse_portable_tombstone_map(meta.get("deleted"));
                 if cleared_at > 0 || !deleted.is_empty() {
                     self.state.history.retain(|h| {
                         let del_ts = deleted.get(&h.sid).copied().unwrap_or(0).max(cleared_at);
@@ -1108,6 +1134,11 @@ impl LibraryStore {
                 .history
                 .sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
 
+            let deleted = merge_plugin_deletions(
+                &mut self.state.plugin_favorite_deletions,
+                &portable["favoritesMeta"]["deleted"],
+            );
+            let added = parse_portable_tombstone_map(portable["favoritesMeta"].get("added"));
             if let Some(arr) = portable.get("favorites").and_then(|v| v.as_array()) {
                 for item in arr {
                     let raw_sid = item.get("sid").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -1115,6 +1146,13 @@ impl LibraryStore {
                         continue;
                     }
                     let (sid, plugin_id) = normalize_desktop_sid(&raw_sid, "");
+                    let updated = item["updatedAtMs"]
+                        .as_i64()
+                        .unwrap_or(0)
+                        .max(added.get(&sid).copied().unwrap_or(0));
+                    if deleted.get(&sid).is_some_and(|ts| updated <= *ts) {
+                        continue;
+                    }
                     let incoming = FavoriteMedia {
                         sid: sid.clone(),
                         plugin_id,
@@ -1128,7 +1166,7 @@ impl LibraryStore {
                             .and_then(|v| v.as_str())
                             .unwrap_or("")
                             .to_string(),
-                        updated_at_ms: item.get("updatedAtMs").and_then(|v| v.as_i64()).unwrap_or(0),
+                        updated_at_ms: updated,
                     };
                     if let Some(ex) = self.state.favorites.iter_mut().find(|f| f.sid == sid) {
                         merge_favorite_media(ex, incoming);
@@ -1138,10 +1176,9 @@ impl LibraryStore {
                     }
                 }
             }
-            if let Some(meta) = portable.get("favoritesMeta").and_then(|v| v.as_object()) {
+            {
+                let meta = &portable["favoritesMeta"];
                 let cleared_at = meta.get("clearedAt").and_then(|v| v.as_i64()).unwrap_or(0);
-                let added = parse_portable_tombstone_map(meta.get("added"));
-                let deleted = parse_portable_tombstone_map(meta.get("deleted"));
                 if cleared_at > 0 || !deleted.is_empty() {
                     self.state.favorites.retain(|f| {
                         let add_ts = f.updated_at_ms.max(added.get(&f.sid).copied().unwrap_or(0));
@@ -2075,6 +2112,66 @@ fn collect_remote_sid_context(
         corrupted_favs,
         has_hg_plugin && !has_hg_bare,
     )
+}
+
+// A desktop can pull an iOS cleanup and then encounter an older archive on a later round.
+// Keep original timestamps: a genuine new favorite or playback must still win.
+fn merge_plugin_deletions(local: &mut BTreeMap<String, i64>, incoming: &Value) -> HashMap<String, i64> {
+    let mut effective = parse_portable_tombstone_map(Some(incoming));
+    for (sid, ts) in parse_raw_ts_map(Some(incoming)) {
+        if ts > 0 && sid.starts_with("plugin:") && is_valid_portable_sid(&sid) {
+            let saved = local.entry(sid).or_default();
+            *saved = (*saved).max(ts);
+        }
+    }
+    for (sid, &ts) in local.iter() {
+        let entry = effective.entry(normalize_desktop_sid(sid, "").0).or_default();
+        *entry = (*entry).max(ts);
+    }
+    effective
+}
+
+fn export_plugin_deletions(
+    portable: &mut serde_json::Map<String, Value>,
+    collection: &str,
+    key: &str,
+    local: &BTreeMap<String, i64>,
+) {
+    let mut meta = portable.get(key).cloned().unwrap_or(Value::Null);
+    let mut saved = local.clone();
+    let effective = merge_plugin_deletions(&mut saved, &meta["deleted"]);
+    if saved.is_empty() {
+        return;
+    }
+    if let Some(rows) = portable.get_mut(collection).and_then(Value::as_array_mut) {
+        rows.retain(|row| {
+            let sid = normalize_desktop_sid(row["sid"].as_str().unwrap_or_default(), "").0;
+            effective
+                .get(&sid)
+                .is_none_or(|ts| row["updatedAtMs"].as_i64().unwrap_or(0) > *ts)
+        });
+    }
+    if !meta.is_object() {
+        meta = json!({});
+    }
+    if !meta["clearedAt"].is_i64() {
+        meta["clearedAt"] = json!(0);
+    }
+    if !meta["deleted"].is_object() {
+        meta["deleted"] = json!({});
+    }
+    if collection == "favorites" && !meta["added"].is_object() {
+        meta["added"] = json!({});
+    }
+    for (sid, ts) in saved {
+        meta["deleted"][&sid] = json!(ts);
+        if let Some(added) = meta["added"].as_object_mut() {
+            if added.get(&sid).and_then(Value::as_i64).unwrap_or(0) <= ts {
+                added.remove(&sid);
+            }
+        }
+    }
+    portable.insert(key.to_string(), meta);
 }
 
 fn record_portable_deleted_tombstones(

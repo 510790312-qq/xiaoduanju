@@ -744,13 +744,14 @@ impl CoreEngine {
             "plugin.install_text" => {
                 let text = str_p("text");
                 let origin = p.get("originUrl").and_then(|v| v.as_str()).map(|s| s.to_string());
-                self.install_plugin_archive_text(&text, origin)
+                self.install_local_plugin_text(&text, origin).await
             }
             "plugin.install_file" => {
                 let path = PathBuf::from(str_p("path"));
                 let text = std::fs::read_to_string(&path)
                     .map_err(|e| ("E_IO".into(), format!("读取插件文件失败：{}", e)))?;
-                self.install_plugin_archive_text(&text, Some(path.to_string_lossy().into_owned()))
+                self.install_local_plugin_text(&text, Some(path.to_string_lossy().into_owned()))
+                    .await
             }
             "plugin.install_url" => {
                 let url_str = str_p("url");

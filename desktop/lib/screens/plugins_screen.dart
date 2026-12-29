@@ -31,6 +31,9 @@ class PluginsScreen extends StatefulWidget {
 }
 
 class _PluginsScreenState extends State<PluginsScreen> {
+  static const _historyPreviewCount = 12;
+  bool _historyExpanded = false;
+
   final _wdUrlCtrl = TextEditingController();
   final _wdUserCtrl = TextEditingController();
   final _wdPassCtrl = TextEditingController();
@@ -88,6 +91,12 @@ class _PluginsScreenState extends State<PluginsScreen> {
   }
 
   @override
+  void didUpdateWidget(covariant PluginsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.ctrl.history.length <= _historyPreviewCount) _historyExpanded = false;
+  }
+
+  @override
   void dispose() {
     _wdUrlCtrl.dispose();
     _wdUserCtrl.dispose();
@@ -104,7 +113,7 @@ class _PluginsScreenState extends State<PluginsScreen> {
   Future<void> _pickPluginFile() async {
     final res = await FilePicker.platform.pickFiles(
       type: Platform.isMacOS ? FileType.any : FileType.custom,
-      allowedExtensions: Platform.isMacOS ? null : ['idjplugin', 'idjbackup', 'json', 'js', 'm3u', 'm3u8'],
+      allowedExtensions: Platform.isMacOS ? null : ['idjplugin', 'idjbackup', 'json', 'txt', 'js', 'm3u', 'm3u8'],
     );
     final path = res?.files.single.path;
     if (path != null) await widget.ctrl.handleDroppedFile(path);
@@ -235,15 +244,29 @@ class _PluginsScreenState extends State<PluginsScreen> {
 
   Widget _buildLibraryAndAccounts(IdjColors c, AppController ctrl) {
     final loginPlugins = ctrl.loginCapablePlugins;
-    return ListView(
-      padding: const EdgeInsets.only(bottom: 92),
-      children: [
+    final history = ctrl.history;
+    final canExpand = history.length > _historyPreviewCount;
+    final historyCount = canExpand && !_historyExpanded ? _historyPreviewCount : history.length;
+
+    Widget heading(String title, String note, {Widget? trailing}) => SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: YMDoodleSectionHeader(title: title, note: note, trailing: trailing),
+      ),
+    );
+
+    Widget emptyHint(String text) => SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        child: Text(text, style: TextStyle(color: c.secondary, fontSize: 13)),
+      ),
+    );
+
+    return CustomScrollView(
+      slivers: [
         if (loginPlugins.isNotEmpty) ...[
-          YMDoodleSectionHeader(title: '插件账号与云同步', note: '${loginPlugins.length} 个支持登录的插件'),
-          const SizedBox(height: 12),
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
+          heading('插件账号与云同步', '${loginPlugins.length} 个支持登录的插件'),
+          SliverGrid.builder(
             itemCount: loginPlugins.length,
             gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: 2,
@@ -399,36 +422,49 @@ class _PluginsScreenState extends State<PluginsScreen> {
               );
             },
           ),
-          const SizedBox(height: 26),
+          const SliverToBoxAdapter(child: SizedBox(height: 26)),
         ],
 
         // Watch History
-        YMDoodleSectionHeader(
-          title: '观看历史',
-          note: '${ctrl.history.length} 条',
-          trailing: ctrl.history.isNotEmpty
-              ? YMAsyncButton(label: '清空历史', loadingLabel: '清空中…', height: 30, onPressed: ctrl.clearHistory)
-              : null,
+        heading(
+          '观看历史',
+          '${history.length} 条',
+          trailing: history.isEmpty ? null : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (canExpand) ...[
+                YMAsyncButton(
+                  label: _historyExpanded ? '收起' : '展开全部',
+                  icon: _historyExpanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                  height: 30,
+                  focused: true,
+                  onPressed: () async => setState(() => _historyExpanded = !_historyExpanded),
+                ),
+                const SizedBox(width: 12),
+              ],
+              YMAsyncButton(
+                key: const ValueKey('clearHistory'),
+                label: '清空历史',
+                loadingLabel: '清空中…',
+                height: 30,
+                onPressed: ctrl.clearHistory,
+              ),
+            ],
+          ),
         ),
-        const SizedBox(height: 12),
-        if (ctrl.history.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 14),
-            child: Text('暂无观看记录，播放任意剧集后会自动记录续播位置。', style: TextStyle(color: c.secondary, fontSize: 13)),
-          )
+        if (history.isEmpty)
+          emptyHint('暂无观看记录，播放任意剧集后会自动记录续播位置。')
         else
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: ctrl.history.take(12).length,
+          SliverGrid.builder(
+            itemCount: historyCount,
             gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: 4,
-              crossAxisSpacing: 12,
-              mainAxisSpacing: 10,
-              childAspectRatio: 3.0,
+              crossAxisSpacing: 14,
+              mainAxisSpacing: 12,
+              mainAxisExtent: 90,
             ),
             itemBuilder: (_, i) {
-              final h = ctrl.history[i];
+              final h = history[i];
               return YMDockSurface(
                 radius: 14,
                 padding: const EdgeInsets.all(8),
@@ -481,7 +517,12 @@ class _PluginsScreenState extends State<PluginsScreen> {
                               style: TextStyle(color: c.text, fontSize: 13.5, fontWeight: FontWeight.w700),
                             ),
                             const SizedBox(height: 3),
-                            Text(h.epTitle ?? '第 ${h.ep} 集', style: TextStyle(color: c.accent, fontSize: 11.5)),
+                            Text(
+                              h.epTitle ?? '第 ${h.ep} 集',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: c.accent, fontSize: 11.5),
+                            ),
                           ],
                         ),
                       ),
@@ -497,18 +538,12 @@ class _PluginsScreenState extends State<PluginsScreen> {
             },
           ),
 
-        const SizedBox(height: 26),
-        YMDoodleSectionHeader(title: '我的收藏', note: '${ctrl.favorites.length} 部'),
-        const SizedBox(height: 12),
+        const SliverToBoxAdapter(child: SizedBox(height: 26)),
+        heading('我的收藏', '${ctrl.favorites.length} 部'),
         if (ctrl.favorites.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 14),
-            child: Text('在首页头图、详情页或播放器中点击 ♥ 即可收藏剧集。', style: TextStyle(color: c.secondary, fontSize: 13)),
-          )
+          emptyHint('在首页头图、详情页或播放器中点击 ♥ 即可收藏剧集。')
         else
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
+          SliverGrid.builder(
             itemCount: ctrl.favorites.length,
             gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: 6,
@@ -543,6 +578,7 @@ class _PluginsScreenState extends State<PluginsScreen> {
               );
             },
           ),
+        const SliverToBoxAdapter(child: SizedBox(height: 92)),
       ],
     );
   }

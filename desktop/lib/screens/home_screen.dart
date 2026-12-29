@@ -53,7 +53,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _pickLocalPluginOrBackup() async {
     final res = await FilePicker.platform.pickFiles(
       type: Platform.isMacOS ? FileType.any : FileType.custom,
-      allowedExtensions: Platform.isMacOS ? null : ['idjplugin', 'idjbackup', 'json', 'js', 'm3u', 'm3u8', 'mp4', 'mkv'],
+      allowedExtensions: Platform.isMacOS ? null : ['idjplugin', 'idjbackup', 'json', 'txt', 'js', 'm3u', 'm3u8', 'mp4', 'mkv'],
     );
     final path = res?.files.single.path;
     if (path != null) {

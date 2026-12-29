@@ -59,12 +59,12 @@ class _AddPluginOrCmsDialogState extends State<AddPluginOrCmsDialog> {
   Future<void> _pickFile() async {
     final res = await FilePicker.platform.pickFiles(
       type: Platform.isMacOS ? FileType.any : FileType.custom,
-      allowedExtensions: Platform.isMacOS ? null : ['idjplugin', 'idjbackup', 'json', 'js', 'm3u', 'm3u8'],
+      allowedExtensions: Platform.isMacOS ? null : ['idjplugin', 'idjbackup', 'json', 'txt', 'js', 'm3u', 'm3u8'],
     );
     final path = res?.files.single.path;
     if (path == null) return;
-    await widget.ctrl.handleDroppedFile(path);
-    if (mounted) Navigator.of(context).pop(true);
+    final ok = await widget.ctrl.handleDroppedFile(path);
+    if (ok && mounted) Navigator.of(context).pop(true);
   }
 
   Future<void> _importPasted() async {
@@ -203,7 +203,7 @@ class _AddPluginOrCmsDialogState extends State<AddPluginOrCmsDialog> {
                             style: IdjFonts.monoStyle(color: c.text, fontSize: 12, height: 1.4),
                             decoration: InputDecoration(
                               border: InputBorder.none,
-                              hintText: '粘贴 .idjplugin 全文 / TVBox JSON / #EXTM3U 直播源…',
+                              hintText: '粘贴 .idjplugin 全文 / TVBox JSON / #EXTM3U 直播源…本地订阅需含完整插件链接，仅导入一次',
                               hintStyle: TextStyle(color: c.tertiary, fontSize: 12.5),
                             ),
                           ),

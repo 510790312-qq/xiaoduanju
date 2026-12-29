@@ -1,6 +1,37 @@
 part of '../app_controller.dart';
 
 extension AppControllerPluginsExt on AppController {
+  static String pluginImportSummary(Map<String, dynamic> result) {
+    // Subscription catalog added (online): nothing auto-installed, the user
+    // checks entries inside the source. Totals include hidden-by-rule
+    // entries, named without revealing how to unhide. CMS sites are kept.
+    final sub = result['subscription'];
+    if (sub is Map && sub['pluginCount'] != null) {
+      final name = (sub['name'] ?? '').toString().trim();
+      final total = (sub['pluginCount'] as num?)?.toInt() ?? 0;
+      final cmsTotal = (sub['cmsCount'] as num?)?.toInt() ?? 0;
+      final hiddenPlugins = (sub['hiddenPluginCount'] as num?)?.toInt() ?? 0;
+      final hiddenCms = (sub['hiddenCmsCount'] as num?)?.toInt() ?? 0;
+      return '已添加订阅「${name.isEmpty ? '未命名订阅源' : name}」，共 $total 个插件'
+          '${cmsTotal > 0 ? '、$cmsTotal 个采集站' : ''}'
+          '${hiddenPlugins > 0 ? '，另有 $hiddenPlugins 个插件按隐藏规则未显示' : ''}'
+          '${hiddenCms > 0 ? '，另有 $hiddenCms 个采集站按隐藏规则未显示' : ''}'
+          '，请在订阅源中勾选安装';
+    }
+    final count = (result['installed'] as List?)?.length ?? 0;
+    final failed = result['failed'] as int? ?? 0;
+    final skipped = result['skipped'] as int? ?? 0;
+    final cmsAdded = result['cmsAdded'] as int? ?? 0;
+    return [
+      if (count > 0 || cmsAdded == 0)
+        count == 0 ? '未安装任何插件' : '已安装 $count 个插件',
+      if (cmsAdded > 0) '已添加 $cmsAdded 个采集站',
+      if (failed > 0) '失败 $failed 个',
+      if (skipped > 0) '跳过 $skipped 个重复或无效链接',
+      if (result['oneTime'] == true) '仅本次导入，不自动刷新',
+    ].join('，');
+  }
+
   // ==================== Generic Plugin QR & Cookie Login ====================
 
   Future<QrLoginSession> startQrLogin(String pluginId) async {
@@ -156,24 +187,7 @@ extension AppControllerPluginsExt on AppController {
             'url': url,
             'autoInstall': false,
           }) as Map<String, dynamic>;
-          final sub = res['subscription'];
-          if (sub is Map) {
-            final name = (sub['name'] ?? '').toString().trim();
-            final total = (sub['pluginCount'] as num?)?.toInt() ?? 0;
-            final cmsTotal = (sub['cmsCount'] as num?)?.toInt() ?? 0;
-            final hiddenPlugins = (sub['hiddenPluginCount'] as num?)?.toInt() ?? 0;
-            final hiddenCms = (sub['hiddenCmsCount'] as num?)?.toInt() ?? 0;
-            showToast(
-              '已添加订阅「${name.isEmpty ? '未命名订阅源' : name}」，共 $total 个插件'
-              '${cmsTotal > 0 ? '、$cmsTotal 个采集站' : ''}'
-              '${hiddenPlugins > 0 ? '，另有 $hiddenPlugins 个插件按隐藏规则未显示' : ''}'
-              '${hiddenCms > 0 ? '，另有 $hiddenCms 个采集站按隐藏规则未显示' : ''}'
-              '，请在订阅源中勾选安装',
-            );
-          } else {
-            final cnt = (res['installed'] as List?)?.length ?? 0;
-            showToast('已安装 $cnt 个插件');
-          }
+          showToast(pluginImportSummary(res));
         }
         importingStatusText = '正在刷新片库快照…';
         notifyListeners();
@@ -533,8 +547,8 @@ extension AppControllerPluginsExt on AppController {
     }
   }
 
-  Future<void> handleDroppedFile(String filePath) async {
-    if (core == null) return;
+  Future<bool> handleDroppedFile(String filePath) async {
+    if (core == null) return false;
     final lower = filePath.toLowerCase();
     if (lower.endsWith('.mp4') ||
         lower.endsWith('.mkv') ||
@@ -542,11 +556,12 @@ extension AppControllerPluginsExt on AppController {
         lower.endsWith('.ts') ||
         lower.endsWith('.flv')) {
       await playLocalFile(filePath);
-      return;
+      return true;
     }
     final isBackup =
         lower.endsWith('.idjbackup') || await _looksLikeBackupFile(filePath);
     final fileName = filePath.split(Platform.pathSeparator).last;
+    var ok = false;
     await _runImportTask('正在导入本地文件 $fileName…', () async {
       try {
         if (isBackup) {
@@ -561,15 +576,13 @@ extension AppControllerPluginsExt on AppController {
             await selectHomeSource(videoSources.first.$1);
           }
           showToast(_formatBackupSummary(res));
-        } else if (lower.endsWith('.idjplugin')) {
-          await core!.invoke('plugin.install_file', {'path': filePath});
-          invalidateDiscoverCaches();
-          await refreshSnapshot();
-          await refreshLogs();
-          showToast('已安装插件包');
-          if (activeSourceId == null && videoSources.isNotEmpty) {
-            await selectHomeSource(videoSources.first.$1);
-          }
+        } else if (lower.endsWith('.idjplugin') ||
+            lower.endsWith('.json') ||
+            lower.endsWith('.txt')) {
+          final result = await core!.invoke('plugin.install_file', {
+            'path': filePath,
+          }) as Map<String, dynamic>;
+          await _finishPluginImport(result);
         } else if (lower.endsWith('.js')) {
           final script = await File(filePath).readAsString();
           final proto =
@@ -626,11 +639,25 @@ extension AppControllerPluginsExt on AppController {
           }
         } else {
           showToast('不支持的文件类型：$fileName');
+          return;
         }
+        ok = true;
       } catch (e) {
         showToast('处理文件失败：$e');
       }
     });
+    return ok;
+  }
+
+  Future<void> _finishPluginImport(Map<String, dynamic> result) async {
+    invalidateDiscoverCaches();
+    musicHubLoaded = false;
+    await refreshSnapshot();
+    await refreshLogs();
+    if (activeSourceId == null && videoSources.isNotEmpty) {
+      await selectHomeSource(videoSources.first.$1);
+    }
+    showToast(pluginImportSummary(result));
   }
 
   bool _looksLikeTvboxOrLive(String text) {
@@ -743,11 +770,11 @@ extension AppControllerPluginsExt on AppController {
           await _ensureTvboxEnabled();
           showToast(_tvboxImportToast(res));
         } else {
-          await core!.invoke('plugin.install_text', {
+          final result = await core!.invoke('plugin.install_text', {
             'text': trimmed,
             'originUrl': 'paste',
-          });
-          showToast('已安装插件');
+          }) as Map<String, dynamic>;
+          showToast(pluginImportSummary(result));
         }
         invalidateDiscoverCaches();
         musicHubLoaded = false;

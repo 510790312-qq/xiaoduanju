@@ -872,3 +872,36 @@ fn music_local_playlists_export_in_ios_shape_and_sync_tombstones() {
         json!(1_700_000_050_000i64)
     );
 }
+
+#[test]
+fn ios_missing_plugin_deletions_survive_pc_restart_and_old_backups() {
+    let mut temp = temp_store("missing_plugin");
+    let store = &mut temp.store;
+    let sid = "plugin:com.test.deleted:NDI";
+    let snapshot = |ts| {
+        phone_archive(json!({
+            "favorites":[{"sid":sid,"title":"旧收藏","updatedAtMs":ts}],
+            "progress":[{"sid":sid,"title":"旧进度","updatedAtMs":ts,"ep":2}]
+        }))
+    };
+    let stale = snapshot(100);
+    sync_round(store, Some(&stale), None);
+    assert_eq!(store.state.favorites.len(), 1);
+    assert_eq!(store.state.history.len(), 1);
+    let cleanup = phone_archive(json!({
+        "favoritesMeta":{"added":{},"deleted":{(sid):200},"clearedAt":0},
+        "progressMeta":{"deleted":{(sid):200},"clearedAt":0}
+    }));
+    sync_round(store, Some(&cleanup), None);
+    *store = crate::library::LibraryStore::open(store.data_dir.clone()).unwrap();
+    let round = sync_round(store, Some(&stale), None);
+    assert!(store.state.favorites.is_empty() && store.state.history.is_empty());
+    for key in ["favoritesMeta", "progressMeta"] {
+        assert_eq!(round.upload["portable"][key]["deleted"][sid], 200);
+        assert_eq!(round.upload["portable"][key]["clearedAt"], 0);
+    }
+    assert_eq!(round.upload["portable"]["favoritesMeta"]["added"], json!({}));
+    sync_round(store, Some(&snapshot(300)), None);
+    assert_eq!(store.state.favorites[0].updated_at_ms, 300);
+    assert_eq!(store.state.history[0].updated_at_ms, 300);
+}

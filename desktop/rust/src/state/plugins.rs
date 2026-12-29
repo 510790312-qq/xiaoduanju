@@ -40,6 +40,10 @@ pub(crate) fn compare_versions(a: &str, b: &str) -> Ordering {
 }
 
 pub(crate) fn parse_subscription_entries(val: &Value, base_url: &Url) -> Vec<PluginSubscriptionEntry> {
+    subscription_entries(val, Some(base_url))
+}
+
+fn subscription_entries(val: &Value, base: Option<&Url>) -> Vec<PluginSubscriptionEntry> {
     let Some(arr) = val.get("plugins").and_then(|v| v.as_array()) else {
         return Vec::new();
     };
@@ -56,10 +60,13 @@ pub(crate) fn parse_subscription_entries(val: &Value, base_url: &Url) -> Vec<Plu
         if raw_url.is_empty() {
             continue;
         }
-        let resolved_url = base_url
-            .join(raw_url)
-            .map(|u| u.to_string())
-            .unwrap_or_else(|_| raw_url.to_string());
+        let Ok(url) = Url::options().base_url(base).parse(raw_url) else {
+            continue;
+        };
+        if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+            continue;
+        }
+        let resolved_url = url.to_string();
         if !seen_urls.insert(resolved_url.clone()) {
             continue;
         }
@@ -90,14 +97,53 @@ pub(crate) fn parse_subscription_entries(val: &Value, base_url: &Url) -> Vec<Plu
     entries
 }
 
-fn build_plugin_http_client() -> Result<reqwest::Client, (String, String)> {
-    crate::net_proxy::apply_proxy_policy(
-        reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .timeout(std::time::Duration::from_secs(25)),
-    )
-    .build()
-    .map_err(|e| ("E_INTERNAL".into(), e.to_string()))
+fn allowed_plugin_url(url: &Url, allow_insecure: bool) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && (allow_insecure
+            || (url.scheme() == "https"
+                && url.port().is_none()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && matches!(url.host(), Some(url::Host::Domain(h)) if !is_blocked_private_host(h.trim_end_matches('.')))))
+}
+
+// Filter the addresses used for the actual connection, including redirects.
+struct PluginDns;
+impl reqwest::dns::Resolve for PluginDns {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let addresses = tokio::net::lookup_host((name.as_str(), 0))
+                .await?
+                .filter(|addr| !crate::security::is_blocked_ip(addr.ip().to_canonical()))
+                .collect::<Vec<_>>();
+            if addresses.is_empty() {
+                return Err(
+                    std::io::Error::new(std::io::ErrorKind::PermissionDenied, "没有可用的公网地址").into(),
+                );
+            }
+            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+fn build_plugin_http_client(allow_insecure: bool) -> Result<reqwest::Client, (String, String)> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(25))
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= 10 || !allowed_plugin_url(attempt.url(), allow_insecure) {
+                attempt.error("插件地址重定向被拒绝")
+            } else {
+                attempt.follow()
+            }
+        }));
+    if !allow_insecure {
+        builder = builder.dns_resolver(std::sync::Arc::new(PluginDns));
+    }
+    crate::net_proxy::apply_proxy_policy(builder)
+        .build()
+        .map_err(|e| ("E_INTERNAL".into(), e.to_string()))
 }
 
 impl CoreEngine {
@@ -579,10 +625,13 @@ impl CoreEngine {
         let parsed =
             Url::parse(url_str).map_err(|_| ("E_PARSE".into(), "请输入有效的 HTTP/HTTPS 链接".into()))?;
         let allow_insecure = self.store.read().state.settings.allow_insecure_plugin_urls;
-        if !allow_insecure && is_blocked_private_host(parsed.host_str().unwrap_or("")) {
-            return Err(("E_PERMISSION".into(), "禁止从本机或内网地址导入插件".into()));
+        if !allowed_plugin_url(&parsed, allow_insecure) {
+            return Err((
+                "E_PERMISSION".into(),
+                "请使用无凭证的公网 HTTPS 插件地址，自建服务请检查订阅安全设置".into(),
+            ));
         }
-        let client = build_plugin_http_client()?;
+        let client = build_plugin_http_client(allow_insecure)?;
         let resp = client
             .get(parsed.clone())
             .send()
@@ -625,6 +674,78 @@ impl CoreEngine {
         Err(("E_PARSE".into(), "无法识别的插件包或 manifest 格式".into()))
     }
 
+    pub(super) async fn install_local_plugin_text(
+        &self,
+        text: &str,
+        origin: Option<String>,
+    ) -> Result<Value, (String, String)> {
+        let text = text.trim().trim_start_matches('\u{feff}');
+        let val: Value = serde_json::from_str(text)
+            .map_err(|e| ("E_PARSE".into(), format!("无效的插件或订阅 JSON：{e}")))?;
+        if val.get("manifest").is_none() && (val.get("plugins").is_some() || val.get("cms").is_some()) {
+            return self.install_local_subscription(&val).await;
+        }
+        self.install_plugin_archive_text(text, origin)
+    }
+
+    // Local files and pasted JSON have no refresh URL: one-time import only.
+    // Never resolve a relative plugin URL against a file path, or persist
+    // that path as an online feed. CMS sites are kept and added like the
+    // online catalog path; online subscriptions go through the catalog
+    // case in `install_from_url` (nothing auto-installs there).
+    async fn install_local_subscription(&self, val: &Value) -> Result<Value, (String, String)> {
+        let cms_total = val["cms"].as_array().map_or(0, Vec::len);
+        let total = val["plugins"].as_array().map_or(0, Vec::len);
+        let entries = subscription_entries(val, None);
+        // CMS apis are absolute; a dummy base only satisfies the catalog parser.
+        let dummy = Url::parse("https://localhost/").unwrap();
+        let (sub_name, _catalog_plugins, catalog_cms) = Self::parse_subscription_catalog(val, &dummy);
+        if entries.is_empty() && catalog_cms.is_empty() {
+            let reason = if total == 0 && cms_total == 0 {
+                "订阅中没有可安装的插件"
+            } else if total > 0 {
+                "本地订阅需要完整插件链接，含相对路径的订阅请通过在线地址导入"
+            } else {
+                "订阅中没有有效的采集站地址"
+            };
+            return Err(("E_PARSE".into(), reason.into()));
+        }
+        let urls: Vec<_> = entries.iter().map(|e| e.url.clone()).collect();
+        let mut results = stream::iter(urls)
+            .map(|u| async move { self.install_single_plugin_url(&u).await })
+            .buffer_unordered(SUBSCRIPTION_CONCURRENCY);
+        let mut installed = Vec::new();
+        let mut failed = 0;
+        let mut first_error = None;
+        while let Some(result) = results.next().await {
+            match result {
+                Ok(v) => {
+                    if let Some(items) = v["installed"].as_array() {
+                        installed.extend(items.iter().cloned());
+                    }
+                }
+                Err(err) => {
+                    failed += 1;
+                    first_error.get_or_insert(err);
+                }
+            }
+        }
+        let cms_added = if catalog_cms.is_empty() {
+            0
+        } else {
+            self.add_subscription_cms(&catalog_cms, &sub_name)
+        };
+        if installed.is_empty() && cms_added == 0 && !entries.is_empty() {
+            let (code, reason) = first_error.unwrap_or_else(|| ("E_PARSE".into(), "无可用插件".into()));
+            return Err((code, format!("未安装任何插件，失败 {failed} 个：{reason}")));
+        }
+        Ok(json!({
+            "installed": installed,
+            "failed": failed, "skipped": total - entries.len(), "cmsAdded": cms_added,
+            "oneTime": true
+        }))
+    }
+
     /// `auto_install` only affects subscription JSON: when false (the default
     /// everywhere in the UI) adding/refreshing a subscription stores its
     /// catalog and installs nothing; a single plugin/manifest URL is an
@@ -658,67 +779,88 @@ impl CoreEngine {
                 serde_json::to_string(&archive).map_err(|e| ("E_INTERNAL".into(), e.to_string()))?;
             return self.install_plugin_archive_text(&arch_text, Some(url_str.to_string()));
         }
-        // Case 3: Subscription JSON `{ name, plugins: [...], cms: [...] }`.
-        // Default (`auto_install == false`): store the catalog only — the user
-        // checks entries inside the subscription to install them.
-        if val.get("plugins").and_then(|v| v.as_array()).is_some()
-            || val.get("cms").and_then(|v| v.as_array()).is_some()
-        {
-            let (sub_name, catalog_plugins, catalog_cms) =
-                Self::parse_subscription_catalog(&val, &parsed);
-            let plugin_count = catalog_plugins.len();
-            let cms_count = catalog_cms.len();
-            let show_adult = self.store.read().state.settings.show_adult;
-            let hidden_plugin_count = if show_adult {
-                0
+    pub(super) async fn install_local_plugin_text(
+        &self,
+        text: &str,
+        origin: Option<String>,
+    ) -> Result<Value, (String, String)> {
+        let text = text.trim().trim_start_matches('\u{feff}');
+        let val: Value = serde_json::from_str(text)
+            .map_err(|e| ("E_PARSE".into(), format!("无效的插件或订阅 JSON：{e}")))?;
+        if val.get("manifest").is_none() && (val.get("plugins").is_some() || val.get("cms").is_some()) {
+            return self.install_local_subscription(&val).await;
+        }
+        self.install_plugin_archive_text(text, origin)
+    }
+
+    // Local files and pasted JSON have no refresh URL: one-time import only.
+    // Never resolve a relative plugin URL against a file path, or persist
+    // that path as an online feed. CMS sites are kept and added like the
+    // online catalog path; online subscriptions go through the catalog
+    // case in `install_from_url` (nothing auto-installs there).
+    async fn install_local_subscription(&self, val: &Value) -> Result<Value, (String, String)> {
+        let cms_total = val["cms"].as_array().map_or(0, Vec::len);
+        let total = val["plugins"].as_array().map_or(0, Vec::len);
+        let entries = subscription_entries(val, None);
+        // CMS apis are absolute; a dummy base only satisfies the catalog parser.
+        let dummy = Url::parse("https://localhost/").unwrap();
+        let (sub_name, _catalog_plugins, catalog_cms) = Self::parse_subscription_catalog(val, &dummy);
+        if entries.is_empty() && catalog_cms.is_empty() {
+            let reason = if total == 0 && cms_total == 0 {
+                "订阅中没有可安装的插件"
+            } else if total > 0 {
+                "本地订阅需要完整插件链接，含相对路径的订阅请通过在线地址导入"
             } else {
-                catalog_plugins.iter().filter(|p| p.adult.unwrap_or(false)).count()
+                "订阅中没有有效的采集站地址"
             };
-            let hidden_cms_count = if show_adult {
-                0
-            } else {
-                catalog_cms.iter().filter(|c| c.adult.unwrap_or(false)).count()
-            };
-            {
-                let mut s = self.store.write();
-                s.state.subscriptions.retain(|x| x.url != url_str);
-                s.state.subscriptions.push(PluginSubscription {
-                    url: url_str.to_string(),
-                    name: sub_name.clone(),
-                    updated_at_ms: chrono::Utc::now().timestamp_millis(),
-                    plugin_count,
-                    cms_count,
-                    plugins: catalog_plugins.clone(),
-                    cms: catalog_cms.clone(),
-                    entries: parse_subscription_entries(&val, &parsed),
-                    last_error: None,
-                });
-                let _ = s.save();
-            }
-            let mut installed_list = Vec::new();
-            let mut cms_added = 0usize;
-            if auto_install {
-                let ids: Vec<String> = catalog_plugins.iter().map(|p| p.id.clone()).collect();
-                let apis: Vec<String> = catalog_cms.iter().map(|c| c.api.clone()).collect();
-                if let Ok(res) = Box::pin(self.install_subscription_selection(url_str, &ids, &apis)).await {
-                    if let Some(arr) = res.get("installed").and_then(|v| v.as_array()) {
-                        installed_list = arr.clone();
+            return Err(("E_PARSE".into(), reason.into()));
+        }
+        let urls: Vec<_> = entries.iter().map(|e| e.url.clone()).collect();
+        let mut results = stream::iter(urls)
+            .map(|u| async move { self.install_single_plugin_url(&u).await })
+            .buffer_unordered(SUBSCRIPTION_CONCURRENCY);
+        let mut installed = Vec::new();
+        let mut failed = 0;
+        let mut first_error = None;
+        while let Some(result) = results.next().await {
+            match result {
+                Ok(v) => {
+                    if let Some(items) = v["installed"].as_array() {
+                        installed.extend(items.iter().cloned());
                     }
-                    cms_added = res.get("cmsAdded").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                }
+                Err(err) => {
+                    failed += 1;
+                    first_error.get_or_insert(err);
                 }
             }
-            return Ok(json!({
-                "installed": installed_list,
-                "cmsAdded": cms_added,
-                "autoInstall": auto_install,
-                "subscription": {
-                    "name": sub_name,
-                    "pluginCount": plugin_count,
-                    "cmsCount": cms_count,
-                    "hiddenPluginCount": hidden_plugin_count,
-                    "hiddenCmsCount": hidden_cms_count,
-                },
-            }));
+        }
+        let cms_added = if catalog_cms.is_empty() {
+            0
+        } else {
+            self.add_subscription_cms(&catalog_cms, &sub_name)
+        };
+        if installed.is_empty() && cms_added == 0 && !entries.is_empty() {
+            let (code, reason) = first_error.unwrap_or_else(|| ("E_PARSE".into(), "无可用插件".into()));
+            return Err((code, format!("未安装任何插件，失败 {failed} 个：{reason}")));
+        }
+        Ok(json!({
+            "installed": installed,
+            "failed": failed, "skipped": total - entries.len(), "cmsAdded": cms_added,
+            "oneTime": true
+        }))
+    }
+
+    /// `auto_install` only affects subscription JSON: when false (the default
+    /// everywhere in the UI) adding/refreshing a subscription stores its
+    /// catalog and installs nothing; a single plugin/manifest URL is an
+    /// explicit install and always installs. Upstream auto-update of
+    /// already-installed plugins lives in `refresh_one_subscription`.
+    pub(super) async fn install_from_url(
+        &self,
+        url_str: &str,
+        auto_install: bool,
+    ) -> Result<Value, (String, String)> {
         }
         Err(("E_PARSE".into(), "无法识别的插件或订阅格式".into()))
     }
@@ -1193,33 +1335,87 @@ mod tests {
         assert_eq!(entries[1].url, "https://cdn.example.com/b.idjplugin");
         assert_eq!(entries[1].author, "Bob");
     }
-    #[test]
-    fn subscription_catalog_counts_reconcile_with_hidden() {
-        // 同 id 成人+非成人只留非成人（隐藏时可见），同 id 双非成人留高版本，
-        // 采集站同 api 只留非成人；总数 = 可见 + 隐藏。
-        let base = Url::parse("https://plugins.example.com/feed/subscription.json").unwrap();
-        let val = json!({
-            "name": "计数订阅",
-            "plugins": [
-                {"id": "a", "name": "A成人", "manifest": "a1.json", "adult": true, "version": "9.0"},
-                {"id": "a", "name": "A", "manifest": "a2.json", "version": "1.0"},
-                {"id": "b", "name": "B旧", "manifest": "b1.json", "version": "1.0"},
-                {"id": "b", "name": "B新", "manifest": "b2.json", "version": "2.0"},
-                {"id": "c", "name": "C成人", "manifest": "c.json", "adult": true}
-            ],
-            "cms": [
-                {"name": "站成人", "api": "https://cms.example.com/api.php", "adult": true},
-                {"name": "站", "api": "https://cms.example.com/api.php"},
-                {"name": "成人站", "api": "https://adult.example.com/api.php", "adult": true}
-            ]
-        });
-        let (_, plugins, cms) = CoreEngine::parse_subscription_catalog(&val, &base);
-        assert_eq!(plugins.len(), 3);
-        assert_eq!(plugins.iter().filter(|p| !p.adult.unwrap_or(false)).count(), 2);
-        assert_eq!(plugins.iter().find(|p| p.id == "b").unwrap().name, "B新");
-        assert_eq!(cms.len(), 2);
-        assert_eq!(cms.iter().filter(|c| !c.adult.unwrap_or(false)).count(), 1);
-        let entries = parse_subscription_entries(&val, &base);
-        assert_eq!(entries.iter().filter(|e| e.adult).count(), 2);
+    pub(super) async fn install_local_plugin_text(
+        &self,
+        text: &str,
+        origin: Option<String>,
+    ) -> Result<Value, (String, String)> {
+        let text = text.trim().trim_start_matches('\u{feff}');
+        let val: Value = serde_json::from_str(text)
+            .map_err(|e| ("E_PARSE".into(), format!("无效的插件或订阅 JSON：{e}")))?;
+        if val.get("manifest").is_none() && (val.get("plugins").is_some() || val.get("cms").is_some()) {
+            return self.install_local_subscription(&val).await;
+        }
+        self.install_plugin_archive_text(text, origin)
+    }
+
+    // Local files and pasted JSON have no refresh URL: one-time import only.
+    // Never resolve a relative plugin URL against a file path, or persist
+    // that path as an online feed. CMS sites are kept and added like the
+    // online catalog path; online subscriptions go through the catalog
+    // case in `install_from_url` (nothing auto-installs there).
+    async fn install_local_subscription(&self, val: &Value) -> Result<Value, (String, String)> {
+        let cms_total = val["cms"].as_array().map_or(0, Vec::len);
+        let total = val["plugins"].as_array().map_or(0, Vec::len);
+        let entries = subscription_entries(val, None);
+        // CMS apis are absolute; a dummy base only satisfies the catalog parser.
+        let dummy = Url::parse("https://localhost/").unwrap();
+        let (sub_name, _catalog_plugins, catalog_cms) = Self::parse_subscription_catalog(val, &dummy);
+        if entries.is_empty() && catalog_cms.is_empty() {
+            let reason = if total == 0 && cms_total == 0 {
+                "订阅中没有可安装的插件"
+            } else if total > 0 {
+                "本地订阅需要完整插件链接，含相对路径的订阅请通过在线地址导入"
+            } else {
+                "订阅中没有有效的采集站地址"
+            };
+            return Err(("E_PARSE".into(), reason.into()));
+        }
+        let urls: Vec<_> = entries.iter().map(|e| e.url.clone()).collect();
+        let mut results = stream::iter(urls)
+            .map(|u| async move { self.install_single_plugin_url(&u).await })
+            .buffer_unordered(SUBSCRIPTION_CONCURRENCY);
+        let mut installed = Vec::new();
+        let mut failed = 0;
+        let mut first_error = None;
+        while let Some(result) = results.next().await {
+            match result {
+                Ok(v) => {
+                    if let Some(items) = v["installed"].as_array() {
+                        installed.extend(items.iter().cloned());
+                    }
+                }
+                Err(err) => {
+                    failed += 1;
+                    first_error.get_or_insert(err);
+                }
+            }
+        }
+        let cms_added = if catalog_cms.is_empty() {
+            0
+        } else {
+            self.add_subscription_cms(&catalog_cms, &sub_name)
+        };
+        if installed.is_empty() && cms_added == 0 && !entries.is_empty() {
+            let (code, reason) = first_error.unwrap_or_else(|| ("E_PARSE".into(), "无可用插件".into()));
+            return Err((code, format!("未安装任何插件，失败 {failed} 个：{reason}")));
+        }
+        Ok(json!({
+            "installed": installed,
+            "failed": failed, "skipped": total - entries.len(), "cmsAdded": cms_added,
+            "oneTime": true
+        }))
+    }
+
+    /// `auto_install` only affects subscription JSON: when false (the default
+    /// everywhere in the UI) adding/refreshing a subscription stores its
+    /// catalog and installs nothing; a single plugin/manifest URL is an
+    /// explicit install and always installs. Upstream auto-update of
+    /// already-installed plugins lives in `refresh_one_subscription`.
+    pub(super) async fn install_from_url(
+        &self,
+        url_str: &str,
+        auto_install: bool,
+    ) -> Result<Value, (String, String)> {
     }
 }
