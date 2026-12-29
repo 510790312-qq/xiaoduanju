@@ -22,6 +22,23 @@ object HLSLocal {
 
     private fun resolve(base: URI, s: String): String? = try { base.resolve(URI(s.replace(" ", "%20"))).toString() } catch (_: Exception) { null }
 
+    // Attribute order is arbitrary. A quoted NAME can itself contain commas and "TYPE=".
+    private val mediaAttribute = Regex("""(?:^|,)\s*([A-Z0-9-]+)\s*=\s*("[^"]*"|[^,]*)""")
+    fun hasSeparateRenditions(text: String): Boolean = text.lineSequence().any { raw ->
+        val line = raw.trim()
+        if (!line.startsWith("#EXT-X-MEDIA:")) return@any false
+        var separate = false
+        var uri = false
+        for (m in mediaAttribute.findAll(line.substringAfter(':'))) {
+            val value = m.groupValues[2].trim().trim('"')
+            when (m.groupValues[1]) {
+                "TYPE" -> separate = value == "AUDIO" || value == "SUBTITLES"
+                "URI" -> uri = value.isNotEmpty()
+            }
+        }
+        separate && uri
+    }
+
     /** Picks the highest-BANDWIDTH variant of a master playlist, or null for a media playlist. */
     fun bestVariant(text: String, base: URI): String? {
         val lines = text.split("\n").map { it.trim() }
@@ -38,7 +55,13 @@ object HLSLocal {
     fun prepare(url: String, fetch: (String) -> String): Prepared {
         var u = url
         var text = fetch(u)
-        repeat(2) { bestVariant(text, URI(u))?.let { v -> u = v; text = fetch(u) } ?: return@repeat }
+        for (level in 0..2) {
+            // Keep the master itself: inline playlists may have no working remote equivalent.
+            if (hasSeparateRenditions(text)) return Prepared(absolutize(text, URI(u)), u, 0, 0.0)
+            if (level == 2) break
+            u = bestVariant(text, URI(u)) ?: break
+            text = fetch(u)
+        }
         val abs = absolutize(text, URI(u))
         val r = if (HLSAdFilter.enabled) HLSAdFilter.filter(abs, URI(u)) else HLSAdFilter.Result(abs, 0, 0.0, emptyList())
         return Prepared(r.text, u, r.removed, r.removedSeconds)

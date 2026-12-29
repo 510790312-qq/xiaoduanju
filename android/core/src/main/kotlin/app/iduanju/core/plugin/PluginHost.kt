@@ -3,6 +3,7 @@ package app.iduanju.core.plugin
 import app.iduanju.core.util.Base64Codec
 import app.iduanju.core.util.CFDetect
 import app.iduanju.core.util.NetGuard
+import app.iduanju.core.util.PluginLanGuard
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -37,7 +38,7 @@ import javax.crypto.spec.SecretKeySpec
  * Host side of idj1 (iOS PluginHostContext + PluginNet + PluginHTML + PluginCrypto), engine-agnostic:
  * the JS engine calls `__host(name, argsJSON)` → [handle] → JSON string (or throws [PluginException]).
  * Network: allow-listed domains only, http/https on 80/443, no IP literals / private ranges, every redirect hop checked,
- * cookies from the plugin's own jar, ≤60 requests per call, ≤120 per minute, ≤20 MB bodies.
+ * cookies from the plugin's own jar, ≤60 requests per call, ≤360 per minute, ≤20 MB bodies.
  */
 class PluginHost(
     val manifest: PluginManifest,
@@ -105,7 +106,15 @@ class PluginHost(
             }
         }
     }
-    private val baseHttp = OkHttpClient.Builder().cookieJar(jar).followRedirects(false).followSslRedirects(false).build()
+    // Y12: the plugin HTTP client resolves and connects through PluginLanGuard (core-side
+    // counterpart of the player's PlayerLanGuard): the Dns filter makes the resolution OkHttp
+    // connects with the filtered one, closing the DNS-rebinding TOCTOU window between check()
+    // and connect; the network interceptor covers IP-literal hosts, which OkHttp never sends
+    // through Dns. directHttp/tlsHttp derive from baseHttp via newBuilder(), so they inherit
+    // both. check() stays as the pre-check (clear E_PERMISSION errors); the guard is the
+    // backstop that cannot be raced.
+    private val baseHttp = OkHttpClient.Builder().cookieJar(jar).dns(PluginLanGuard)
+        .addNetworkInterceptor(PluginLanGuard).followRedirects(false).followSslRedirects(false).build()
     private val directHttp = baseHttp.newBuilder().proxy(java.net.Proxy.NO_PROXY).build()
     private val tlsHttp by lazy { PluginTls.clientFrom(baseHttp) }
     private val tlsDirectHttp by lazy { tlsHttp.newBuilder().proxy(java.net.Proxy.NO_PROXY).build() }
@@ -130,6 +139,14 @@ class PluginHost(
      * calling IO thread (blocks, like [onVerifyRequired]).
      */
     @Volatile var onCfAutoSolve: ((String) -> Boolean)? = null
+    /**
+     * True when the current call (see [beginCall]) has blocked waiting for the user to finish an
+     * interactive verification ([onVerifyRequired]) or a hidden-WebView auto-solve ([onCfAutoSolve]).
+     * F9: an outer E_TIMEOUT that fires during such a wait is the user's slowness, not the plugin's,
+     * so [PluginInstance.call] must not count it toward the auto-disable watchdog. Reset by
+     * [beginCall]; only the interactive hooks set it (a plain fetch via [onCfFetch] is not a wait).
+     */
+    @Volatile var verificationWaitedThisCall = false
     /**
      * Optional hidden-WebView fetch hook (iOS `PluginCF.fetchBlocking`): fetches [url] through the
      * already-solved hidden WebView (same TLS/JS fingerprint that passed the challenge) and returns
@@ -309,7 +326,7 @@ class PluginHost(
         if (parsed.isNotEmpty()) jar.saveFromResponse(url, parsed)
     }
 
-    fun beginCall() { requestsThisCall = 0 }
+    fun beginCall() { requestsThisCall = 0; verificationWaitedThisCall = false }
     fun endCall() { synchronized(html) { html.clear(); nextNode = 1 } }
 
     private fun perm(m: String) = PluginException("E_PERMISSION", m)
@@ -334,8 +351,8 @@ class PluginHost(
     /** Pure allow-list check without DNS resolution or prompts (for main-thread WebView guards). */
     fun allowsDomain(host: String): Boolean = policy.allows(host.lowercase().trim())
 
-    private fun rateLimit() {
-        val deadline = System.currentTimeMillis() + if (fixture == null) 15_000L else 0L
+    private fun rateLimit(wait: Boolean = true) {
+        val deadline = System.currentTimeMillis() + if (wait && fixture == null) 15_000L else 0L
         while (true) {
             var waitMs = 0L
             synchronized(window) {
@@ -526,6 +543,33 @@ class PluginHost(
     }
 
     // ---- http ----
+    /** Optional page lookup outside a JS call. One request, no redirects, prompts or CF
+     * retries. Share only the synchronized minute budget, never the in-flight JS call state. */
+    internal fun subtitlePage(raw: String): String? {
+        val url = check(raw, promptIfBlocked = false)
+        if (!url.isHttps || url.port != 443) return null
+        rateLimit(wait = false)
+        val limit = 2 * 1024 * 1024
+        val mock = fixture
+        val bytes = if (mock != null) {
+            val (status, _, data) = mock("GET", url.toString()) ?: return null
+            if (status !in 200..299) return null
+            data
+        } else {
+            val client = httpClientFor(url, manifest.prefersDirect).newBuilder()
+                .followRedirects(false).followSslRedirects(false)
+                .retryOnConnectionFailure(false).callTimeout(5, TimeUnit.SECONDS).build()
+            val request = Request.Builder().url(url).header("User-Agent", learnedUA ?: DEFAULT_UA).build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val body = response.body ?: return null
+                if (body.contentLength() > limit) return null
+                readCapped(body.byteStream(), limit + 1)
+            }
+        }
+        return bytes.takeIf { it.size <= limit }?.toString(Charsets.UTF_8)
+    }
+
     private fun httpRequest(a: JSONObject): JSONObject {
         if (++requestsThisCall > MAX_REQUESTS_PER_CALL) throw PluginException("E_RATE_LIMIT", "单次调用最多 $MAX_REQUESTS_PER_CALL 个请求")
         var url = check(secretsIn(a.optString("url")))
@@ -549,7 +593,11 @@ class PluginHost(
                 else -> body = secretsIn(b.toString()).toByteArray()
             }
         }
-        val timeout = (a.optInt("timeout", 20_000) / 1000L).coerceIn(1, 60)
+        // F10: the outer PluginInstance.call budget is 30 s, so an inner OkHttp timeout above
+        // 30 s could never be reached (the outer E_TIMEOUT fires first and counts toward the
+        // watchdog). Cap here to match the outer budget; iOS keeps 60 s only because its script
+        // timeout excludes host calls (STV/Plugins/PluginRuntime.swift:459).
+        val timeout = (a.optInt("timeout", 20_000) / 1000L).coerceIn(1, 30)
         val follow = a.optString("redirect", "follow") != "manual"
         val direct = if (a.has("direct") && !a.isNull("direct")) a.optBoolean("direct", false) else manifest.prefersDirect
         val extraCookies = sanitizeCookieMap(a.optJSONObject("cookies"))
@@ -597,6 +645,7 @@ class PluginHost(
                     if (!cfInteractiveTried && handler != null) {
                         cfInteractiveTried = true
                         log("⚠ ${url.host} 触发站点验证，等待用户完成验证")
+                        verificationWaitedThisCall = true // F9: this wait is the user's, not the plugin's
                         if (handler(url.toString())) {
                             headers.keys.removeAll { it.equals("user-agent", ignoreCase = true) }
                             headers["User-Agent"] = learnedUA ?: DEFAULT_UA
@@ -613,6 +662,7 @@ class PluginHost(
                         val solver = onCfAutoSolve
                         if (solver != null) {
                             log("☁︎ ${url.host} 需要 Cloudflare 验证，后台验证中…")
+                            verificationWaitedThisCall = true // F9: see onVerifyRequired above
                             if (solver(url.toString())) {
                                 cfSolvedOk = true
                                 headers.keys.removeAll { it.equals("user-agent", ignoreCase = true) }
@@ -635,6 +685,7 @@ class PluginHost(
                         val handler = onVerifyRequired
                         if (handler != null) {
                             log("⚠ ${url.host} 触发站点验证，等待用户完成验证")
+                            verificationWaitedThisCall = true // F9: this wait is the user's, not the plugin's
                             if (handler(url.toString())) {
                                 headers.keys.removeAll { it.equals("user-agent", ignoreCase = true) }
                                 headers["User-Agent"] = learnedUA ?: DEFAULT_UA
@@ -649,13 +700,41 @@ class PluginHost(
             val o = JSONObject().put("status", status).put("url", url.toString()).put("headers", JSONObject(hdrs))
             o.put("body", when {
                 text == null -> Base64Codec.encode(data)
-                respType == "json" -> try { JSONTokener(text).nextValue() } catch (_: Exception) { JSONObject.NULL }
+                // F12: invalid JSON is a parse failure, not an empty result. Returning null here
+                // made a 200 + HTML error page look like a successful empty response.
+                // NOTE: JSONTokener.nextValue() alone is NOT a validity check — it is lenient and
+                // parses any bare token (e.g. an HTML page) as a plain String instead of throwing.
+                // So also require the body to start with a real JSON value and to be fully consumed.
+                respType == "json" -> parseJsonBody(text)
                 else -> text
             })
             return o
         }
         } finally {
             pendingExtraCookies.remove()
+        }
+    }
+
+    /**
+     * F12: strict JSON body parse for `responseType: "json"`. [JSONTokener.nextValue] alone is
+     * lenient (a bare token such as an HTML error page parses as a String instead of throwing),
+     * so require the body to start with a real JSON value (`{`, `[`, `"`, digit, `-`, `true`,
+     * `false`, `null`) and to be fully consumed; anything else is E_PARSE, never a null body.
+     */
+    private fun parseJsonBody(text: String): Any? {
+        try {
+            val first = text.trimStart().firstOrNull()
+            if (first == null || first !in "{[\"0123456789-tfn") {
+                throw PluginException("E_PARSE", "响应不是合法 JSON")
+            }
+            val tokener = JSONTokener(text)
+            val value = tokener.nextValue()
+            if ((value is String && first != '"') || tokener.nextClean() != '\u0000') throw PluginException("E_PARSE", "响应不是合法 JSON")
+            return value
+        } catch (e: PluginException) {
+            throw e
+        } catch (_: Exception) {
+            throw PluginException("E_PARSE", "响应不是合法 JSON")
         }
     }
 
@@ -667,7 +746,12 @@ class PluginHost(
         val i = nextNode++; html[i] = e; i
     }
     private fun node(i: Int): Element = synchronized(html) { html[i] } ?: throw PluginException("E_INTERNAL", "节点已失效")
-    private fun htmlParse(text: String, base: String): Int = register(Jsoup.parse(text, base))
+    private fun htmlParse(text: String, base: String): Int {
+        // Y10: bound the input before Jsoup builds the DOM (MAX_NODES only caps registration,
+        // which happens after the parse has already peaked).
+        if (text.length > MAX_HTML_TEXT_CHARS) throw PluginException("E_MEMORY", "HTML 文本过大（${text.length} 字符，超过 ${MAX_HTML_TEXT_CHARS / 1024 / 1024}MB）")
+        return register(Jsoup.parse(text, base))
+    }
     private fun htmlSelect(i: Int, q: String, first: Boolean): List<Int> {
         val n = node(i)
         val r = try { if (first) listOfNotNull(n.selectFirst(q)) else n.select(q).toList() } catch (e: Exception) { throw PluginException("E_PARSE", "选择器不合法：$q") }
@@ -681,6 +765,15 @@ class PluginHost(
         const val MAX_BODY = 20 * 1024 * 1024
         const val STORAGE_LIMIT = 1 shl 20
         const val MAX_NODES = 300_000
+        /**
+         * Y10: cap on the text passed to `html.parse` (chars). Chosen over lowering MAX_NODES:
+         * the node cap only limits registration into the `html` map, after Jsoup has already
+         * built the full DOM — a 50 MB page would peak during `Jsoup.parse` itself, before any
+         * node is registered. The text cap bounds the parse input directly (8 MB chars ≈ a DOM
+         * in the tens of MB); MAX_NODES stays as the separate registry cap. Over the cap throws
+         * E_MEMORY, counted toward the 3-strike auto-disable.
+         */
+        const val MAX_HTML_TEXT_CHARS = 8 * 1024 * 1024
         val FORBIDDEN_HEADERS = setOf("cookie", "cookie2", "host", "proxy-authorization", "connection",
             "content-length", "transfer-encoding", "te", "upgrade", "proxy-connection", "keep-alive")
 
@@ -695,13 +788,19 @@ class PluginHost(
         fun gunzip(bytes: ByteArray): ByteArray {
             val input = ByteArrayInputStream(bytes)
             return try {
-                when {
+                val stream = when {
                     bytes.size > 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte() ->
-                        GZIPInputStream(input).readBytes()
+                        GZIPInputStream(input)
                     bytes.size > 2 && bytes[0] == 0x78.toByte() ->
-                        InflaterInputStream(input).readBytes()
+                        InflaterInputStream(input)
                     else -> throw fail("解压失败：不是 gzip / zlib 流")
                 }
+                // Zip bomb guard: same 20 MB cap as HTTP response bodies (MAX_BODY).
+                // readCapped stops after MAX_BODY + 1 bytes, so at most ~20 MB is ever
+                // allocated even when a tiny compressed input expands to GBs.
+                val out = readCapped(stream, MAX_BODY + 1)
+                if (out.size > MAX_BODY) throw PluginException("E_MEMORY", "解压结果超过 20MB")
+                out
             } catch (e: PluginException) {
                 throw e
             } catch (_: Exception) {

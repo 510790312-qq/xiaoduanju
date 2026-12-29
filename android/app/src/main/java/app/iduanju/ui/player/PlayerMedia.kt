@@ -42,6 +42,8 @@ import app.iduanju.core.tvbox.TVBoxNet
 import app.iduanju.core.tvbox.TVBoxUrl
 import app.iduanju.tvbox.LanNetworkBinding
 import app.iduanju.tvbox.TVBoxMediaGuard
+import app.iduanju.core.util.NetGuard
+import app.iduanju.core.util.SubtitleUrlGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import okhttp3.ConnectionPool
@@ -232,12 +234,14 @@ internal object MediaHeadCache {
         return cache
     }
 
-    /** Fetches [bytes] of [url] (all of it when 0); failures only mean no warm start. */
-    suspend fun warm(context: Context, url: String, headers: Map<String, String>, bytes: Long) {
+    /** Fetches [bytes] of [url] (all of it when 0); failures only mean no warm start. [lan] must match the
+     * stream's own flag: a plugin stream (lan=false) is warmed through the guarded client too, or a 30x
+     * to a private address would still be followed here (P2). */
+    suspend fun warm(context: Context, url: String, headers: Map<String, String>, bytes: Long, lan: Boolean = true) {
         if (!url.startsWith("http", true)) return
         val c = get() ?: return
         val spec = DataSpec.Builder().setUri(url).apply { if (bytes > 0) setPosition(0).setLength(bytes) }.build()
-        val source = CacheDataSource.Factory().setCache(c).setUpstreamDataSourceFactory(PlayerSources.http(headers)).createDataSource()
+        val source = CacheDataSource.Factory().setCache(c).setUpstreamDataSourceFactory(PlayerSources.http(headers, lan)).createDataSource()
         try {
             runInterruptible(Dispatchers.IO) { CacheWriter(source, spec, null, null).cache() }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e
@@ -280,7 +284,50 @@ internal object LongVideoCache {
     }
 }
 
+/** Language closeness for subtitle matching (F2 preference re-apply, F3 system default):
+ * 2 = exact BCP 47 tag, 1 = same primary language, 0 = no match. */
+internal fun subtitleLangScore(tag: String?, targetTag: String): Int {
+    val t = tag?.takeIf { it.isNotBlank() && it != "und" } ?: return 0
+    if (t.equals(targetTag, ignoreCase = true)) return 2
+    val a = java.util.Locale.forLanguageTag(t).language
+    val b = java.util.Locale.forLanguageTag(targetTag).language
+    return if (a.isNotEmpty() && a.equals(b, ignoreCase = true)) 1 else 0
+}
+
+internal fun subtitlePreferenceScore(tag: String?, label: String, pref: String): Int =
+    when (subtitleLangScore(tag, pref)) {
+        2 -> 3
+        1 -> 2
+        else -> if (label == pref) 1 else 0
+    }
+
 internal object PlayerSources {
+    /** F3: the default subtitle is the one closest to the system language — exact BCP 47 tag, then
+     * the same primary language, then the first track. */
+    private fun bestSubtitleIndex(subs: List<MediaItem.SubtitleConfiguration>): Int {
+        if (subs.isEmpty()) return -1
+        val system = java.util.Locale.getDefault().toLanguageTag()
+        var best = 0; var bestScore = -1
+        for ((i, s) in subs.withIndex()) {
+            val score = subtitleLangScore(s.language, system)
+            if (score > bestScore) { bestScore = score; best = i; if (score == 2) break }
+        }
+        return best
+    }
+
+    /** F5: subtitle format is decided by exact match only — the extension of the last path segment
+     * (query and fragment stripped first), falling back to the plugin's `format` field when the URL
+     * carries no usable extension. Unknown format / extension is dropped, never guessed as SUBRIP:
+     * guessing mis-decodes the track (`…/classic` contains "ass", `sub.srt#ass` contains "ass"). */
+    private val subtitleMimeByName = mapOf("vtt" to MimeTypes.TEXT_VTT, "srt" to MimeTypes.APPLICATION_SUBRIP,
+        "ass" to MimeTypes.TEXT_SSA, "ssa" to MimeTypes.TEXT_SSA,
+        "ttml" to MimeTypes.APPLICATION_TTML, "dfxp" to MimeTypes.APPLICATION_TTML)
+    private fun subtitleMime(format: String?, url: String): String? {
+        val ext = url.substringBefore('#').substringBefore('?').substringAfterLast('/').substringAfterLast('.', "").lowercase()
+        subtitleMimeByName[ext]?.let { return it }
+        return subtitleMimeByName[format?.trim()?.lowercase()]
+    }
+
     /** 403 fallback: 0 OkHttp, 1 HttpURLConnection (different TLS stack). */
     fun http(headers: Map<String, String>, lan: Boolean = true, targetUrl: String? = null, httpStack: Int = 0): DataSource.Factory {
         val safe = PlayerHttp.safe(headers)
@@ -331,12 +378,14 @@ internal object PlayerSources {
     fun create(context: Context, p: Playable, mediaId: String? = null, longVideo: Boolean = false, httpStack: Int = 0): MediaSource {
         val uri = if (p.uri.startsWith("/")) Uri.fromFile(File(p.uri)) else Uri.parse(p.uri)
         val kind = p.kind ?: if (p.hls) MediaKind.Hls else null
+        val subs = p.subtitles.mapIndexedNotNull { i, s -> subtitle(s, i) }
+        val defaultSub = bestSubtitleIndex(subs)
         val item = MediaItem.Builder().setUri(uri)
             .apply {
                 if (!mediaId.isNullOrEmpty()) setMediaId(mediaId)
                 kind?.mime?.let { setMimeType(it) }
             }
-            .setSubtitleConfigurations(p.subtitles.mapNotNull(::subtitle).mapIndexed { i, s -> if (i == 0) s.buildUpon().setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build() else s })
+            .setSubtitleConfigurations(subs.mapIndexed { i, s -> if (i == defaultSub) s.buildUpon().setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build() else s })
             .build()
         val extractors = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
@@ -349,17 +398,31 @@ internal object PlayerSources {
             .setLoadErrorHandlingPolicy(errorPolicy).createMediaSource(item)
     }
 
-    private fun subtitle(s: HGSubtitle): MediaItem.SubtitleConfiguration? {
-        if (s.url.isBlank()) return null
-        val hint = (s.format.orEmpty() + " " + s.url.substringBefore('?').substringAfterLast('.')).lowercase()
-        val mime = when {
-            "vtt" in hint -> MimeTypes.TEXT_VTT
-            "ass" in hint || "ssa" in hint -> MimeTypes.TEXT_SSA
-            "ttml" in hint || "dfxp" in hint || "xml" in hint -> MimeTypes.APPLICATION_TTML
-            else -> MimeTypes.APPLICATION_SUBRIP
+    /** Y1: the subtitle track id must be unique within the MediaItem — ExoPlayer's track
+     * selector / override matching keys tracks by id, so two tracks sharing one id are
+     * ambiguous. The old id was only `url.hashCode()` (32-bit, colliding by construction,
+     * and identical for the same URL in two languages). The new id combines the track index,
+     * the language tag and the full md5 of the URL (reusing [EpisodeCache.md5]); two entries
+     * can only share it if they are the same track twice. */
+    private fun subtitle(s: HGSubtitle, index: Int): MediaItem.SubtitleConfiguration? {
+        // P4: a subtitle URL is a fetch channel like a stream URL, so it goes through the same
+        // SSRF guard (https-only, 443, no userinfo, no private IP / private DNS resolution).
+        // A rejected track is dropped and logged, like an invalid stream address: the other
+        // tracks still play and the episode itself is not failed. The format sniffing below
+        // (F5) is untouched.
+        val url = SubtitleUrlGuard.clean(s.url) ?: run {
+            android.util.Log.w("IDJ", "丢弃未通过安全校验的字幕地址 host=${Uri.parse(s.url).host} name=${s.name} lang=${s.language}")
+            return null
         }
-        return MediaItem.SubtitleConfiguration.Builder(Uri.parse(s.url)).setMimeType(mime).setLabel(s.name.ifBlank { null })
-            .setLanguage(s.language?.ifBlank { null }).setId("ext:" + s.url.hashCode()).build()
+        // F5: exact-match format only (see subtitleMime); an unknown format/extension is dropped
+        // with a log instead of being guessed as SUBRIP.
+        val mime = subtitleMime(s.format, url) ?: run {
+            android.util.Log.w("IDJ", "丢弃未知格式的字幕 format=${s.format} host=${Uri.parse(url).host} name=${s.name} lang=${s.language}")
+            return null
+        }
+        val lang = s.language?.takeIf { it.isNotBlank() }.orEmpty()
+        return MediaItem.SubtitleConfiguration.Builder(Uri.parse(url)).setMimeType(mime).setLabel(s.name.ifBlank { null })
+            .setLanguage(s.language?.ifBlank { null }).setId("ext:$index:$lang:${EpisodeCache.md5(url)}").build()
     }
 }
 

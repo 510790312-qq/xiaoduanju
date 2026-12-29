@@ -6,9 +6,14 @@ import java.net.URI
  * 「去广告」 — faithful port of STV/Playback/HLSAdFilter.swift. Removes inserted ad segments from an HLS
  * **media** playlist. Rules (never a blanket DISCONTINUITY drop — 如意 cuts every 5 segments):
  * 1. a segment whose URI contains `adjump`;
- * 2. a DISCONTINUITY-bounded block on another host / directory than the main content, 5–30 s and ≤ 10 segments;
+ * 2. a DISCONTINUITY-bounded block on another host / directory than the main content, 5–30 s and ≤ 10 segments,
+ *    AND showing an ad signature: an ad-like token in a segment URI (`ad`/`ads`/`promo`/…), or a mean segment
+ *    duration far off the main content's (×0.5 / ×2.0). Foreign host/dir alone is only a weak signal — a legit
+ *    intro/outro/chapter block on another directory or a failover CDN must not be dropped.
  * 3. when the main content is AES-128, a `METHOD=NONE` block of 8–30 s;
- * 4. segment URIs repeated within the episode (< 25 % of duration).
+ * 4. segment URIs repeated within the episode (< 25 % of duration): only the 2nd and later
+ *    occurrences are dropped, the first is kept — unless the URI carries an ad signature,
+ *    in which case all occurrences are dropped as a repeated ad insertion.
  * Safety: never removes more than 40 % of the playlist's duration; master playlists pass through.
  */
 object HLSAdFilter {
@@ -24,6 +29,25 @@ object HLSAdFilter {
     data class Result(val text: String, val removed: Int, val removedSeconds: Double, val reasons: List<String>)
 
     private fun resolve(base: URI, s: String): URI? = try { base.resolve(URI(s.replace(" ", "%20"))) } catch (_: Exception) { null }
+
+    /**
+     * Ad-signature tokens for rule 2. Matched against whole path/host tokens (split on
+     * non-alphanumerics), never raw substrings — a plain `contains("ad")` would false-positive on
+     * words like "download" or "ready". `ad`/`ads` followed by digits (`ad0001.ts`) also counts.
+     */
+    private val adTokens = setOf(
+        "ad", "ads", "advert", "adverts", "advertisement", "advertisements",
+        "promo", "promos", "promotion", "promotions",
+        "commercial", "commercials", "sponsor", "sponsors", "sponsored",
+        "preroll", "midroll", "postroll", "adbreak", "adpod", "interstitial"
+    )
+    private fun looksLikeAd(uri: String): Boolean {
+        val tokens = uri.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
+        return tokens.any { t ->
+            t in adTokens || t.startsWith("advert") || t.startsWith("promo") ||
+                t.matches(Regex("ads?\\d+"))
+        }
+    }
 
     fun filter(text: String, base: URI): Result {
         val lines = text.split("\n").map { it.trim() }
@@ -83,12 +107,31 @@ object HLSAdFilter {
             val bHost = major(blk, ::host)?.first ?: ""
             val bDir = major(blk, ::dir)?.first ?: ""
             val foreign = bHost != mainHost || (dirReliable && bDir != mainDir?.first)
-            if (foreign && dur in 5.0..30.0 && blk.size <= 10) { drop.addAll(blk); reasons.add("foreign $bHost$bDir ${dur.toInt()}s"); continue }
+            // Rule 2: foreign host/dir alone is only a weak signal (P8 — a legit intro/outro on
+            // another directory or a failover-CDN slice looks exactly like that). Only drop when
+            // the block also shows an ad signature: an ad-like URI token, or a mean segment
+            // duration far off the main content's (ads are often cut at a different cadence).
+            val adLike = blk.any { looksLikeAd(segs[it].url?.toString() ?: segs[it].uri) }
+            val mainIdx = all - blk.toSet()
+            val mainAvg = if (mainIdx.isEmpty()) 0.0 else mainIdx.sumOf { segs[it].duration } / mainIdx.size
+            val blkAvg = if (blk.isEmpty()) 0.0 else dur / blk.size
+            val durationOutlier = mainAvg > 0 && (blkAvg < mainAvg * 0.5 || blkAvg > mainAvg * 2.0)
+            if (foreign && dur in 5.0..30.0 && blk.size <= 10 && (adLike || durationOutlier)) { drop.addAll(blk); reasons.add("foreign-ad $bHost$bDir ${dur.toInt()}s"); continue }
             if (mainEncrypted && blk.all { !segs[it].encrypted } && dur in 8.0..30.0) { drop.addAll(blk); reasons.add("clear-in-AES ${dur.toInt()}s") }
         }
         val seen = LinkedHashMap<String, MutableList<Int>>()
         for (i in all) seen.getOrPut(segs[i].url?.toString() ?: segs[i].uri) { ArrayList() }.add(i)
-        val repeated = seen.values.filter { it.size > 1 }.flatten()
+        // Rule 4 (F11): a repeated URI is not by itself proof of an ad — the same segment
+        // may legitimately recur in one episode (live-to-VOD sliding-window overlap, a
+        // static black-field filler, a bumper shared by intro/outro). Keep the first
+        // occurrence and drop only the 2nd and later ones. Exception: a repeat whose URI
+        // carries an ad signature (e.g. promo.ts) is a repeated ad insertion, not legit
+        // reuse — all its occurrences are still dropped (see repeatedSegments).
+        val repeated = ArrayList<Int>()
+        for ((uri, idxs) in seen) {
+            if (idxs.size <= 1) continue
+            if (looksLikeAd(uri)) repeated.addAll(idxs) else repeated.addAll(idxs.drop(1))
+        }
         if (repeated.isNotEmpty()) {
             val rd = repeated.sumOf { segs[it].duration }
             if (rd < total * 0.25) { drop.addAll(repeated); reasons.add("repeated×${repeated.size}") }
@@ -97,7 +140,28 @@ object HLSAdFilter {
         if (drop.isEmpty() || removedSeconds > total * 0.4 || drop.size >= segs.size)
             return Result(text, 0, 0.0, if (drop.isEmpty()) emptyList() else listOf("skipped: too much (${removedSeconds.toInt()}s)"))
 
-        val out = ArrayList(header)
+        val out = ArrayList<String>()
+        // Y14：删段后修正两个序号。MEDIA-SEQUENCE 是首个保留分片的序号，等于原值 + 首个
+        // 保留分片之前被删的分片数；DISCONTINUITY-SEQUENCE 是首个保留分片的 discontinuity
+        // 序号，等于原值 + 首个保留分片之前（包括它自身分界标记）的 #EXT-X-DISCONTINUITY 数。
+        // 中间删段不影响这两个值（其余分片序号由首个序号隐式递增）。无删段时早已原样返回。
+        val firstKept = segs.indices.first { it !in drop }
+        val removedBeforeFirst = drop.count { it < firstKept }
+        val discBeforeFirst = segs.indices.count { it <= firstKept && segs[it].discontinuity }
+        for (line in header) {
+            val up = line.uppercase()
+            when {
+                up.startsWith("#EXT-X-MEDIA-SEQUENCE:") -> {
+                    val v = up.substringAfter(":").trim().toLongOrNull()
+                    out.add(if (v != null) "#EXT-X-MEDIA-SEQUENCE:${v + removedBeforeFirst}" else line)
+                }
+                up.startsWith("#EXT-X-DISCONTINUITY-SEQUENCE:") -> {
+                    val v = up.substringAfter(":").trim().toLongOrNull()
+                    out.add(if (v != null) "#EXT-X-DISCONTINUITY-SEQUENCE:${v + discBeforeFirst}" else line)
+                }
+                else -> out.add(line)
+            }
+        }
         var lastKey: String? = null; var lastMap: String? = null; var disc = false; var first = true
         for ((i, s) in segs.withIndex()) {
             if (i in drop) { if (!first) disc = true; continue }

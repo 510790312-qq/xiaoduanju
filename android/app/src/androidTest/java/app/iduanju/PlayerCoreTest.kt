@@ -4,7 +4,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.iduanju.core.cenc.CENCDecryptor
 import app.iduanju.core.hongguo.HGDanmaku
 import app.iduanju.core.hongguo.HGEpisode
+import app.iduanju.core.hongguo.HGStream
 import app.iduanju.core.hongguo.HGStreamKind
+import app.iduanju.ui.player.EpisodeCache
+import kotlinx.coroutines.runBlocking
 import app.iduanju.ui.components.EpisodeNames
 import app.iduanju.ui.player.CencLayout
 import app.iduanju.ui.player.ExternalDanmaku
@@ -65,6 +68,33 @@ class PlayerCoreTest {
             val part = file.copyOfRange(a, a + n)
             layout.apply(a.toLong(), part, 0, n)
             assertArrayEquals(expect.copyOfRange(a, a + n), part)
+        }
+    }
+
+    @Test fun inlineMasterKeepsSubtitlesButExpiredCacheIsNotReused() = runBlocking {
+        val vid = "offline-hls-" + java.util.UUID.randomUUID()
+        val master = """
+            #EXTM3U
+            #EXT-X-MEDIA:URI="zh.m3u8",GROUP-ID="sub",NAME="中文字幕",TYPE=SUBTITLES
+            #EXT-X-STREAM-INF:BANDWIDTH=100000,SUBTITLES="sub"
+            video.m3u8
+        """.trimIndent()
+        val stream = HGStream("s", "hd", "https://media.example.com/path/master.m3u8",
+            kind = HGStreamKind.hls, lan = false, hlsManifest = master)
+        val expired = System.currentTimeMillis() - 1000
+        val playable = EpisodeCache.open(vid, stream, expiresAt = expired)
+        // Android can expose the same cache through /data/data and /data/user/0.
+        // Match the canonical path check used by the playback data source.
+        val playlist = java.io.File(playable.uri).canonicalFile
+        assertEquals("Unexpected playlist URI ${playable.uri}", EpisodeCache.folder, playlist.parent + java.io.File.separator)
+        try {
+            assertTrue(playlist.readText().contains("https://media.example.com/path/zh.m3u8"))
+            assertEquals(expired, playable.expiresAt)
+            assertFalse(playable.lan)
+            EpisodeCache.remember(vid, playable)
+            assertNull(EpisodeCache.peek(vid))
+        } finally {
+            playlist.delete()
         }
     }
 
