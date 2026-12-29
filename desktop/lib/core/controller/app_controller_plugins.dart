@@ -576,9 +576,7 @@ extension AppControllerPluginsExt on AppController {
             await selectHomeSource(videoSources.first.$1);
           }
           showToast(_formatBackupSummary(res));
-        } else if (lower.endsWith('.idjplugin') ||
-            lower.endsWith('.json') ||
-            lower.endsWith('.txt')) {
+        } else if (lower.endsWith('.idjplugin')) {
           final result = await core!.invoke('plugin.install_file', {
             'path': filePath,
           }) as Map<String, dynamic>;
@@ -626,16 +624,12 @@ extension AppControllerPluginsExt on AppController {
             await refreshSnapshot();
             showToast(_tvboxImportToast(res));
           } else {
-            await core!.invoke('plugin.install_text', {
-              'text': content,
-              'originUrl': filePath,
-            });
-            invalidateDiscoverCaches();
-            await refreshSnapshot();
-            if (activeSourceId == null && videoSources.isNotEmpty) {
-              await selectHomeSource(videoSources.first.$1);
-            }
-            showToast('已安装插件 JSON');
+            // Plugin package or local subscription JSON: one-time import,
+            // relative links are rejected by the core with a named reason.
+            final result = await core!.invoke('plugin.install_file', {
+              'path': filePath,
+            }) as Map<String, dynamic>;
+            await _finishPluginImport(result);
           }
         } else {
           showToast('不支持的文件类型：$fileName');

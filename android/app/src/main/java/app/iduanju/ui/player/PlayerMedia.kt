@@ -57,6 +57,7 @@ import java.util.concurrent.TimeUnit
 
 /** One HTTP client for everything the player fetches (playlists, media, keys, subtitles), so connections are reused. */
 internal object PlayerHttp {
+    const val DEFAULT_UA = MacCMS.UA
     // Segment CDNs may bind playback to the session the playlist response opens
     // (Set-Cookie on the manifest, required on segments): keep an in-memory jar so
     // manifest and segments share one session, as they do in a browser.
