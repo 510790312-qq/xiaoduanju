@@ -225,7 +225,7 @@ class PluginInstance(
 
     @Volatile private var abandoned = false
 
-    private fun <T> run(timeout: Double, f: () -> T): T {
+    private fun <T> run(timeout: Double, label: String = "", f: () -> T): T {
         broken?.let { throw PluginException("E_INTERNAL", it) }
         val fut = thread.submit(Callable {
             try {
@@ -241,7 +241,7 @@ class PluginInstance(
         catch (_: TimeoutException) {
             abandoned = true
             broken = "插件执行超时，已停用（重新打开 App 后恢复）"; fut.cancel(true); thread.shutdownNow()
-            throw PluginException("E_TIMEOUT", "${timeout.toInt()}s")
+            throw PluginException("E_TIMEOUT", (if (label.isEmpty()) "" else "$label ") + "${timeout.toInt()}s 未完成")
         } catch (e: java.util.concurrent.ExecutionException) {
             val c = e.cause
             throw if (c is PluginException) c else PluginException("E_INTERNAL", c?.message ?: c.toString())
@@ -253,10 +253,14 @@ class PluginInstance(
     /** Calls `default[fn](arg)`; returns the parsed JSON result (JSONObject/JSONArray/primitive/JSONObject.NULL).
      * [countWatchdog] mirrors iOS `PluginRuntime.call(countWatchdog:)` — false for calls that must not
      * count toward auto-disable (suggestions, auth/account, and all novel calls on iOS). */
-    fun call(fn: String, arg: JSONObject, timeout: Double = 30.0, countWatchdog: Boolean = true): Any {
+    // Outer budget 60 s: it includes host HTTP time (iOS excludes host calls from its
+    // script timeout), and foreign-format sources retry several seed hosts serially
+    // inside one operation (bootstrap 4 s/host, login/list 12 s/host), so a 30 s cap
+    // killed the instance before a later host could answer.
+    fun call(fn: String, arg: JSONObject, timeout: Double = 60.0, countWatchdog: Boolean = true): Any {
         val result: Any
         try {
-            result = run(timeout) {
+            result = run(timeout, fn) {
                 val e = engine ?: throw PluginException("E_INTERNAL", "插件已停用")
                 host.beginCall()
                 try {

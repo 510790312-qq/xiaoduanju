@@ -428,14 +428,37 @@ async function __http(url, o) {
   }
   const want = String(o.responseType || 'text').toLowerCase();
   const hostType = want === 'json' ? 'json' : (want === 'base64' || want === 'bytes' || want === 'arraybuffer') ? 'base64' : 'text';
+  // Sources retry seed hosts serially inside one operation; a 12-20 s per-request
+  // timeout stacked across hosts blew the plugin operation budget. Cap one request
+  // at 8 s, and fast-fail origins that timed out in the last 10 minutes at 1.5 s so
+  // the source reaches a live host sooner on the next operation too.
+  const origin = (full.match(/^https?:\/\/[^/?#]+/i) || [''])[0].toLowerCase();
+  let dead = {};
+  try { dead = host.storage.get('webox.deadOrigins') || {}; } catch (e) {}
+  const asked = Number(o.timeoutMs || o.timeout || 12000) || 12000;
+  let timeout = Math.min(Math.max(asked, 1000), 8000);
+  if (origin && dead[origin] && Date.now() - dead[origin] < 600000) timeout = Math.min(timeout, 1500);
   const req = {
     url: full, method: o.method || (body !== undefined ? 'POST' : 'GET'),
     headers, body, bodyType,
-    timeout: o.timeoutMs || o.timeout || 20000, responseType: hostType
+    timeout, responseType: hostType
   };
   if (o.cookies && typeof o.cookies === 'object') req.cookies = o.cookies;
   if (o.redirect) req.redirect = String(o.redirect);
-  const r = await host.http.request(req);
+  let r;
+  try {
+    r = await host.http.request(req);
+  } catch (e) {
+    if (origin && e && e.code === 'E_TIMEOUT') {
+      try { dead[origin] = Date.now(); host.storage.set('webox.deadOrigins', dead); } catch (x) {}
+      const path = full.slice(origin.length).split(/[?#]/)[0];
+      throw host.error('E_TIMEOUT', origin + path + ' 请求超时（' + Math.round(timeout / 1000) + 's）');
+    }
+    throw e;
+  }
+  if (origin && dead[origin]) {
+    try { delete dead[origin]; host.storage.set('webox.deadOrigins', dead); } catch (x) {}
+  }
   if (o.maxResponseBytes && r.body !== undefined && r.body !== null) {
     const size = hostType === 'base64' ? Math.floor(String(r.body).length * 3 / 4)
       : (typeof r.body === 'string' ? r.body.length : JSON.stringify(r.body).length);

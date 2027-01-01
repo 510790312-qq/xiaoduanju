@@ -62,6 +62,7 @@ class WeBoxImportTest {
             "host.html.parse", "rsaEncrypt", "rsaDecrypt", "maxResponseBytes", "o.query",
             "o.json", "coverHeaders", "hlsManifest", "CENC", "E_CONFIG", "E_RATE_LIMIT",
             "E_CANCELLED", "E_INTERACTION", "purpose: 'play'", "surface: 'home'", "limit: 60",
+            "webox.deadOrigins", "8000", "1500", "请求超时",
         )) assertTrue(needle, bundle.source.contains(needle))
     }
 
