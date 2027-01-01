@@ -65,6 +65,13 @@ class WeBoxImportTest {
         )) assertTrue(needle, bundle.source.contains(needle))
     }
 
+    @Test fun encryptedContainerRecognized() {
+        assertTrue(WeBoxImport.isEncryptedWeBox("WBXJS1.AVHDhMjbTUzWZckT7o3lA"))
+        assertTrue(WeBoxImport.isEncryptedWeBox("  WBXJS1.AVHD"))
+        assertFalse(WeBoxImport.isEncryptedWeBox(sample))
+        assertFalse(WeBoxImport.isWeBox("WBXJS1.AVHDhMjbTUzWZckT7o3lA"))
+    }
+
     @Test fun manifestJsonIsValidBundle() {
         val o = JSONObject(WeBoxImport.bundle(sample))
         assertTrue(o.has("manifest") && o.has("files"))

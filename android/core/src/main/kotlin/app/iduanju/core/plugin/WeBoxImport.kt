@@ -21,6 +21,16 @@ object WeBoxImport {
     fun isWeBox(text: String): Boolean =
         text.contains("WeBox.define") && Regex("""WeBox\s*\.\s*define\s*\(""").containsMatchIn(text)
 
+    /**
+     * Encrypted WeBox container (`WBXJS1.` + base64url ciphertext, `.webox.enc`):
+     * the payload carries no algorithm/parameter header and there is no public
+     * specification, so decoding depends on a secret embedded in the WeBox host.
+     * Recognize it only to give a clear message instead of a generic parse error;
+     * plaintext `.webox.js` sources import normally via [isWeBox].
+     */
+    fun isEncryptedWeBox(text: String): Boolean =
+        text.trimStart().startsWith("WBXJS1.")
+
     private fun field(text: String, key: String): String? {
         // Only look inside the define({...}) head so later same-named keys don't win.
         val head = text.substringAfter("WeBox.define", "").take(2000)

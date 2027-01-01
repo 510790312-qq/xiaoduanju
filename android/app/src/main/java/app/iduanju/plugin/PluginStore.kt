@@ -227,6 +227,9 @@ class PluginStore(private val ctx: Context,
     fun prepareInstall(rawText: String): PendingInstall {
         // WeBox JS sources (.webox.js file/paste/subscription link) convert to a synthesized
         // idj1 bundle here so every import path shares validation, storage and playback.
+        if (app.iduanju.core.plugin.WeBoxImport.isEncryptedWeBox(rawText)) {
+            throw PluginException("E_INSTALL", "这是加密的 WeBox 源（.webox.enc），只能在 WeBox 里用；请让源作者提供明文 .webox.js 再导入")
+        }
         val text = if (app.iduanju.core.plugin.WeBoxImport.isWeBox(rawText)) {
             try { app.iduanju.core.plugin.WeBoxImport.bundle(rawText) }
             catch (e: app.iduanju.core.plugin.WeBoxImport.Rejected) { throw PluginException("E_INSTALL", e.message ?: "WeBox 源格式不对") }
