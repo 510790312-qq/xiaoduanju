@@ -396,6 +396,7 @@ function __bytesToBase64(bytes) {
   }
   return host.codec.convert(bin, 'latin1', 'base64');
 }
+const __mirrorSeen = {};
 async function __http(url, o) {
   let full = url;
   if (o.query && typeof o.query === 'object') {
@@ -438,6 +439,17 @@ async function __http(url, o) {
   const asked = Number(o.timeoutMs || o.timeout || 12000) || 12000;
   let timeout = Math.min(Math.max(asked, 1000), 8000);
   if (origin && dead[origin] && Date.now() - dead[origin] < 600000) timeout = Math.min(timeout, 1500);
+  // Mirror retries: the same method+path+body sent to another origin within
+  // 2 minutes is a seed-host fallback. Cap those at 3 s so nine slow hosts
+  // cannot stack past the 60 s operation budget before a live one answers
+  // (device VPN: bootstrap 9x4 s + login/list 12 s hosts timed out home).
+  const pathOnly = origin ? full.slice(origin.length).split(/[?#]/)[0] : full;
+  const mirrorKey = (o.method || (body !== undefined ? 'POST' : 'GET')) + ' ' + pathOnly + ' ' + String(body || '').length;
+  const nowMs = Date.now();
+  for (const k of Object.keys(__mirrorSeen)) if (nowMs - __mirrorSeen[k].ts > 120000) delete __mirrorSeen[k];
+  const seen = __mirrorSeen[mirrorKey];
+  if (seen && origin && seen.origin !== origin) timeout = Math.min(timeout, 3000);
+  if (origin) __mirrorSeen[mirrorKey] = { origin, ts: nowMs };
   const req = {
     url: full, method: o.method || (body !== undefined ? 'POST' : 'GET'),
     headers, body, bodyType,
@@ -449,10 +461,12 @@ async function __http(url, o) {
   try {
     r = await host.http.request(req);
   } catch (e) {
-    if (origin && e && e.code === 'E_TIMEOUT') {
+    if (origin && e && (e.code === 'E_TIMEOUT' || e.code === 'E_NETWORK')) {
       try { dead[origin] = Date.now(); host.storage.set('webox.deadOrigins', dead); } catch (x) {}
-      const path = full.slice(origin.length).split(/[?#]/)[0];
-      throw host.error('E_TIMEOUT', origin + path + ' 请求超时（' + Math.round(timeout / 1000) + 's）');
+      if (e.code === 'E_TIMEOUT') {
+        const path = full.slice(origin.length).split(/[?#]/)[0];
+        throw host.error('E_TIMEOUT', origin + path + ' 请求超时（' + Math.round(timeout / 1000) + 's）');
+      }
     }
     throw e;
   }
