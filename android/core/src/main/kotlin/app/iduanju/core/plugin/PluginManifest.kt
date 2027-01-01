@@ -35,6 +35,9 @@ open class PluginException(val code: String, message: String) : Exception(messag
             "E_HTTP" -> "站点返回错误：$m"
             "E_RATE_LIMIT" -> "请求太频繁，稍后再试：$m"
             "E_LOGIN_REQUIRED" -> "需要登录：$m"
+            "E_CONFIG" -> "需要先完成配置：$m"
+            "E_CANCELLED" -> "已取消：$m"
+            "E_INTERACTION" -> "需要交互操作：$m"
             else -> "$m ($code)"
         }
     }

@@ -45,6 +45,26 @@ class WeBoxImportTest {
         assertTrue(WeBoxImport.pluginId(null, "seed").startsWith("webox.src."))
     }
 
+    @Test fun settingsFieldsExtractedAndAdapterSurface() {
+        val src = sample.replace(
+            "settings:{fields:[]}",
+            "settings:{fields:[{key:'quality',label:'画质',type:'select',default:'auto'},{key:'token',label:'令牌',type:'password',default:''},{key:'bad-key!',label:'x',type:'text'}]}",
+        )
+        val bundle = PluginBundle.parse(WeBoxImport.bundle(src))
+        assertEquals(2, bundle.manifest.settings.size)
+        assertEquals("quality", bundle.manifest.settings[0].key)
+        assertEquals("auto", bundle.manifest.settings[0].default)
+        assertEquals("secret", bundle.manifest.settings[1].type)
+        // Adapter surface: session namespace, capabilities, html, rsa, http options, poster
+        // objects, memory-HLS manifest mapping, unsupported-source reasons, error codes.
+        for (needle in listOf(
+            "webox.session.", "capabilities", "memoryHls", "imageHeaders", "compute: false",
+            "host.html.parse", "rsaEncrypt", "rsaDecrypt", "maxResponseBytes", "o.query",
+            "o.json", "coverHeaders", "hlsManifest", "CENC", "E_CONFIG", "E_RATE_LIMIT",
+            "E_CANCELLED", "E_INTERACTION", "purpose: 'play'", "surface: 'home'", "limit: 60",
+        )) assertTrue(needle, bundle.source.contains(needle))
+    }
+
     @Test fun manifestJsonIsValidBundle() {
         val o = JSONObject(WeBoxImport.bundle(sample))
         assertTrue(o.has("manifest") && o.has("files"))
