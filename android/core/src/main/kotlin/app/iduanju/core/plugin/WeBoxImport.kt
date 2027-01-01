@@ -81,7 +81,7 @@ object WeBoxImport {
             .put("author", JSONObject().put("name", "WeBox 导入")).put("type", "video").put("adult", adult)
             .put("minAppVersion", "1.5").put("entry", "main.js")
             .put("permissions", JSONObject().put("http", JSONArray(domains)).put("media", JSONArray(domains)).put("storage", true))
-            .put("capabilities", JSONArray(listOf("home", "category", "search", "detail", "play")))
+            .put("capabilities", JSONArray(listOf("home", "category", "search", "detail", "play", "filterPanel", "suggestions")))
             .put("integrity", JSONObject().put("files", JSONObject().put("main.js", hash)))
         return JSONObject().put("manifest", manifest).put("files", JSONObject().put("main.js", source)).toString()
     }
@@ -170,11 +170,14 @@ export default {
     const r = await __def.list(__ctx(), req);
     return Object.assign({ categories }, __page(r));
   },
-  async category({ id, page }) {
+  async category({ id, page, filters: sel }) {
     const filters = await __filters();
     const first = filters.find((f) => f && Array.isArray(f.options) && f.options.length);
     const req = { cursor: __cursor(page), filters: {}, refresh: !page || page <= 1 };
-    if (first) req.filters[first.key] = id || (first.default !== undefined ? first.default : first.options[0].value);
+    if (first) {
+      const picked = id === '__filter' && Array.isArray(sel) && sel.length ? sel[0] : id;
+      req.filters[first.key] = (picked && picked !== '__filter') ? picked : (first.default !== undefined ? first.default : first.options[0].value);
+    }
     return __page(await __def.list(__ctx(), req));
   },
   async search({ keyword, page }) {
@@ -186,12 +189,27 @@ export default {
       title: d.title || '', cover: d.poster || d.cover || '', desc: d.summary || d.description || '',
       lines: (d.groups || []).map((g) => ({
         name: g.name || '播放',
-        episodes: (g.episodes || []).map((e) => ({ id: String(e.id), name: e.name || '' }))
+        episodes: (g.episodes || []).map((e) => ({ id: encodeURIComponent(String(g.id || 'main')) + '|' + String(e.id), name: e.name || '' }))
       }))
     };
   },
-  async play({ id, episodeId }) {
-    const r = await __def.play(__ctx(), { contentId: String(id), episodeId: String(episodeId), groupId: 'main' });
+  async filterPanel() {
+    const filters = await __filters();
+    return { rows: filters.filter((f) => f && Array.isArray(f.options) && f.options.length).map((f) => ({
+      type: String(f.key), name: String(f.label || f.key), selectType: 2,
+      items: f.options.map((o) => ({ id: String(o.value), name: String(o.label || o.value) }))
+    })) };
+  },
+  async suggestions({ keyword, limit }) {
+    const r = await __def.search(__ctx(), { query: String(keyword || ''), cursor: null, filters: {} });
+    return { items: __items(r).slice(0, limit || 10) };
+  },
+  async play({ id, episodeId, line }) {
+    const raw = String(episodeId || '');
+    const sep = raw.indexOf('|');
+    const groupId = sep > 0 ? decodeURIComponent(raw.slice(0, sep)) : 'main';
+    const epId = sep > 0 ? raw.slice(sep + 1) : raw;
+    const r = await __def.play(__ctx(), { contentId: String(id), episodeId: epId, groupId });
     return {
       streams: ((r && r.sources) || []).map((s) => ({
         url: s.url, name: s.name || '',
