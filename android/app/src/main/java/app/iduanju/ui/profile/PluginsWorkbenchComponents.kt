@@ -1079,3 +1079,61 @@ internal fun originLabel(o: String) = when {
     o == "内置" -> "X短剧"; o == "paste" -> "粘贴"; o == "file" -> "文件"; o.startsWith("订阅：") -> "订阅"
     o.startsWith("https://") -> runCatching { java.net.URI(o).host }.getOrNull() ?: "网址"; else -> o
 }
+
+/** Manifest settings editor (idj1 settings / WeBox settings.fields): text, secret
+ *  (password, masked) and select fields; saving persists per plugin and reloads the
+ *  source so ctx.settings takes effect immediately. */
+@Composable
+internal fun PluginSettingsDialog(
+    pluginId: String,
+    pluginName: String,
+    store: PluginStore,
+    onDismiss: () -> Unit,
+    onToast: (String?, String?) -> Unit,
+) {
+    val fields = remember(pluginId) { store.manifest(pluginId)?.settings.orEmpty() }
+    val saved = remember(pluginId) { store.settingValues(pluginId) }
+    val values = remember(pluginId) {
+        mutableStateMapOf<String, String>().apply {
+            fields.forEach { put(it.key, saved[it.key] ?: it.default ?: "") }
+        }
+    }
+    GlassConfirm(
+        onDismiss,
+        "$pluginName · 源设置",
+        "保存",
+        {
+            store.saveSettingValues(pluginId, values.toMap())
+            onDismiss()
+            onToast("已保存「$pluginName」源设置，重新打开源生效", null)
+        },
+        message = "填写后保存，源会重新加载并使用新设置。",
+    ) {
+        if (fields.isEmpty()) {
+            Text("这个源没有可填写的设置项。", color = IdjThemeColors.secondary, fontSize = 13.sp)
+        }
+        fields.forEachIndexed { idx, f ->
+            if (idx > 0) Spacer(Modifier.height(10.dp))
+            if (f.type == "select" && f.options.isNotEmpty()) {
+                Text(f.name.ifBlank { f.key }, color = IdjThemeColors.secondary, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    f.options.forEach { opt ->
+                        WorkbenchChip(opt, values[f.key] == opt) { values[f.key] = opt }
+                    }
+                }
+            } else {
+                GlassTextField(
+                    values[f.key] ?: "",
+                    { values[f.key] = it },
+                    label = f.name.ifBlank { f.key },
+                    placeholder = f.default ?: "",
+                    secure = f.type == "secret",
+                )
+            }
+        }
+    }
+}

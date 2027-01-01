@@ -351,12 +351,38 @@ class PluginStore(private val ctx: Context,
         runCatching { app.iduanju.IdjApp.instance.toolStreams.clearPlugin(id) }
     }
 
+    /** User-filled manifest settings (WeBox settings.fields land here too), persisted per
+     *  plugin in app-private storage; secret values stay in this file and reach the JS
+     *  only as @@secret:key@@ placeholders substituted by the host. */
+    fun settingValues(id: String): Map<String, String> = runCatching {
+        val f = File(root, "$id/settings.json")
+        if (!f.isFile) return emptyMap()
+        val o = JSONObject(f.readText())
+        o.keys().asSequence().associateWith { o.optString(it) }
+    }.getOrDefault(emptyMap())
+
+    fun saveSettingValues(id: String, values: Map<String, String>) {
+        val dir = File(root, id).apply { mkdirs() }
+        val o = JSONObject()
+        values.forEach { (k, v) -> if (v.isNotEmpty()) o.put(k, v) }
+        File(dir, "settings.json").writeText(o.toString())
+        // Reload the source so ctx.settings picks the new values up immediately.
+        synchronized(live) { live.remove(id)?.inst?.close() }
+        onMainSync {
+            app.iduanju.data.Catalog.invalidatePlugin(id)
+            app.iduanju.ui.home.PluginEditorialCache.invalidate(id)
+            app.iduanju.ui.home.BoardCache.invalidate(id)
+        }
+        log(id, "已保存源设置")
+    }
+
     fun clearData(id: String) {
         synchronized(live) { live.remove(id)?.inst?.close() }
         PluginCfSolver.removeStore(id)
         val dir = File(root, id)
         runCatching { File(dir, "cookies.json").delete() }
         runCatching { File(dir, "storage.json").delete() }
+        runCatching { File(dir, "settings.json").delete() }
         app.iduanju.ui.components.SiteVerifyHost.clearCooldown()
         onMainSync {
             app.iduanju.data.Catalog.invalidatePlugin(id)
@@ -660,7 +686,9 @@ class PluginStore(private val ctx: Context,
         val b = PluginBundle.parse(text)
         refreshDanmakuCap(id, b)
         val initialExtra = extraDomains(id)
-        val host = PluginHost(b.manifest, File(root, id), extraDomains = initialExtra, log = { log(id, it) }).apply {
+        val savedSettings = settingValues(id)
+        val host = PluginHost(b.manifest, File(root, id), settings = savedSettings,
+            extraDomains = initialExtra, secrets = { savedSettings[it] }, log = { log(id, it) }).apply {
             onCfAutoSolve = { url ->
                 // U13: hidden-WebView auto-solve (iOS PluginCF.solveBlocking). Only cookies for
                 // allow-listed hosts are imported — the per-plugin isolation boundary, since

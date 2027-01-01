@@ -65,6 +65,18 @@ class WeBoxImportTest {
         )) assertTrue(needle, bundle.source.contains(needle))
     }
 
+    @Test fun loginSettingsFieldsExtracted() {
+        val src = sample.replace(
+            "settings:{fields:[]}",
+            "settings:{fields:[{key:'mobile',label:'手机号',type:'text',default:''},{key:'area',label:'短信区号',type:'text',default:'86'},{key:'password',label:'密码',type:'password',default:''},{key:'code',label:'短信验证码',type:'text',default:''}]}",
+        )
+        val s = PluginBundle.parse(WeBoxImport.bundle(src)).manifest.settings
+        assertEquals(listOf("mobile", "area", "password", "code"), s.map { it.key })
+        assertEquals("86", s[1].default)
+        assertEquals("secret", s[2].type)
+        assertEquals("text", s[0].type)
+    }
+
     @Test fun encryptedContainerRecognized() {
         assertTrue(WeBoxImport.isEncryptedWeBox("WBXJS1.AVHDhMjbTUzWZckT7o3lA"))
         assertTrue(WeBoxImport.isEncryptedWeBox("  WBXJS1.AVHD"))
