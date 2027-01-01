@@ -230,10 +230,19 @@ class PluginStore(private val ctx: Context,
         if (app.iduanju.core.plugin.WeBoxImport.isEncryptedWeBox(rawText)) {
             throw PluginException("E_INSTALL", "这是加密的 WeBox 源（.webox.enc），只能在 WeBox 里用；请让源作者提供明文 .webox.js 再导入")
         }
-        val text = if (app.iduanju.core.plugin.WeBoxImport.isWeBox(rawText)) {
-            try { app.iduanju.core.plugin.WeBoxImport.bundle(rawText) }
-            catch (e: app.iduanju.core.plugin.WeBoxImport.Rejected) { throw PluginException("E_INSTALL", e.message ?: "WeBox 源格式不对") }
+        // REXENC v2 container: fetch the content key from the original service
+        // (may refuse without its authorization), decrypt to a WeBox source,
+        // then share the adapter path below. Blocking, like download().
+        val decoded = if (app.iduanju.core.plugin.WeBoxImport.isRexEnc(rawText)) {
+            try { app.iduanju.core.plugin.WeBoxImport.decodeRexEnc(rawText) }
+            catch (e: app.iduanju.core.plugin.WeBoxImport.Rejected) {
+                throw PluginException("E_INSTALL", e.message ?: "REXENC 源解密失败")
+            }
         } else rawText
+        val text = if (app.iduanju.core.plugin.WeBoxImport.isWeBox(decoded)) {
+            try { app.iduanju.core.plugin.WeBoxImport.bundle(decoded) }
+            catch (e: app.iduanju.core.plugin.WeBoxImport.Rejected) { throw PluginException("E_INSTALL", e.message ?: "WeBox 源格式不对") }
+        } else decoded
         val b = PluginBundle.parse(text)
         val m = b.manifest
         val existing = plugins.firstOrNull { it.id == m.id }
@@ -836,7 +845,10 @@ class PluginStore(private val ctx: Context,
             return Pasted.Plugin(install(t, origin ?: "paste"))
         }
         val body = download(t)
-        if (app.iduanju.core.plugin.WeBoxImport.isWeBox(body)) return Pasted.Plugin(install(body, origin ?: t))
+        if (app.iduanju.core.plugin.WeBoxImport.isWeBox(body) ||
+            app.iduanju.core.plugin.WeBoxImport.isRexEnc(body) ||
+            app.iduanju.core.plugin.WeBoxImport.isEncryptedWeBox(body)
+        ) return Pasted.Plugin(install(body, origin ?: t))
         if (M3UImport.isChannelList(body)) return Pasted.Plugin(installM3U(body, t, name, origin ?: t))
         if (isTVBox(body)) return Pasted.TVBox(t)
         val decodedBody = runCatching { app.iduanju.core.tvbox.TVBoxDecoder.decode(body.toByteArray()) }.getOrNull()

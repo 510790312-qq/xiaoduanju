@@ -72,6 +72,73 @@ class WeBoxImportTest {
         assertFalse(WeBoxImport.isWeBox("WBXJS1.AVHDhMjbTUzWZckT7o3lA"))
     }
 
+    // REXENC v2 self-built vector: encrypt the sample source with a known key,
+    // wrap it in the container shape, and decrypt back through the public spec.
+    private fun rexContainer(plain: String, key: ByteArray): String {
+        val iv = ByteArray(12) { it.toByte() }
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            javax.crypto.Cipher.ENCRYPT_MODE,
+            javax.crypto.spec.SecretKeySpec(key, "AES"),
+            javax.crypto.spec.GCMParameterSpec(128, iv),
+        )
+        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        val b64 = java.util.Base64.getEncoder()
+        val header = JSONObject()
+            .put("v", 2).put("mkv", "rex-1").put("alg", "A256GCM")
+            .put("iv", b64.encodeToString(iv))
+            .put("kb", b64.encodeToString(ByteArray(60) { 7 }))
+        return "REXENC\n$header\n${b64.encodeToString(ct)}"
+    }
+
+    @Test fun rexEncRoundTrip() {
+        val key = ByteArray(32) { (it * 3 + 1).toByte() }
+        val text = rexContainer(sample, key)
+        assertTrue(WeBoxImport.isRexEnc(text))
+        assertFalse(WeBoxImport.isRexEnc(sample))
+        val decoded = WeBoxImport.decodeRexEnc(text) { kb ->
+            assertEquals(60, java.util.Base64.getDecoder().decode(kb).size)
+            key
+        }
+        assertEquals(sample, decoded)
+        assertTrue(WeBoxImport.isWeBox(decoded))
+        // Wrong key → authentication failure with a specific message.
+        val wrong = runCatching {
+            WeBoxImport.decodeRexEnc(text) { ByteArray(32) }
+        }.exceptionOrNull()
+        assertTrue(wrong is WeBoxImport.Rejected)
+        assertTrue(wrong!!.message!!.contains("认证解密失败"))
+        // Bad header version → unsupported message.
+        val bad = runCatching {
+            WeBoxImport.parseRexEnc(text.replace("\"v\":2", "\"v\":3"))
+        }.exceptionOrNull()
+        assertTrue(bad!!.message!!.contains("不支持此 REXENC"))
+    }
+
+    @Test fun rexKeyFetchAndAuthorizationRefusal() {
+        val key = ByteArray(32) { 9 }
+        val server = okhttp3.mockwebserver.MockWebServer()
+        try {
+            server.enqueue(
+                okhttp3.mockwebserver.MockResponse().setResponseCode(200)
+                    .setBody(JSONObject().put("key", java.util.Base64.getEncoder().encodeToString(key)).toString()),
+            )
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(403).setBody("{}"))
+            server.start()
+            val endpoint = server.url("/api/widgets/key-session").toString()
+            val kb = java.util.Base64.getEncoder().encodeToString(ByteArray(60) { 7 })
+            assertTrue(key.contentEquals(WeBoxImport.fetchRexKey(kb, endpoint)))
+            val sent = JSONObject(server.takeRequest().body.readUtf8())
+            assertEquals(kb, sent.getString("kb"))
+            assertEquals("rex-1", sent.getString("mkv"))
+            val refused = runCatching { WeBoxImport.fetchRexKey(kb, endpoint) }.exceptionOrNull()
+            assertTrue(refused is WeBoxImport.Rejected)
+            assertTrue(refused!!.message!!.contains("需要原服务认可的授权"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
     @Test fun manifestJsonIsValidBundle() {
         val o = JSONObject(WeBoxImport.bundle(sample))
         assertTrue(o.has("manifest") && o.has("files"))

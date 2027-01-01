@@ -1,9 +1,17 @@
 package app.iduanju.core.plugin
 
 import app.iduanju.core.util.Base64Codec
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * WeBox JS source (`WeBox.define({api,id,name,version,filters,list,search,detail,play})`)
@@ -30,6 +38,104 @@ object WeBoxImport {
      */
     fun isEncryptedWeBox(text: String): Boolean =
         text.trimStart().startsWith("WBXJS1.")
+
+    /**
+     * REXENC v2 encrypted source container, per the public WeBox-for-IOS
+     * implementation (zhangx16/WeBox-for-IOS, GPL-3.0; reimplemented here from
+     * the format description, not copied): `REXENC\n` + one-line JSON header
+     * `{v:2,mkv:"rex-1",alg:"A256GCM",iv,kb}` + base64 ciphertext (AES-256-GCM,
+     * 16-byte tag appended). The 32-byte content key is obtained by POSTing
+     * `{kb, mkv:"rex-1"}` to the original key service, which may refuse
+     * (401/403 = needs authorization the service recognizes). The decrypted
+     * plaintext is an ordinary WeBox JS source and imports via [bundle].
+     */
+    fun isRexEnc(text: String): Boolean =
+        text.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("REXENC")
+
+    class RexContainer(val iv: ByteArray, val keyBlob: String, val ciphertext: ByteArray)
+
+    private const val REX_MAX_BYTES = 2 * 1024 * 1024
+    private const val REX_KEY_ENDPOINT = "https://api.rexnow.tv/api/widgets/key-session"
+
+    fun parseRexEnc(text: String): RexContainer {
+        val clean = text.trim('\uFEFF', ' ', '\t', '\r', '\n')
+        if (clean.toByteArray(Charsets.UTF_8).size > REX_MAX_BYTES) throw Rejected("REXENC 文件超过 2 MB")
+        if (!clean.startsWith("REXENC\n")) throw Rejected("REXENC 文件头或换行格式无效")
+        val tail = clean.substring(7)
+        val newline = tail.indexOf('\n')
+        if (newline < 0 || tail.substring(0, newline).toByteArray(Charsets.UTF_8).size > 4096) {
+            throw Rejected("REXENC JSON 头缺失或无效")
+        }
+        val header = runCatching { JSONObject(tail.substring(0, newline)) }.getOrNull()
+            ?: throw Rejected("REXENC JSON 头缺失或无效")
+        if (header.optDouble("v", -1.0) != 2.0 || header.optString("mkv") != "rex-1" ||
+            header.optString("alg") != "A256GCM"
+        ) throw Rejected("不支持此 REXENC 容器版本、密钥协议或算法")
+        val iv = runCatching { Base64Codec.decode(header.optString("iv")) }.getOrNull()
+        if (iv == null || iv.size != 12) throw Rejected("REXENC IV 长度无效")
+        val keyBlob = header.optString("kb")
+        val decodedKb = runCatching { Base64Codec.decode(keyBlob) }.getOrNull()
+        if (decodedKb == null || decodedKb.size != 60) throw Rejected("REXENC 取钥参数长度无效")
+        val body = tail.substring(newline + 1).filterNot { it.isWhitespace() }
+        val ciphertext = runCatching { Base64Codec.decode(body) }.getOrNull()
+        if (ciphertext == null || ciphertext.size <= 16) throw Rejected("REXENC 正文缺少有效密文或认证标签")
+        return RexContainer(iv, keyBlob, ciphertext)
+    }
+
+    fun decryptRexEnc(container: RexContainer, key: ByteArray): String {
+        if (key.size != 32) throw Rejected("REXENC 内容密钥长度无效")
+        val plain = try {
+            Cipher.getInstance("AES/GCM/NoPadding").run {
+                init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, container.iv))
+                doFinal(container.ciphertext)
+            }
+        } catch (e: Exception) {
+            throw Rejected("REXENC 认证解密失败，密钥不匹配或文件已损坏")
+        }
+        if (plain.size > REX_MAX_BYTES) throw Rejected("REXENC 解密正文超过限制")
+        return try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(plain)).toString()
+        } catch (e: Exception) {
+            throw Rejected("REXENC 解密正文不是有效 UTF-8 脚本")
+        }
+    }
+
+    /** Blocking key fetch from the original service; [endpoint] overridable for tests. */
+    fun fetchRexKey(keyBlob: String, endpoint: String = REX_KEY_ENDPOINT): ByteArray {
+        if (!endpoint.startsWith("https://", ignoreCase = true) &&
+            !endpoint.startsWith("http://127.0.0.1") && !endpoint.startsWith("http://localhost")
+        ) throw Rejected("REXENC 取钥服务必须使用 HTTPS")
+        val client = OkHttpClient.Builder()
+            .connectTimeout(25, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS).build()
+        val payload = JSONObject().put("kb", keyBlob).put("mkv", "rex-1").toString()
+        val request = Request.Builder().url(endpoint)
+            .header("Accept", "application/json")
+            .header("User-Agent", "WeBox/REXENC-v2")
+            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        val (code, body) = try {
+            client.newCall(request).execute().use { it.code to (it.body?.string() ?: "") }
+        } catch (e: Exception) {
+            throw Rejected("REXENC 取钥失败（网络：${e.javaClass.simpleName}）")
+        }
+        if (code == 401 || code == 403) throw Rejected("REXENC 取钥被拒绝，需要原服务认可的授权")
+        if (code !in 200..299) throw Rejected("REXENC 取钥失败（HTTP $code）")
+        if (body.toByteArray(Charsets.UTF_8).size > 65536) throw Rejected("REXENC 取钥响应无效")
+        val key = runCatching {
+            Base64Codec.decode(JSONObject(body).optString("key"))
+        }.getOrNull()
+        if (key == null || key.size != 32) throw Rejected("REXENC 取钥响应或内容密钥无效")
+        return key
+    }
+
+    /** REXENC text → plaintext WeBox source. Blocking (key fetch). */
+    fun decodeRexEnc(text: String, keyFetcher: (String) -> ByteArray = { fetchRexKey(it) }): String {
+        val container = parseRexEnc(text)
+        return decryptRexEnc(container, keyFetcher(container.keyBlob))
+    }
 
     private fun field(text: String, key: String): String? {
         // Only look inside the define({...}) head so later same-named keys don't win.
