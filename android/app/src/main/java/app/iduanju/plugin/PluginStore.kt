@@ -224,7 +224,13 @@ class PluginStore(private val ctx: Context,
      * （TOFU pin + 签名验证，在探针执行脚本之前）→ offline syntax check in a throw-away sandbox
      * with neutered permissions → required exports → permission diff vs the installed manifest.
      * Does not write anything to disk. */
-    fun prepareInstall(text: String): PendingInstall {
+    fun prepareInstall(rawText: String): PendingInstall {
+        // WeBox JS sources (.webox.js file/paste/subscription link) convert to a synthesized
+        // idj1 bundle here so every import path shares validation, storage and playback.
+        val text = if (app.iduanju.core.plugin.WeBoxImport.isWeBox(rawText)) {
+            try { app.iduanju.core.plugin.WeBoxImport.bundle(rawText) }
+            catch (e: app.iduanju.core.plugin.WeBoxImport.Rejected) { throw PluginException("E_INSTALL", e.message ?: "WeBox 源格式不对") }
+        } else rawText
         val b = PluginBundle.parse(text)
         val m = b.manifest
         val existing = plugins.firstOrNull { it.id == m.id }
@@ -827,6 +833,7 @@ class PluginStore(private val ctx: Context,
             return Pasted.Plugin(install(t, origin ?: "paste"))
         }
         val body = download(t)
+        if (app.iduanju.core.plugin.WeBoxImport.isWeBox(body)) return Pasted.Plugin(install(body, origin ?: t))
         if (M3UImport.isChannelList(body)) return Pasted.Plugin(installM3U(body, t, name, origin ?: t))
         if (isTVBox(body)) return Pasted.TVBox(t)
         val decodedBody = runCatching { app.iduanju.core.tvbox.TVBoxDecoder.decode(body.toByteArray()) }.getOrNull()
