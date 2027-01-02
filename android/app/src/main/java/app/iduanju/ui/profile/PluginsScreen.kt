@@ -145,7 +145,6 @@ fun PluginsScreen(onBack: () -> Unit) {
     var loginPluginId by remember { mutableStateOf<String?>(null) }
     var viewingLogPlugin by remember { mutableStateOf<Pair<String, String>?>(null) }
     var managingDomainsPlugin by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var settingsPlugin by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("all") }
@@ -448,7 +447,6 @@ fun PluginsScreen(onBack: () -> Unit) {
                     onOpenLogin = { loginPluginId = it },
                     onOpenLogs = { id, name -> viewingLogPlugin = id to name },
                     onOpenDomains = { id, name -> managingDomainsPlugin = id to name },
-                    onOpenSettings = { id, name -> settingsPlugin = id to name },
                     onRemove = { key, name -> removing = key to name },
                     report = ::report,
                     runTask = ::run,
@@ -522,15 +520,6 @@ fun PluginsScreen(onBack: () -> Unit) {
             pluginName = pname,
             store = store,
             onDismiss = { managingDomainsPlugin = null },
-            onToast = { ok, err -> report(ok, err) },
-        )
-    }
-    settingsPlugin?.let { (pid, pname) ->
-        PluginSettingsDialog(
-            pluginId = pid,
-            pluginName = pname,
-            store = store,
-            onDismiss = { settingsPlugin = null },
             onToast = { ok, err -> report(ok, err) },
         )
     }
@@ -690,7 +679,6 @@ private fun PluginsMainList(
     onOpenLogin: (String) -> Unit,
     onOpenLogs: (String, String) -> Unit,
     onOpenDomains: (String, String) -> Unit,
-    onOpenSettings: (String, String) -> Unit,
     onRemove: (String, String) -> Unit,
     report: (String?, String?) -> Unit,
     runTask: (suspend () -> String) -> Unit,
@@ -792,7 +780,6 @@ private fun PluginsMainList(
                 onOpenLogin = onOpenLogin,
                 onOpenLogs = onOpenLogs,
                 onOpenDomains = onOpenDomains,
-                onOpenSettings = onOpenSettings,
                 onRemove = onRemove,
                 report = report,
                 runTask = runTask,
@@ -854,7 +841,6 @@ private fun LazyListScope.channelWorkbenchItems(
     onOpenLogin: (String) -> Unit,
     onOpenLogs: (String, String) -> Unit,
     onOpenDomains: (String, String) -> Unit,
-    onOpenSettings: (String, String) -> Unit,
     onRemove: (String, String) -> Unit,
     report: (String?, String?) -> Unit,
     runTask: (suspend () -> String) -> Unit,
@@ -1010,9 +996,6 @@ private fun LazyListScope.channelWorkbenchItems(
                                             }
                                         })
                                     }
-                                }
-                                if (!manifest?.settings.isNullOrEmpty()) {
-                                    add("源设置" to { onOpenSettings(p.id, p.name) })
                                 }
                                 val domLabel = if (p.extraDomains.isNotEmpty()) "域名权限（+${p.extraDomains.size}）" else "域名权限"
                                 add(domLabel to { onOpenDomains(p.id, p.name) })

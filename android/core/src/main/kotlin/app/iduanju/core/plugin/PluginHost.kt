@@ -593,10 +593,10 @@ class PluginHost(
                 else -> body = secretsIn(b.toString()).toByteArray()
             }
         }
-        // F10: cap a single request at 30 s so one hung host cannot eat the whole 60 s
-        // outer PluginInstance.call budget; serial multi-host sources still get room to
-        // fall through to the next host. iOS keeps 60 s only because its script timeout
-        // excludes host calls (STV/Plugins/PluginRuntime.swift:459).
+        // F10: the outer PluginInstance.call budget is 30 s, so an inner OkHttp timeout above
+        // 30 s could never be reached (the outer E_TIMEOUT fires first and counts toward the
+        // watchdog). Cap here to match the outer budget; iOS keeps 60 s only because its script
+        // timeout excludes host calls (STV/Plugins/PluginRuntime.swift:459).
         val timeout = (a.optInt("timeout", 20_000) / 1000L).coerceIn(1, 30)
         val follow = a.optString("redirect", "follow") != "manual"
         val direct = if (a.has("direct") && !a.isNull("direct")) a.optBoolean("direct", false) else manifest.prefersDirect

@@ -289,6 +289,16 @@ class SettingsStore(ctx: Context) {
 
     fun updateAdultEyeOpen(open: Boolean) { adultEyeOpen = open; sp.edit().putBoolean(KEY_ADULT_EYE_OPEN, open).apply() }
 
+    /** 跳过片头/片尾秒数（0=不自动跳）。 */
+    var skipIntroSec by mutableStateOf(sp.getInt("stv.player.skipIntroSec", 0))
+        private set
+    var skipOutroSec by mutableStateOf(sp.getInt("stv.player.skipOutroSec", 0))
+        private set
+    fun updateSkipSeconds(introSec: Int, outroSec: Int) {
+        skipIntroSec = introSec.coerceIn(0, 600); skipOutroSec = outroSec.coerceIn(0, 600)
+        sp.edit().putInt("stv.player.skipIntroSec", skipIntroSec).putInt("stv.player.skipOutroSec", skipOutroSec).apply()
+    }
+
     fun updateShowMangaTab(on: Boolean) { showMangaTab = on; sp.edit().putBoolean("stv.home.showManga", on).apply() }
     fun updateShowNovelTab(on: Boolean) { showNovelTab = on; sp.edit().putBoolean("stv.home.showNovel", on).apply() }
     fun updateShowMusicTab(on: Boolean) { showMusicTab = on; sp.edit().putBoolean("stv.home.showMusic", on).apply() }

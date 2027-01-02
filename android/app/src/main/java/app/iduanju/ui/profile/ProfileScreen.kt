@@ -139,9 +139,9 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
     val metrics = LocalLayoutMetrics.current
     val cols = metrics.posterCols
 
-    val favoritesBlock: @Composable (Int) -> Unit = { favCols ->
+    val favoritesBlock: @Composable (Int, Boolean) -> Unit = { favCols, showHeader ->
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (showHeader) Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("我的收藏", color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).semantics { heading() })
                 Text(
                     if (lib.favorites.isEmpty()) "全部 0" else "管理 · 全部 ${lib.favorites.size}",
@@ -173,6 +173,45 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
                         repeat(favCols - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
+            }
+        }
+    }
+
+
+    var shelfTab by remember { mutableStateOf(0) } // 0=继续观看 1=我的收藏
+    val combinedShelfBlock: @Composable (Int) -> Unit = { favCols ->
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "继续观看", fontSize = 20.sp,
+                    color = if (shelfTab == 0) c.text else c.tertiary,
+                    fontWeight = if (shelfTab == 0) FontWeight.Bold else FontWeight.Medium,
+                    modifier = Modifier.pressClick(label = "继续观看") { shelfTab = 0 }.semantics { heading() },
+                )
+                Text("｜", color = c.tertiary, fontSize = 18.sp)
+                Text(
+                    "我的收藏", fontSize = 20.sp,
+                    color = if (shelfTab == 1) c.text else c.tertiary,
+                    fontWeight = if (shelfTab == 1) FontWeight.Bold else FontWeight.Medium,
+                    modifier = Modifier.pressClick(label = "我的收藏") { shelfTab = 1 }.semantics { heading() },
+                )
+                Spacer(Modifier.weight(1f))
+                if (shelfTab == 0) {
+                    Text("全部", color = c.secondary, fontSize = 15.sp,
+                        modifier = Modifier.pressClick(label = "全部") { go("library/history") })
+                } else {
+                    Text(
+                        if (lib.favorites.isEmpty()) "全部 0" else "管理 · 全部 ${lib.favorites.size}",
+                        color = c.secondary, fontSize = 14.sp,
+                        modifier = Modifier.pressClick(label = "管理收藏") { go("library/favorites") },
+                    )
+                }
+            }
+            if (shelfTab == 0) {
+                if (watching.isEmpty()) Text("暂无继续观看", color = c.secondary, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 16.dp))
+                else ContinueShelf(watching, onOpenDetail, { go("library/history") }, { lib.removeProgress(it) }, showHeader = false)
+            } else {
+                favoritesBlock(favCols, false)
             }
         }
     }
@@ -255,9 +294,21 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
         GroupItem {
             val adult = ia.settings.adultVisible
             val n = ia.plugins.plugins.count { !it.adult || adult } + if (ia.settings.enableCMS) ia.cms.sites.count { !it.adult || adult } else 0
-            LinkRow("片源管理", ProfileIcons.sources, trailing = if (n > 0) "$n 个片源" else "插件驱动") { go("sources") }
+            // 插件入口移到片源管理上方一行、靠右对齐。
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.clip(CircleShape).background(c.card).border(0.8.dp, gradientBorderBrush(c.cardBorder), CircleShape)
+                        .clickable { go("plugins") }.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(ProfileIcons.plugin, null, tint = c.accent, modifier = Modifier.size(16.dp))
+                    Text("插件", color = c.text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                    if (n > 0) Text("$n 个", color = c.secondary, fontSize = 12.sp)
+                }
+            }
             RowDivider()
-            LinkRow("插件", ProfileIcons.plugin, trailing = n.takeIf { it > 0 }?.let { "$it 个" }) { go("plugins") }
+            LinkRow("片源管理", ProfileIcons.sources, trailing = if (n > 0) "$n 个片源" else "插件驱动") { go("sources") }
             RowDivider()
             LinkRow(
                 "内容过滤词表",
@@ -353,10 +404,7 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
                                 onLogout = { pid, name -> confirmLogoutPlugin = pid to name },
                             )
                         }
-                        if (watching.isNotEmpty()) item("watching", "shelf") {
-                            ContinueShelf(watching, onOpenDetail, { go("library/history") }) { lib.removeProgress(it) }
-                        }
-                        item("favorites", "header") { favoritesBlock(3) }
+                        item("shelf", "shelf") { combinedShelfBlock(3) }
                         item("library", "group") { libraryGroupBlock() }
                     }
                     LazyColumn(
@@ -397,8 +445,7 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
                         onLogout = { pid, name -> confirmLogoutPlugin = pid to name },
                     )
                 }
-                if (watching.isNotEmpty()) item("watching", "shelf") { ContinueShelf(watching, onOpenDetail, { go("library/history") }) { lib.removeProgress(it) } }
-                item("favorites", "header") { favoritesBlock(cols) }
+                item("shelf", "shelf") { combinedShelfBlock(cols) }
                 item("library", "group") { libraryGroupBlock() }
                 item("content", "group") { contentGroupBlock() }
                 item("backup", "group") { backupGroupBlock() }
@@ -560,10 +607,10 @@ private fun PluginAccountsBlock(
 
 /** iOS `ContinueRow`: 112×150 covers with the resume label and progress on the poster; long press deletes the record. */
 @Composable
-private fun ContinueShelf(list: List<WatchProgress>, onOpen: (String) -> Unit, onAll: () -> Unit, onRemove: (String) -> Unit) {
+private fun ContinueShelf(list: List<WatchProgress>, onOpen: (String) -> Unit, onAll: () -> Unit, onRemove: (String) -> Unit, showHeader: Boolean = true) {
     val c = IdjThemeColors
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (showHeader) Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("继续观看", color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).semantics { heading() })
             Text("全部", color = c.secondary, fontSize = 15.sp, modifier = Modifier.pressClick(label = "全部", onClick = onAll))
         }

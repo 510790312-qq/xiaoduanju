@@ -30,14 +30,11 @@ open class PluginException(val code: String, message: String) : Exception(messag
             "E_MEMORY" -> "插件内存超限，已中断"
             "E_PARSE" -> "解析失败，源可能已改版，请更新插件：$m"
             "E_NOT_FOUND" -> "内容不存在：$m"
-            "E_UNSUPPORTED" -> if (m.isBlank() || m.startsWith("插件未实现")) "这个插件不支持该操作" else m
+            "E_UNSUPPORTED" -> "这个插件不支持该操作"
             "E_NETWORK" -> "网络错误：$m"
             "E_HTTP" -> "站点返回错误：$m"
             "E_RATE_LIMIT" -> "请求太频繁，稍后再试：$m"
             "E_LOGIN_REQUIRED" -> "需要登录：$m"
-            "E_CONFIG" -> "需要先完成配置：$m"
-            "E_CANCELLED" -> "已取消：$m"
-            "E_INTERACTION" -> "需要交互操作：$m"
             else -> "$m ($code)"
         }
     }

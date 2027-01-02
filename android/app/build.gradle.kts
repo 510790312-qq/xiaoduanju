@@ -26,9 +26,9 @@ android {
         applicationId = "x.duanj.dj"
         minSdk = MIN_SDK_VERSION
         targetSdk = 35
-        // X短剧独立版本线从 1.0.0 起；versionCode 保持递增（上一包 191），
+        // X短剧独立版本线从 1.0.0 起；versionCode 保持递增（上一包 199），
         // 否则已装 x.duanj.dj 的设备会因降级拒绝覆盖安装。
-        versionCode = 199
+        versionCode = 200
         versionName = "1.0.7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 瘦身：默认只打 arm64-v8a（双 ABI 原生库+Chaquopy 约占 30MB）；32 位设备/模拟器用

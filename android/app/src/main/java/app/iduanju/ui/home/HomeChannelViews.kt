@@ -467,16 +467,32 @@ private fun ChannelWorkbenchBody(
                 Box(
                     Modifier.clip(CircleShape).background(c.card).border(0.8.dp, gradientBorderBrush(c.cardBorder), CircleShape)
                         .clickable {
-                            val shorts = allItems.filter { homeBucketOf(it) == HomeChannelBucket.SHORTDRAMA }.map { it.key }
-                            val videos = allItems.filter { homeBucketOf(it) == HomeChannelBucket.VIDEO }.map { it.key }
-                            val cms = allItems.filter { homeBucketOf(it) == HomeChannelBucket.CMS }.map { it.key }
-                            if (shorts.size >= 2) settings.createFolder("短剧", "bolt", shorts)
-                            if (videos.size >= 2) settings.createFolder("影视", "film", videos)
-                            if (cms.size >= 2) settings.createFolder("采集站", "server", cms)
+                            // 按类型一键分组：同名组已存在则并入新插件（自动归类）并合并重复组，
+                            // 不存在且该类型至少 2 个才建组；重复点击不产生重复文件夹。
+                            val typeGroups = listOf(
+                                Triple(HomeChannelBucket.SHORTDRAMA, "短剧", "bolt"),
+                                Triple(HomeChannelBucket.VIDEO, "长视频", "film"),
+                                Triple(HomeChannelBucket.LIVE, "直播", "tv"),
+                                Triple(HomeChannelBucket.CMS, "采集站", "server"),
+                            )
+                            for ((bucket, name, icon) in typeGroups) {
+                                val keys = allItems.filter { homeBucketOf(it) == bucket }.map { it.key }
+                                if (keys.isEmpty()) continue
+                                // 旧版长视频组名叫「影视」，一并认领合并，避免再建一个。
+                                val existing = settings.homeFolders.filter {
+                                    it.name == name || (name == "长视频" && it.name == "影视")
+                                }
+                                if (existing.isEmpty()) {
+                                    if (keys.size >= 2) settings.createFolder(name, icon, keys)
+                                } else {
+                                    val merged = (existing.flatMap { it.sourceKeys } + keys).distinct()
+                                    settings.updateFolder(existing.first().copy(name = name, icon = icon, sourceKeys = merged))
+                                }
+                            }
                         }
                         .padding(horizontal = 9.dp, vertical = 4.dp),
                 ) {
-                    Text("按类型一键建组", color = c.secondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("按类型一键分组", color = c.secondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                 }
                 Spacer(Modifier.width(6.dp))
                 Box(
@@ -955,6 +971,47 @@ private fun SheetTile(text: String, on: Boolean, modifier: Modifier, onClick: ()
     }
 }
 
+
+/** 全部片源弹窗：长列表上下滑动，打开时选中项可见，点选切换。 */
+@Composable
+private fun AllSourcesDialog(title: String, items: List<HomePageRef>, activeKey: String, onSelect: (HomePageRef) -> Unit, onDismiss: () -> Unit) {
+    val c = IdjThemeColors
+    val selectedIdx = items.indexOfFirst { it.key == activeKey }.coerceAtLeast(0)
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = selectedIdx)
+    GlassDialog(onDismissRequest = onDismiss, title = title) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().heightIn(max = 440.dp)) {
+            items(items, key = { it.key }) { item ->
+                val on = item.key == activeKey
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        .background(if (on) c.accentSoft else Color.Transparent)
+                        .clickable { onSelect(item); onDismiss() }
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(item.label, Modifier.weight(1f), color = if (on) c.accent else c.text,
+                        fontSize = 15.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (on) Icon(Icons.Rounded.Check, null, tint = c.accent, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpandAllButton(onClick: () -> Unit) {
+    val c = IdjThemeColors
+    Box(
+        Modifier.clip(CircleShape).background(c.card).border(0.8.dp, gradientBorderBrush(c.cardBorder), CircleShape)
+            .clickable(onClick = onClick).semantics { contentDescription = "展开全部片源" }
+            .padding(6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Icons.Outlined.ExpandMore, null, tint = c.secondary, modifier = Modifier.size(18.dp))
+    }
+}
+
 /** Mixed Top-Bar supporting standalone tabs + Folder tabs + long-press context menus. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -997,10 +1054,12 @@ internal fun ChannelBar(
 
     var menuToken by remember { mutableStateOf<String?>(null) }
     var subFolderExpanded by remember { mutableStateOf(false) }
+    var showAllSources by remember { mutableStateOf(false) }
 
+    Box(Modifier.fillMaxWidth()) {
     LazyRow(
         state = state,
-        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).fadeEnd(0.92f),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp, end = 44.dp).fadeEnd(0.92f),
         contentPadding = PaddingValues(start = 20.dp, end = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(20.dp),
         verticalAlignment = Alignment.Bottom,
@@ -1188,6 +1247,16 @@ internal fun ChannelBar(
             }
         }
     }
+    Box(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp, bottom = 10.dp)) {
+        ExpandAllButton { showAllSources = true }
+    }
+    }
+    if (showAllSources) {
+        val activeFolder = entries.getOrNull(activeIdx) as? HomeTopEntry.Folder
+        val all = if (activeFolder != null && activeFolder.members.any { it.key == activeKey }) activeFolder.members
+            else entries.flatMap { e -> when (e) { is HomeTopEntry.Source -> listOf(e.page); is HomeTopEntry.Folder -> e.members } }
+        AllSourcesDialog(activeFolder?.folder?.name ?: "全部片源", all, activeKey, onSelectSource) { showAllSources = false }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1207,9 +1276,11 @@ internal fun FolderMemberStrip(
     val settings = app.settings
     val haptic = LocalHapticFeedback.current
     var memberMenuKey by remember { mutableStateOf<String?>(null) }
+    var showAllMembers by remember { mutableStateOf(false) }
 
+    Box(Modifier.fillMaxWidth()) {
     LazyRow(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp, end = 44.dp),
         contentPadding = PaddingValues(horizontal = horizontalPadding),
         horizontalArrangement = Arrangement.spacedBy(7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1268,6 +1339,13 @@ internal fun FolderMemberStrip(
                 Text("+ 管理", color = c.secondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
+    }
+    Box(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp, bottom = 8.dp)) {
+        ExpandAllButton { showAllMembers = true }
+    }
+    }
+    if (showAllMembers) {
+        AllSourcesDialog(folder.name, members, activeKey, onSelectMember) { showAllMembers = false }
     }
 }
 

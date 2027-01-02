@@ -446,9 +446,73 @@ private fun VodControls(session: PlayerSession, ui: PlayerUi, translate: Transla
 
 @Composable
 private fun SkipIntro(session: PlayerSession, enabled: Boolean) {
-    // derivedStateOf: recomposes only when the chip appears / disappears, not every tick.
-    val show by remember(session) { derivedStateOf { !session.live && session.clock.pos < 15_000 && session.clock.dur > 45_000 } }
-    if (show) LandChip(Icons.Filled.SkipNext, "跳过片头", null, false, enabled) { session.seekTo(15_000) }
+    val settings = IdjApp.instance.settings
+    var showCard by remember { mutableStateOf(false) }
+    // 自动跳过：每集片头只跳一次（从头播且位置在片头内），片尾到点自动下一集。
+    LaunchedEffect(session.seriesId, session.epIndex, settings.skipIntroSec, settings.skipOutroSec) {
+        var introDone = false
+        var outroDone = false
+        while (true) {
+            kotlinx.coroutines.delay(500)
+            if (session.live) continue
+            val pos = session.clock.pos; val dur = session.clock.dur
+            if (dur <= 45_000) continue
+            val introMs = settings.skipIntroSec * 1000L
+            if (!introDone && introMs > 0 && pos in 0 until introMs) {
+                introDone = true; session.seekTo(introMs); continue
+            }
+            if (pos >= introMs) introDone = true
+            val outroMs = settings.skipOutroSec * 1000L
+            if (!outroDone && outroMs > 0 && session.hasNext && dur - pos in 1..outroMs) {
+                outroDone = true; session.next()
+            }
+        }
+    }
+    if (!session.live) {
+        val label = if (settings.skipIntroSec > 0 || settings.skipOutroSec > 0)
+            "跳过 ${settings.skipIntroSec}/${settings.skipOutroSec}秒" else "跳过片头"
+        LandChip(Icons.Filled.SkipNext, label, null, showCard, enabled) { showCard = true }
+    }
+    if (showCard) {
+        var intro by remember { mutableStateOf(settings.skipIntroSec.toFloat()) }
+        var outro by remember { mutableStateOf(settings.skipOutroSec.toFloat()) }
+        app.iduanju.ui.components.GlassDialog(onDismissRequest = { showCard = false }, title = "跳过片头片尾", maxWidth = 320.dp) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SkipSecondsRow("片头时长", intro) { intro = it }
+                SkipSecondsRow("片尾时长", outro) { outro = it }
+                Text("0 秒为不自动跳过；片尾到点自动下一集。", color = app.iduanju.ui.theme.IdjThemeColors.secondary, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassButton("取消", Modifier.weight(1f), ButtonTone.Glass) { showCard = false }
+                    GlassButton("保存", Modifier.weight(1f), ButtonTone.Tinted) {
+                        settings.updateSkipSeconds(intro.toInt(), outro.toInt())
+                        showCard = false
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SkipSecondsRow(label: String, value: Float, onChange: (Float) -> Unit) {
+    var text by remember(value.toInt()) { mutableStateOf(value.toInt().toString()) }
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, color = app.iduanju.ui.theme.IdjThemeColors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            app.iduanju.ui.components.GlassTextField(
+                text,
+                { v -> text = v.filter { it.isDigit() }.take(3); text.toIntOrNull()?.let { onChange(it.coerceIn(0, 600).toFloat()) } },
+                Modifier.width(76.dp), placeholder = "秒", singleLine = true,
+            )
+            Text(" 秒", color = app.iduanju.ui.theme.IdjThemeColors.secondary, fontSize = 13.sp)
+        }
+        androidx.compose.material3.Slider(
+            value = value.coerceIn(0f, 180f),
+            onValueChange = onChange,
+            valueRange = 0f..180f,
+            steps = 179,
+        )
+    }
 }
 
 /** Source label · season · episode · current line. */

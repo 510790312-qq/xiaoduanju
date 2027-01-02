@@ -224,25 +224,7 @@ class PluginStore(private val ctx: Context,
      * （TOFU pin + 签名验证，在探针执行脚本之前）→ offline syntax check in a throw-away sandbox
      * with neutered permissions → required exports → permission diff vs the installed manifest.
      * Does not write anything to disk. */
-    fun prepareInstall(rawText: String): PendingInstall {
-        // WeBox JS sources (.webox.js file/paste/subscription link) convert to a synthesized
-        // idj1 bundle here so every import path shares validation, storage and playback.
-        if (app.iduanju.core.plugin.WeBoxImport.isEncryptedWeBox(rawText)) {
-            throw PluginException("E_INSTALL", "这是加密的 WeBox 源（.webox.enc），只能在 WeBox 里用；请让源作者提供明文 .webox.js 再导入")
-        }
-        // REXENC v2 container: fetch the content key from the original service
-        // (may refuse without its authorization), decrypt to a WeBox source,
-        // then share the adapter path below. Blocking, like download().
-        val decoded = if (app.iduanju.core.plugin.WeBoxImport.isRexEnc(rawText)) {
-            try { app.iduanju.core.plugin.WeBoxImport.decodeRexEnc(rawText) }
-            catch (e: app.iduanju.core.plugin.WeBoxImport.Rejected) {
-                throw PluginException("E_INSTALL", e.message ?: "REXENC 源解密失败")
-            }
-        } else rawText
-        val text = if (app.iduanju.core.plugin.WeBoxImport.isWeBox(decoded)) {
-            try { app.iduanju.core.plugin.WeBoxImport.bundle(decoded) }
-            catch (e: app.iduanju.core.plugin.WeBoxImport.Rejected) { throw PluginException("E_INSTALL", e.message ?: "WeBox 源格式不对") }
-        } else decoded
+    fun prepareInstall(text: String): PendingInstall {
         val b = PluginBundle.parse(text)
         val m = b.manifest
         val existing = plugins.firstOrNull { it.id == m.id }
@@ -351,38 +333,12 @@ class PluginStore(private val ctx: Context,
         runCatching { app.iduanju.IdjApp.instance.toolStreams.clearPlugin(id) }
     }
 
-    /** User-filled manifest settings (WeBox settings.fields land here too), persisted per
-     *  plugin in app-private storage; secret values stay in this file and reach the JS
-     *  only as @@secret:key@@ placeholders substituted by the host. */
-    fun settingValues(id: String): Map<String, String> = runCatching {
-        val f = File(root, "$id/settings.json")
-        if (!f.isFile) return emptyMap()
-        val o = JSONObject(f.readText())
-        o.keys().asSequence().associateWith { o.optString(it) }
-    }.getOrDefault(emptyMap())
-
-    fun saveSettingValues(id: String, values: Map<String, String>) {
-        val dir = File(root, id).apply { mkdirs() }
-        val o = JSONObject()
-        values.forEach { (k, v) -> if (v.isNotEmpty()) o.put(k, v) }
-        File(dir, "settings.json").writeText(o.toString())
-        // Reload the source so ctx.settings picks the new values up immediately.
-        synchronized(live) { live.remove(id)?.inst?.close() }
-        onMainSync {
-            app.iduanju.data.Catalog.invalidatePlugin(id)
-            app.iduanju.ui.home.PluginEditorialCache.invalidate(id)
-            app.iduanju.ui.home.BoardCache.invalidate(id)
-        }
-        log(id, "已保存源设置")
-    }
-
     fun clearData(id: String) {
         synchronized(live) { live.remove(id)?.inst?.close() }
         PluginCfSolver.removeStore(id)
         val dir = File(root, id)
         runCatching { File(dir, "cookies.json").delete() }
         runCatching { File(dir, "storage.json").delete() }
-        runCatching { File(dir, "settings.json").delete() }
         app.iduanju.ui.components.SiteVerifyHost.clearCooldown()
         onMainSync {
             app.iduanju.data.Catalog.invalidatePlugin(id)
@@ -686,9 +642,7 @@ class PluginStore(private val ctx: Context,
         val b = PluginBundle.parse(text)
         refreshDanmakuCap(id, b)
         val initialExtra = extraDomains(id)
-        val savedSettings = settingValues(id)
-        val host = PluginHost(b.manifest, File(root, id), settings = savedSettings,
-            extraDomains = initialExtra, secrets = { savedSettings[it] }, log = { log(id, it) }).apply {
+        val host = PluginHost(b.manifest, File(root, id), extraDomains = initialExtra, log = { log(id, it) }).apply {
             onCfAutoSolve = { url ->
                 // U13: hidden-WebView auto-solve (iOS PluginCF.solveBlocking). Only cookies for
                 // allow-listed hosts are imported — the per-plugin isolation boundary, since
@@ -873,10 +827,6 @@ class PluginStore(private val ctx: Context,
             return Pasted.Plugin(install(t, origin ?: "paste"))
         }
         val body = download(t)
-        if (app.iduanju.core.plugin.WeBoxImport.isWeBox(body) ||
-            app.iduanju.core.plugin.WeBoxImport.isRexEnc(body) ||
-            app.iduanju.core.plugin.WeBoxImport.isEncryptedWeBox(body)
-        ) return Pasted.Plugin(install(body, origin ?: t))
         if (M3UImport.isChannelList(body)) return Pasted.Plugin(installM3U(body, t, name, origin ?: t))
         if (isTVBox(body)) return Pasted.TVBox(t)
         val decodedBody = runCatching { app.iduanju.core.tvbox.TVBoxDecoder.decode(body.toByteArray()) }.getOrNull()

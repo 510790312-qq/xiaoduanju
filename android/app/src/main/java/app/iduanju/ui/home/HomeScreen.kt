@@ -83,6 +83,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.PauseCircle
 import androidx.compose.material.icons.outlined.PushPin
@@ -254,6 +255,7 @@ internal fun folderIconVector(icon: String, locked: Boolean): ImageVector = when
     icon == "bolt" -> Icons.Outlined.Bolt
     icon == "film" -> Icons.Outlined.Movie
     icon == "server" -> Icons.Outlined.Dns
+    icon == "tv" -> Icons.Outlined.LiveTv
     else -> Icons.Outlined.Folder
 }
 

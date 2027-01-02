@@ -188,20 +188,11 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
             return
         }
         bootErr = null
-        bootstrapped = false
         bootErr = feed.bootstrap(p, force)
         bootstrapped = true
     }
 
     LaunchedEffect(p.id, p.version, cats == null) { bootstrap(cats == null) }
-    // Skeleton cap: plugin budget is 60 s, but a hung call must still land on
-    // an error card with retry instead of an endless skeleton.
-    LaunchedEffect(p.id, bootstrapped) {
-        if (!bootstrapped) {
-            kotlinx.coroutines.delay(70_000)
-            if (!bootstrapped) { bootErr = "加载超时（70s 未完成），请检查网络后重试"; bootstrapped = true }
-        }
-    }
 
     val tabs = remember(p.id, cats) { buildPluginSubTabs(p, cats.orEmpty()) }
     if (!bootstrapped && cats == null) {
