@@ -199,11 +199,16 @@ fun SearchScreen(
     val sourceLabelById = remember(sources) { sources.toMap() }
     LaunchedEffect(Unit) {
         val jumpFid = app.iduanju.ui.home.SearchFolderJump.folderId
+        val jumpSrc = app.iduanju.ui.home.SearchFolderJump.sourceKey
+        app.iduanju.ui.home.SearchFolderJump.folderId = null
+        app.iduanju.ui.home.SearchFolderJump.sourceKey = null
         if (jumpFid != null) {
-            app.iduanju.ui.home.SearchFolderJump.folderId = null
             source = "folder:$jumpFid"
-        } else if (source.isEmpty() && initialSource.isEmpty() && sources.size > 1) {
-            source = "__all__"
+        } else if (jumpSrc != null && sources.any { it.first == jumpSrc }) {
+            // 首页进来默认搜本站（当前选中片源），范围可在搜索框下方切换分组/指定网站。
+            source = jumpSrc
+        } else if (source.isEmpty() && initialSource.isEmpty()) {
+            source = sources.firstOrNull()?.first.orEmpty()
         }
     }
     var pageNo by vm.pageNo
@@ -309,7 +314,6 @@ fun SearchScreen(
                     source == "__all__" || source.startsWith("folder:") -> source
                     sources.any { it.first == source } -> source
                     initialSource.isNotEmpty() && sources.any { it.first == initialSource } -> initialSource
-                    sources.size > 1 -> "__all__"
                     else -> sources.firstOrNull()?.first.orEmpty()
                 }
                 if (resolvedSrc.isEmpty()) {

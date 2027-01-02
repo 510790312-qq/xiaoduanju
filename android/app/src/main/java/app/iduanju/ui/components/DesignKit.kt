@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBackIos
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -855,14 +856,12 @@ fun <T> CollapsibleChipRow(items: List<T>, selected: T, label: (T) -> String, on
                 }
             }
             if (overflow) {
-                val rot by animateFloatAsState(if (expanded) 180f else 0f, DS.select(), label = "chipFold")
-                Box(Modifier.size(32.dp).clip(CircleShape).background(c.glass)
-                    .border(1.dp, gradientBorderBrush(c.hairline), CircleShape)
+                Box(Modifier.size(36.dp)
                     .pressClick(label = if (expanded) "收起$foldName" else "展开$foldName") { expanded = !expanded }
                     .semantics { contentDescription = if (expanded) "收起$foldName" else "展开$foldName" },
                     contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.KeyboardArrowDown, null,
-                        Modifier.size(18.dp).graphicsLayer { rotationZ = rot }, tint = c.text)
+                    Icon(Icons.Rounded.UnfoldMore, null,
+                        Modifier.size(28.dp), tint = c.secondary)
                 }
             }
         }

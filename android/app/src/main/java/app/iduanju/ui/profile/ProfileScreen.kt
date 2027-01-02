@@ -290,24 +290,28 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
         }
     }
 
+    // 插件入口在「我的」最上面、片源插件账号模块上方一行、靠右对齐。
+    val pluginEntryBlock: @Composable () -> Unit = {
+        val adult = ia.settings.adultVisible
+        val n = ia.plugins.plugins.count { !it.adult || adult } + if (ia.settings.enableCMS) ia.cms.sites.count { !it.adult || adult } else 0
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.clip(CircleShape).background(c.card).border(0.8.dp, gradientBorderBrush(c.cardBorder), CircleShape)
+                    .clickable { go("plugins") }.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(ProfileIcons.plugin, null, tint = c.accent, modifier = Modifier.size(16.dp))
+                Text("插件", color = c.text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                if (n > 0) Text("$n 个", color = c.secondary, fontSize = 12.sp)
+            }
+        }
+    }
+
     val manageGroupBlock: @Composable () -> Unit = {
         GroupItem {
             val adult = ia.settings.adultVisible
             val n = ia.plugins.plugins.count { !it.adult || adult } + if (ia.settings.enableCMS) ia.cms.sites.count { !it.adult || adult } else 0
-            // 插件入口移到片源管理上方一行、靠右对齐。
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                Row(
-                    Modifier.clip(CircleShape).background(c.card).border(0.8.dp, gradientBorderBrush(c.cardBorder), CircleShape)
-                        .clickable { go("plugins") }.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(ProfileIcons.plugin, null, tint = c.accent, modifier = Modifier.size(16.dp))
-                    Text("插件", color = c.text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                    if (n > 0) Text("$n 个", color = c.secondary, fontSize = 12.sp)
-                }
-            }
-            RowDivider()
             LinkRow("片源管理", ProfileIcons.sources, trailing = if (n > 0) "$n 个片源" else "插件驱动") { go("sources") }
             RowDivider()
             LinkRow(
@@ -391,6 +395,7 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
                         contentPadding = PaddingValues(bottom = rootBottomInset() + 16.dp),
                         verticalArrangement = Arrangement.spacedBy(20.dp),
                     ) {
+                        item("pluginEntry", "pluginEntry") { pluginEntryBlock() }
                         if (loginPlugins.isNotEmpty()) item("account", "account") {
                             PluginAccountsBlock(
                                 plugins = loginPlugins,
@@ -432,6 +437,7 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
                 item("title", "title") {
                     Text("我的", color = c.text, fontWeight = FontWeight.Black, fontSize = 32.sp, modifier = Modifier.padding(horizontal = 16.dp).semantics { heading() })
                 }
+                item("pluginEntry", "pluginEntry") { pluginEntryBlock() }
                 if (loginPlugins.isNotEmpty()) item("account", "account") {
                     PluginAccountsBlock(
                         plugins = loginPlugins,

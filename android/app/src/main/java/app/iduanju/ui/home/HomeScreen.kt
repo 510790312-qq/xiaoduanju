@@ -248,6 +248,8 @@ object HomeFmt {
 /** Cross-screen handoff when user picks "仅搜此文件夹" from a Home folder long-press menu. */
 object SearchFolderJump {
     var folderId: String? = null
+    /** 首页搜索默认本站：当前选中片源 key，搜索页据此选范围。 */
+    var sourceKey: String? = null
 }
 
 internal fun folderIconVector(icon: String, locked: Boolean): ImageVector = when {
@@ -502,7 +504,7 @@ fun HomeScreen(onOpenDetail: (String) -> Unit, onSearch: () -> Unit = {}, onPlay
                                 .ymControlSurface(CircleShape, floating = true)
                                 .testTag("home.search")
                                 .pressClick(0.98f, label = "搜索") {
-                                    activeFolderEntry?.let { SearchFolderJump.folderId = it.folder.id }
+                                    SearchFolderJump.sourceKey = current.key
                                     onSearch()
                                 }
                                 .padding(horizontal = 14.dp),
@@ -511,7 +513,7 @@ fun HomeScreen(onOpenDetail: (String) -> Unit, onSearch: () -> Unit = {}, onPlay
                             Icon(Icons.Filled.Search, null, tint = c.secondary, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                activeFolderEntry?.let { "在「${it.folder.name}」${it.members.size} 个片源中搜索" } ?: "搜索你想看的作品",
+                                "在「${current.label}」中搜索",
                                 color = c.secondary,
                                 fontSize = 14.5.sp,
                                 maxLines = 1,

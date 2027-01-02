@@ -67,6 +67,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.VerticalAlignTop
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -1003,12 +1004,11 @@ private fun AllSourcesDialog(title: String, items: List<HomePageRef>, activeKey:
 private fun ExpandAllButton(onClick: () -> Unit) {
     val c = IdjThemeColors
     Box(
-        Modifier.clip(CircleShape).background(c.card).border(0.8.dp, gradientBorderBrush(c.cardBorder), CircleShape)
-            .clickable(onClick = onClick).semantics { contentDescription = "展开全部片源" }
-            .padding(6.dp),
+        Modifier.clickable(onClick = onClick).semantics { contentDescription = "展开全部片源" }
+            .padding(4.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Icons.Outlined.ExpandMore, null, tint = c.secondary, modifier = Modifier.size(18.dp))
+        Icon(Icons.Rounded.UnfoldMore, null, tint = c.secondary, modifier = Modifier.size(28.dp))
     }
 }
 
@@ -1054,12 +1054,11 @@ internal fun ChannelBar(
 
     var menuToken by remember { mutableStateOf<String?>(null) }
     var subFolderExpanded by remember { mutableStateOf(false) }
-    var showAllSources by remember { mutableStateOf(false) }
 
     Box(Modifier.fillMaxWidth()) {
     LazyRow(
         state = state,
-        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp, end = 44.dp).fadeEnd(0.92f),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).fadeEnd(0.92f),
         contentPadding = PaddingValues(start = 20.dp, end = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(20.dp),
         verticalAlignment = Alignment.Bottom,
@@ -1247,15 +1246,6 @@ internal fun ChannelBar(
             }
         }
     }
-    Box(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp, bottom = 10.dp)) {
-        ExpandAllButton { showAllSources = true }
-    }
-    }
-    if (showAllSources) {
-        val activeFolder = entries.getOrNull(activeIdx) as? HomeTopEntry.Folder
-        val all = if (activeFolder != null && activeFolder.members.any { it.key == activeKey }) activeFolder.members
-            else entries.flatMap { e -> when (e) { is HomeTopEntry.Source -> listOf(e.page); is HomeTopEntry.Folder -> e.members } }
-        AllSourcesDialog(activeFolder?.folder?.name ?: "全部片源", all, activeKey, onSelectSource) { showAllSources = false }
     }
 }
 
